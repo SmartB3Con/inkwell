@@ -39,17 +39,33 @@ def fetch(name):
     return hf_hub_download(REPO, name)
 
 
-def downgrade(model, path):
-    """onnx2torch doesn't know the newest op versions (e.g. Pad-18): convert to an older opset."""
-    for target in (17, 16, 13):
+def alias_missing_converters(model):
+    """onnx2torch has no converter for some newest op versions (e.g. Pad-18). For those, reuse the
+    newest older converter. The numeric comparison against ONNX Runtime below catches any mismatch."""
+    from onnx2torch.node_converters.registry import _CONVERTER_REGISTRY, OperationDescription
+
+    opset = {imp.domain or "": imp.version for imp in model.opset_import}
+    for node in model.graph.node:
+        domain = node.domain or ""
         try:
-            converted = onnx.version_converter.convert_version(model, target)
-            onnx.checker.check_model(converted)
-            print(f"   {os.path.basename(path)}: converted to opset {target}")
-            return converted
-        except Exception as error:  # noqa: BLE001
-            print(f"   opset {target} failed: {error}")
+            since = onnx.defs.get_schema(node.op_type, opset.get(domain, 18), domain).since_version
+        except Exception:  # noqa: BLE001
+            continue
+        key = OperationDescription(domain=domain, operation_type=node.op_type, version=since)
+        if key in _CONVERTER_REGISTRY:
+            continue
+        older = sorted(
+            (k for k in _CONVERTER_REGISTRY if k.operation_type == node.op_type and k.domain == domain and k.version < since),
+            key=lambda k: k.version,
+        )
+        if older:
+            _CONVERTER_REGISTRY[key] = _CONVERTER_REGISTRY[older[-1]]
+            print(f"   using {node.op_type}-{older[-1].version} converter for {node.op_type}-{since}")
     return model
+
+
+def downgrade(model, path):
+    return alias_missing_converters(model)
 
 
 def describe(path):
