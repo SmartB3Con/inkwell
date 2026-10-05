@@ -113,7 +113,7 @@ struct EditorNavBar: View {
             }
 
             Section {
-                Button(action: onSettings) { Label("Pencil & Ink Settings", systemImage: "applepencil") }
+                Button(action: onSettings) { Label("Settings & Export App", systemImage: "gearshape") }
             }
 
             Section {

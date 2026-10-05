@@ -4,6 +4,9 @@ import SwiftUI
 struct InkSettingsView: View {
     @ObservedObject var tools: ToolState
     @Environment(\.dismiss) private var dismiss
+    @State private var exportingApp = false
+    @State private var exportedApp: ShareItem?
+    @State private var exportError: String?
 
     var body: some View {
         NavigationStack {
@@ -44,13 +47,55 @@ struct InkSettingsView: View {
                 } footer: {
                     Text("Auto-Add Pages: writing on the last page adds a new blank page after it. A three-finger tap redoes.")
                 }
+
+                Section {
+                    Button {
+                        exportApp()
+                    } label: {
+                        HStack {
+                            Label("Export Inkwell.ipa", systemImage: "app.badge")
+                            Spacer()
+                            if exportingApp { ProgressView() }
+                        }
+                    }
+                    .disabled(exportingApp)
+                } header: {
+                    Text("Install as a Real App")
+                } footer: {
+                    Text("Packs this app into an .ipa file. Save it to Files (or AirDrop it to your PC), then install it with Sideloadly or AltStore using your Apple ID. The installed app gets its own home-screen icon and appears in other apps' share sheets. With a free Apple ID, re-install every 7 days – your notes are kept.")
+                }
             }
-            .navigationTitle("Pencil & Ink")
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+            .sheet(item: $exportedApp) { item in
+                ShareSheet(items: item.urls)
+            }
+            .alert(
+                "Export failed",
+                isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } }),
+                presenting: exportError
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { message in
+                Text(message)
+            }
+        }
+    }
+
+    private func exportApp() {
+        exportingApp = true
+        AppExporter.exportIPA { result in
+            exportingApp = false
+            switch result {
+            case .success(let url):
+                exportedApp = ShareItem(urls: [url])
+            case .failure(let error):
+                exportError = error.localizedDescription
             }
         }
     }
