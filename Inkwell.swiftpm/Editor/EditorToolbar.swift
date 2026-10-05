@@ -1,0 +1,351 @@
+import SwiftUI
+
+// MARK: - Top navigation bar (Library · Pages · Undo/Redo · Title · Add page · Share · More)
+
+struct EditorNavBar: View {
+    @ObservedObject var session: NoteSession
+    @ObservedObject var chrome: EditorChrome
+    @Binding var showPages: Bool
+
+    let close: () -> Void
+    let onRename: () -> Void
+    let onPaper: () -> Void
+    let onSettings: () -> Void
+    let onShare: (ShareKind) -> Void
+    let onInsertPhoto: () -> Void
+    let onInsertImageFile: () -> Void
+    let onAppendPDF: () -> Void
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 2) {
+                Button(action: close) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                        Text("Library")
+                            .font(.system(size: 16))
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(height: 40)
+                }
+                .padding(.trailing, 4)
+
+                barButton("arrow.uturn.backward", label: "Undo") { session.undo() }
+                    .disabled(!chrome.canUndo)
+                barButton("arrow.uturn.forward", label: "Redo") { session.redo() }
+                    .disabled(!chrome.canRedo)
+
+                Spacer()
+
+                barButton("plus.rectangle.on.rectangle", label: "Add page") { session.addPage() }
+                shareMenu
+                moreMenu
+                barButton("sidebar.right", active: showPages, label: "Pages") {
+                    withAnimation(.easeInOut(duration: 0.22)) { showPages.toggle() }
+                }
+            }
+
+            Button(action: onRename) {
+                HStack(spacing: 4) {
+                    Text(session.meta.title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.secondary)
+                }
+                .foregroundColor(.primary)
+                .frame(maxWidth: 260)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 50)
+        .background(Color(.systemBackground))
+    }
+
+    private func barButton(_ symbol: String, active: Bool = false, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18))
+                .frame(width: 40, height: 40)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(active ? Theme.accent.opacity(0.14) : Color.clear)
+                )
+        }
+        .accessibilityLabel(label)
+    }
+
+    private var shareMenu: some View {
+        Menu {
+            Button { onShare(.pdf) } label: { Label("Export as PDF", systemImage: "doc.richtext") }
+            Button { onShare(.images) } label: { Label("Export Pages as Images", systemImage: "photo.on.rectangle") }
+            Button { onShare(.inkwell) } label: { Label("Export Inkwell Note", systemImage: "square.and.arrow.up.on.square") }
+        } label: {
+            Image(systemName: "square.and.arrow.up")
+                .font(.system(size: 18))
+                .frame(width: 40, height: 40)
+        }
+        .accessibilityLabel("Share")
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Section {
+                Button(action: onRename) { Label("Rename", systemImage: "pencil") }
+                Button(action: onPaper) { Label("Paper & Template", systemImage: "doc.richtext") }
+                Menu {
+                    Button("Fit Width") { session.zoom(.fitWidth) }
+                    Button("Fit Page") { session.zoom(.fitPage) }
+                    Button("150%") { session.zoom(.percent(1.5)) }
+                    Button("200%") { session.zoom(.percent(2)) }
+                    Button("300%") { session.zoom(.percent(3)) }
+                } label: {
+                    Label("Zoom", systemImage: "plus.magnifyingglass")
+                }
+            }
+
+            Section {
+                Button(action: onInsertPhoto) { Label("Insert Photo", systemImage: "photo") }
+                Button(action: onInsertImageFile) { Label("Insert Image from Files", systemImage: "folder") }
+                Button(action: onAppendPDF) { Label("Import PDF Pages", systemImage: "doc.badge.plus") }
+            }
+
+            Section {
+                Button(action: onSettings) { Label("Pencil & Ink Settings", systemImage: "applepencil") }
+            }
+
+            Section {
+                Button(role: .destructive) {
+                    session.clearPage(at: chrome.currentPageIndex)
+                } label: {
+                    Label("Clear This Page", systemImage: "trash")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 18))
+                .frame(width: 40, height: 40)
+        }
+        .accessibilityLabel("More")
+    }
+}
+
+// MARK: - Floating toolbox (tools + favourites tray)
+
+struct FloatingToolbox: View {
+    @ObservedObject var tools: ToolState
+    let onPhoto: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            toolbox
+                .padding(.horizontal, 12)
+            ScrollView(.horizontal, showsIndicators: false) {
+                toolbox
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 14)
+            }
+        }
+    }
+
+    private var toolbox: some View {
+        HStack(spacing: 2) {
+            ForEach(EditorTool.allCases) { tool in
+                ToolboxButton(tools: tools, tool: tool)
+            }
+
+            Button(action: onPhoto) {
+                Image(systemName: "photo.on.rectangle")
+                    .font(.system(size: 18))
+                    .frame(width: 42, height: 42)
+                    .foregroundColor(Color.primary.opacity(0.75))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Insert photo")
+
+            Divider()
+                .frame(height: 28)
+                .padding(.horizontal, 6)
+
+            StyleTray(tools: tools)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(.systemBackground))
+                .shadow(color: .black.opacity(0.14), radius: 12, x: 0, y: 4)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+        )
+    }
+}
+
+struct ToolboxButton: View {
+    @ObservedObject var tools: ToolState
+    let tool: EditorTool
+    @State private var showSettings = false
+
+    private var isSelected: Bool { tools.tool == tool }
+
+    var body: some View {
+        Button {
+            if isSelected && tool.hasSettings {
+                showSettings = true
+            } else {
+                tools.tool = tool
+            }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: tool.symbol)
+                    .font(.system(size: 19, weight: isSelected ? .semibold : .regular))
+                    .frame(height: 22)
+                Capsule()
+                    .fill(indicatorColor)
+                    .frame(width: 16, height: 3.5)
+            }
+            .frame(width: 42, height: 42)
+            .foregroundColor(isSelected ? Theme.accent : Color.primary.opacity(0.75))
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(isSelected ? Theme.accent.opacity(0.13) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tool.title)
+        .popover(isPresented: $showSettings) {
+            ToolSettingsView(tools: tools, tool: tool)
+        }
+        .onChange(of: tools.settingsRequest) { requested in
+            guard requested else { return }
+            if isSelected && tool.hasSettings { showSettings = true }
+            DispatchQueue.main.async { tools.settingsRequest = false }
+        }
+    }
+
+    private var indicatorColor: Color {
+        if let hex = tools.preset(for: tool)?.colorHex {
+            return Color(UIColor(hex: hex))
+        }
+        return Color.clear
+    }
+}
+
+/// Notability's "style tray": favourite colours and sizes for the current tool, one tap away.
+struct StyleTray: View {
+    @ObservedObject var tools: ToolState
+
+    var body: some View {
+        if let preset = tools.preset(for: tools.tool) {
+            inkTray(preset)
+        } else if tools.tool == .eraser {
+            eraserTray
+        } else {
+            Text(hint)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 8)
+                .lineLimit(1)
+        }
+    }
+
+    private var hint: String {
+        switch tools.tool {
+        case .lasso: return "Circle ink to select it"
+        case .text: return "Tap the page to type"
+        case .hand: return "Scroll · move images & text"
+        default: return ""
+        }
+    }
+
+    private func inkTray(_ preset: InkPreset) -> some View {
+        HStack(spacing: 4) {
+            ForEach(0..<preset.colors.count, id: \.self) { index in
+                Button {
+                    tools.updatePreset(tools.tool) { $0.colorIndex = index }
+                } label: {
+                    Circle()
+                        .fill(Color(UIColor(hex: preset.colors[index])))
+                        .frame(width: 24, height: 24)
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+                        .padding(3)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Theme.accent, lineWidth: 2)
+                                .opacity(index == preset.colorIndex ? 1 : 0)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider()
+                .frame(height: 22)
+                .padding(.horizontal, 4)
+
+            ForEach(0..<preset.widths.count, id: \.self) { index in
+                Button {
+                    tools.updatePreset(tools.tool) { $0.widthIndex = index }
+                } label: {
+                    Circle()
+                        .fill(Color.primary.opacity(0.85))
+                        .frame(width: dotSize(index), height: dotSize(index))
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle().fill(index == preset.widthIndex ? Theme.accent.opacity(0.16) : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var eraserTray: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<ToolState.eraserSizes.count, id: \.self) { index in
+                Button {
+                    tools.eraserSizeIndex = index
+                } label: {
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(0.7), lineWidth: 1.5)
+                        .frame(width: CGFloat(8 + index * 6), height: CGFloat(8 + index * 6))
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle().fill(index == tools.eraserSizeIndex ? Theme.accent.opacity(0.16) : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider()
+                .frame(height: 22)
+                .padding(.horizontal, 4)
+
+            eraserModeButton("Partial", partial: true)
+            eraserModeButton("Whole", partial: false)
+        }
+    }
+
+    private func eraserModeButton(_ title: String, partial: Bool) -> some View {
+        let selected = tools.partialEraser == partial
+        return Button {
+            tools.partialEraser = partial
+        } label: {
+            Text(title)
+                .font(.footnote.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .foregroundColor(selected ? Theme.accent : Color.primary)
+                .background(Capsule().fill(selected ? Theme.accent.opacity(0.14) : Color.clear))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func dotSize(_ index: Int) -> CGFloat {
+        [5, 9, 13][min(index, 2)]
+    }
+}

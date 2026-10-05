@@ -1,0 +1,566 @@
+import Foundation
+import UIKit
+import PDFKit
+import UniformTypeIdentifiers
+
+/// The library: owns every note's metadata, subjects, dividers, thumbnails, import and export.
+final class NoteStore: ObservableObject {
+    @Published private(set) var notes: [NoteMeta] = []
+    @Published private(set) var folders: [Folder] = []
+    @Published private(set) var dividers: [SubjectDivider] = []
+    @Published var errorMessage: String?
+    /// Set when a file arrives from another app; the library opens it.
+    @Published var pendingOpenNoteID: UUID?
+
+    private let rootURL: URL
+    private let notesURL: URL
+    private let foldersURL: URL
+    private let dividersURL: URL
+    private let thumbCache = NSCache<NSString, UIImage>()
+
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        rootURL = docs.appendingPathComponent("Inkwell", isDirectory: true)
+        notesURL = rootURL.appendingPathComponent("Notes", isDirectory: true)
+        foldersURL = rootURL.appendingPathComponent("folders.json")
+        dividersURL = rootURL.appendingPathComponent("dividers.json")
+
+        try? FileManager.default.createDirectory(at: notesURL, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: NoteExporter.exportRoot)
+        loadAll()
+    }
+
+    // MARK: Loading
+
+    func paths(for id: UUID) -> NotePaths {
+        NotePaths(dir: notesURL.appendingPathComponent(id.uuidString, isDirectory: true))
+    }
+
+    private func loadAll() {
+        var loaded: [NoteMeta] = []
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: notesURL, includingPropertiesForKeys: nil)) ?? []
+        for dir in dirs {
+            let paths = NotePaths(dir: dir)
+            guard let data = try? Data(contentsOf: paths.meta),
+                  let meta = try? NoteJSON.decoder.decode(NoteMeta.self, from: data) else { continue }
+            loaded.append(meta)
+        }
+        notes = loaded
+
+        if let data = try? Data(contentsOf: foldersURL),
+           let stored = try? NoteJSON.decoder.decode([Folder].self, from: data) {
+            folders = stored
+        }
+        if let data = try? Data(contentsOf: dividersURL),
+           let stored = try? NoteJSON.decoder.decode([SubjectDivider].self, from: data) {
+            dividers = stored
+        }
+    }
+
+    private func persist(_ meta: NoteMeta) {
+        let paths = self.paths(for: meta.id)
+        paths.ensureDirectories()
+        do {
+            let data = try NoteJSON.encoder.encode(meta)
+            try data.write(to: paths.meta, options: .atomic)
+        } catch {
+            errorMessage = "Couldn't save “\(meta.title)”: \(error.localizedDescription)"
+        }
+    }
+
+    private func persistFolders() {
+        try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        if let data = try? NoteJSON.encoder.encode(folders) {
+            try? data.write(to: foldersURL, options: .atomic)
+        }
+    }
+
+    private func persistDividers() {
+        try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        if let data = try? NoteJSON.encoder.encode(dividers) {
+            try? data.write(to: dividersURL, options: .atomic)
+        }
+    }
+
+    // MARK: Notes
+
+    /// Thread-safe metadata write used by the editor's background autosave.
+    static func writeMeta(_ meta: NoteMeta, to paths: NotePaths) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(meta) else { return }
+        try? FileManager.default.createDirectory(at: paths.dir, withIntermediateDirectories: true)
+        try? data.write(to: paths.meta, options: .atomic)
+    }
+
+    /// The editor already wrote the file; just refresh the library's copy.
+    func publish(_ meta: NoteMeta) {
+        if let index = notes.firstIndex(where: { $0.id == meta.id }) {
+            notes[index] = meta
+        } else {
+            notes.append(meta)
+        }
+    }
+
+    func update(_ meta: NoteMeta) {
+        persist(meta)
+        if let index = notes.firstIndex(where: { $0.id == meta.id }) {
+            notes[index] = meta
+        } else {
+            notes.append(meta)
+        }
+    }
+
+    @discardableResult
+    func createNote(
+        title: String = "Untitled Note",
+        folderID: UUID? = nil,
+        style: PaperStyle = .lined,
+        color: PaperColor = .white,
+        size: PageSizePreset = .letter
+    ) -> NoteMeta? {
+        let id = UUID()
+        let paths = self.paths(for: id)
+        paths.ensureDirectories()
+
+        do {
+            try PaperRenderer.pdfData(style: style, color: color, size: size.size).write(to: paths.pdf)
+        } catch {
+            errorMessage = "Couldn't create the note: \(error.localizedDescription)"
+            return nil
+        }
+
+        let now = Date()
+        let meta = NoteMeta(
+            id: id,
+            title: title,
+            createdAt: now,
+            modifiedAt: now,
+            folderID: folderID,
+            isFavorite: false,
+            paperStyle: style,
+            paperColor: color,
+            pageSize: size,
+            pages: [PageInfo(id: UUID(), kind: .template)],
+            objects: []
+        )
+        update(meta)
+        regenerateThumbnail(for: meta)
+        return meta
+    }
+
+    func delete(_ id: UUID) {
+        try? FileManager.default.removeItem(at: paths(for: id).dir)
+        notes.removeAll { $0.id == id }
+    }
+
+    func duplicate(_ id: UUID) {
+        guard var meta = notes.first(where: { $0.id == id }) else { return }
+        let newID = UUID()
+        do {
+            try FileManager.default.copyItem(at: paths(for: id).dir, to: paths(for: newID).dir)
+        } catch {
+            errorMessage = "Couldn't duplicate the note: \(error.localizedDescription)"
+            return
+        }
+        meta.id = newID
+        meta.title += " Copy"
+        meta.createdAt = Date()
+        meta.modifiedAt = Date()
+        update(meta)
+    }
+
+    func rename(_ id: UUID, to title: String) {
+        guard var meta = notes.first(where: { $0.id == id }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        meta.title = trimmed
+        update(meta)
+    }
+
+    func toggleFavorite(_ id: UUID) {
+        guard var meta = notes.first(where: { $0.id == id }) else { return }
+        meta.isFavorite.toggle()
+        update(meta)
+    }
+
+    func setFavorite(_ ids: [UUID]) {
+        for id in ids {
+            guard var meta = notes.first(where: { $0.id == id }), !meta.isFavorite else { continue }
+            meta.isFavorite = true
+            update(meta)
+        }
+    }
+
+    func move(_ id: UUID, to folderID: UUID?) {
+        guard var meta = notes.first(where: { $0.id == id }) else { return }
+        meta.folderID = folderID
+        update(meta)
+    }
+
+    func moveNotes(_ ids: [UUID], to folderID: UUID?) {
+        for id in ids { move(id, to: folderID) }
+    }
+
+    // MARK: Subjects
+
+    func folders(in dividerID: UUID?) -> [Folder] {
+        folders.filter { folder in
+            if let dividerID = dividerID { return folder.dividerID == dividerID }
+            // Subjects whose divider was deleted count as ungrouped.
+            guard let own = folder.dividerID else { return true }
+            return !dividers.contains { $0.id == own }
+        }
+    }
+
+    @discardableResult
+    func addFolder(named name: String, dividerID: UUID? = nil) -> Folder? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let folder = Folder(id: UUID(), name: trimmed, colorIndex: folders.count, dividerID: dividerID)
+        folders.append(folder)
+        persistFolders()
+        if let dividerID = dividerID, let index = dividers.firstIndex(where: { $0.id == dividerID }), dividers[index].isCollapsed {
+            dividers[index].isCollapsed = false
+            persistDividers()
+        }
+        return folder
+    }
+
+    func renameFolder(_ id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = folders.firstIndex(where: { $0.id == id }) else { return }
+        folders[index].name = trimmed
+        persistFolders()
+    }
+
+    func setFolderColor(_ id: UUID, colorIndex: Int) {
+        guard let index = folders.firstIndex(where: { $0.id == id }) else { return }
+        folders[index].colorIndex = colorIndex
+        persistFolders()
+    }
+
+    func moveFolder(_ id: UUID, toDivider dividerID: UUID?) {
+        guard let index = folders.firstIndex(where: { $0.id == id }) else { return }
+        folders[index].dividerID = dividerID
+        persistFolders()
+    }
+
+    /// Deleting a subject keeps its notes (they become Unfiled), like Notability.
+    func deleteFolder(_ id: UUID) {
+        for note in notes where note.folderID == id {
+            move(note.id, to: nil)
+        }
+        folders.removeAll { $0.id == id }
+        persistFolders()
+    }
+
+    // MARK: Dividers
+
+    @discardableResult
+    func addDivider(named name: String) -> SubjectDivider? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let divider = SubjectDivider(id: UUID(), name: trimmed, isCollapsed: false)
+        dividers.append(divider)
+        persistDividers()
+        return divider
+    }
+
+    func renameDivider(_ id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = dividers.firstIndex(where: { $0.id == id }) else { return }
+        dividers[index].name = trimmed
+        persistDividers()
+    }
+
+    func toggleDivider(_ id: UUID) {
+        guard let index = dividers.firstIndex(where: { $0.id == id }) else { return }
+        dividers[index].isCollapsed.toggle()
+        persistDividers()
+    }
+
+    /// Deleting a divider keeps its subjects; they just become ungrouped.
+    func deleteDivider(_ id: UUID) {
+        for index in folders.indices where folders[index].dividerID == id {
+            folders[index].dividerID = nil
+        }
+        dividers.removeAll { $0.id == id }
+        persistFolders()
+        persistDividers()
+    }
+
+    // MARK: Thumbnails
+
+    func thumbnail(for note: NoteMeta) -> UIImage? {
+        let key = "\(note.id.uuidString)-\(note.modifiedAt.timeIntervalSince1970)" as NSString
+        if let cached = thumbCache.object(forKey: key) { return cached }
+        guard let image = UIImage(contentsOfFile: paths(for: note.id).thumb.path) else { return nil }
+        thumbCache.setObject(image, forKey: key)
+        return image
+    }
+
+    func saveThumbnail(_ image: UIImage, for id: UUID) {
+        guard let data = image.jpegData(compressionQuality: 0.8) else { return }
+        try? data.write(to: paths(for: id).thumb, options: .atomic)
+    }
+
+    private func regenerateThumbnail(for meta: NoteMeta) {
+        let paths = self.paths(for: meta.id)
+        guard let document = PDFDocument(url: paths.pdf), let page = document.page(at: 0) else { return }
+        let first = meta.pages.first?.id
+        let strokes = first.map { InkStorage.load(pageID: $0, paths: paths) } ?? []
+        let objects = meta.objects.filter { $0.pageID == first }
+        let image = NoteExporter.thumbnail(page: page, strokes: strokes, objects: objects, paths: paths, width: 320)
+        saveThumbnail(image, for: meta.id)
+    }
+
+    // MARK: Import – files
+
+    /// Imports PDFs, images and `.inkwell` backups. Returns the notes that were created.
+    @discardableResult
+    func importFiles(_ urls: [URL], folderID: UUID?) -> [NoteMeta] {
+        var created: [NoteMeta] = []
+        var images: [UIImage] = []
+        var imageTitle = "Imported Images"
+        var failures: [String] = []
+
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+            switch url.pathExtension.lowercased() {
+            case "pdf":
+                if let note = importPDF(at: url, folderID: folderID) {
+                    created.append(note)
+                } else {
+                    failures.append(url.lastPathComponent)
+                }
+            case "inkwell":
+                if let note = importInkwell(at: url, folderID: folderID) {
+                    created.append(note)
+                } else {
+                    failures.append(url.lastPathComponent)
+                }
+            case "png", "jpg", "jpeg", "heic", "heif", "gif", "tif", "tiff", "bmp", "webp":
+                if let image = UIImage(contentsOfFile: url.path) {
+                    images.append(image)
+                    imageTitle = url.deletingPathExtension().lastPathComponent
+                } else {
+                    failures.append(url.lastPathComponent)
+                }
+            default:
+                failures.append(url.lastPathComponent)
+            }
+        }
+
+        if !images.isEmpty {
+            let title = images.count == 1 ? imageTitle : "Imported Images"
+            if let note = importImages(images, title: title, folderID: folderID) {
+                created.append(note)
+            }
+        }
+
+        if !failures.isEmpty {
+            errorMessage = "Couldn't import: " + failures.joined(separator: ", ")
+        }
+        return created
+    }
+
+    /// A file sent from another app ("Open in Inkwell"). Only works in the standalone build.
+    func handleOpenURL(_ url: URL) {
+        let created = importFiles([url], folderID: nil)
+        if url.path.contains("/Inbox/") {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if let first = created.first {
+            pendingOpenNoteID = first.id
+        }
+    }
+
+    // MARK: Import – clipboard & drag and drop (work inside Swift Playgrounds)
+
+    /// Copy a PDF or image in any app, then paste it into Inkwell.
+    @discardableResult
+    func importFromPasteboard(folderID: UUID?) -> NoteMeta? {
+        let pasteboard = UIPasteboard.general
+        if let data = pasteboard.data(forPasteboardType: UTType.pdf.identifier),
+           let document = PDFDocument(data: data) {
+            return importPDFDocument(document, title: "Pasted PDF", folderID: folderID, sourceURL: nil)
+        }
+        if let url = pasteboard.url, url.isFileURL {
+            return importFiles([url], folderID: folderID).first
+        }
+        if let images = pasteboard.images, !images.isEmpty {
+            return importImages(images, title: "Pasted Image", folderID: folderID)
+        }
+        errorMessage = "Nothing to paste. In another app, use Share → Copy on a PDF or image first."
+        return nil
+    }
+
+    /// PDFs / images dragged in from Files, Safari, Photos… (iPad Split View or Slide Over).
+    /// Collects results from item-provider callbacks (which run on background threads).
+    private final class DropResults {
+        let lock = NSLock()
+        var pdfURLs: [URL] = []
+        var images: [UIImage] = []
+
+        func add(pdf url: URL) {
+            lock.lock()
+            pdfURLs.append(url)
+            lock.unlock()
+        }
+
+        func add(image: UIImage) {
+            lock.lock()
+            images.append(image)
+            lock.unlock()
+        }
+    }
+
+    func importDropped(_ providers: [NSItemProvider], folderID: UUID?, completion: @escaping ([NoteMeta]) -> Void) {
+        let group = DispatchGroup()
+        let results = DropResults()
+        let dropDir = NoteExporter.makeExportDirectory()
+
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
+                group.enter()
+                provider.loadFileRepresentation(forTypeIdentifier: UTType.pdf.identifier) { url, _ in
+                    if let url = url {
+                        // The system deletes the original after this handler returns.
+                        let copy = dropDir.appendingPathComponent(url.lastPathComponent)
+                        if (try? FileManager.default.copyItem(at: url, to: copy)) != nil {
+                            results.add(pdf: copy)
+                        }
+                    }
+                    group.leave()
+                }
+            } else if provider.canLoadObject(ofClass: UIImage.self) {
+                group.enter()
+                _ = provider.loadObject(ofClass: UIImage.self) { object, _ in
+                    if let image = object as? UIImage {
+                        results.add(image: image)
+                    }
+                    group.leave()
+                }
+            }
+        }
+
+        group.notify(queue: .main) {
+            var created = self.importFiles(results.pdfURLs, folderID: folderID)
+            if !results.images.isEmpty, let note = self.importImages(results.images, title: "Dropped Images", folderID: folderID) {
+                created.append(note)
+            }
+            completion(created)
+        }
+    }
+
+    // MARK: Import – builders
+
+    @discardableResult
+    func importImages(_ images: [UIImage], title: String, folderID: UUID?) -> NoteMeta? {
+        guard !images.isEmpty else { return nil }
+        let id = UUID()
+        let paths = self.paths(for: id)
+        paths.ensureDirectories()
+
+        let width: CGFloat = 612
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: width, height: 792))
+        let data = renderer.pdfData { ctx in
+            for image in images {
+                let ratio = image.size.height / max(image.size.width, 1)
+                let rect = CGRect(x: 0, y: 0, width: width, height: max(120, width * ratio))
+                ctx.beginPage(withBounds: rect, pageInfo: [:])
+                UIColor.white.setFill()
+                UIRectFill(rect)
+                image.draw(in: rect)
+            }
+        }
+
+        do {
+            try data.write(to: paths.pdf)
+        } catch {
+            errorMessage = "Couldn't import the images: \(error.localizedDescription)"
+            return nil
+        }
+
+        return finishImport(id: id, title: title, folderID: folderID, pageCount: images.count)
+    }
+
+    private func importPDF(at url: URL, folderID: UUID?) -> NoteMeta? {
+        guard let document = PDFDocument(url: url) else { return nil }
+        return importPDFDocument(
+            document,
+            title: url.deletingPathExtension().lastPathComponent,
+            folderID: folderID,
+            sourceURL: url
+        )
+    }
+
+    private func importPDFDocument(_ document: PDFDocument, title: String, folderID: UUID?, sourceURL: URL?) -> NoteMeta? {
+        if document.isLocked && !document.unlock(withPassword: "") {
+            errorMessage = "“\(title)” is password protected."
+            return nil
+        }
+        guard document.pageCount > 0 else { return nil }
+
+        let id = UUID()
+        let paths = self.paths(for: id)
+        paths.ensureDirectories()
+        if !document.write(to: paths.pdf) {
+            guard let sourceURL = sourceURL, (try? FileManager.default.copyItem(at: sourceURL, to: paths.pdf)) != nil else {
+                return nil
+            }
+        }
+        return finishImport(id: id, title: title, folderID: folderID, pageCount: document.pageCount)
+    }
+
+    private func importInkwell(at url: URL, folderID: UUID?) -> NoteMeta? {
+        let id = UUID()
+        let paths = self.paths(for: id)
+        do {
+            var meta = try InkwellCodec.importArchive(from: url, into: paths)
+            meta.id = id
+            meta.folderID = folderID
+            meta.modifiedAt = Date()
+            update(meta)
+            regenerateThumbnail(for: meta)
+            return meta
+        } catch {
+            try? FileManager.default.removeItem(at: paths.dir)
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    private func finishImport(id: UUID, title: String, folderID: UUID?, pageCount: Int) -> NoteMeta {
+        let now = Date()
+        let meta = NoteMeta(
+            id: id,
+            title: title,
+            createdAt: now,
+            modifiedAt: now,
+            folderID: folderID,
+            isFavorite: false,
+            paperStyle: .lined,
+            paperColor: .white,
+            pageSize: .letter,
+            pages: (0..<pageCount).map { _ in PageInfo(id: UUID(), kind: .imported) },
+            objects: []
+        )
+        update(meta)
+        regenerateThumbnail(for: meta)
+        return meta
+    }
+
+    // MARK: Export (from the library, note not open)
+
+    func export(_ meta: NoteMeta, kind: ShareKind, completion: @escaping ([URL]?) -> Void) {
+        let paths = self.paths(for: meta.id)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let urls = NoteExporter.export(kind: kind, meta: meta, paths: paths, strokes: nil)
+            DispatchQueue.main.async { completion(urls) }
+        }
+    }
+}

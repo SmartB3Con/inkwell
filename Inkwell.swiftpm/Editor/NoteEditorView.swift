@@ -1,0 +1,224 @@
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+
+/// Owns the NoteSession for one open note.
+struct EditorHost: View {
+    @StateObject private var session: NoteSession
+    private let close: () -> Void
+
+    init(meta: NoteMeta, store: NoteStore, close: @escaping () -> Void) {
+        _session = StateObject(wrappedValue: NoteSession(meta: meta, store: store))
+        self.close = close
+    }
+
+    var body: some View {
+        NoteEditorView(session: session) {
+            session.saveNow(final: true)
+            close()
+        }
+    }
+}
+
+struct NoteEditorView: View {
+    @ObservedObject var session: NoteSession
+    let close: () -> Void
+
+    @AppStorage("Inkwell.showPages") private var showPages = true
+    @State private var shareItem: ShareItem?
+    @State private var showPaper = false
+    @State private var showSettings = false
+    @State private var showRename = false
+    @State private var titleDraft = ""
+    @State private var showPhotoPicker = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showImporter = false
+    @State private var importPurpose: ImportPurpose = .image
+    @State private var errorText: String?
+
+    private enum ImportPurpose {
+        case image, pdf
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            EditorNavBar(
+                session: session,
+                chrome: session.chrome,
+                showPages: $showPages,
+                close: close,
+                onRename: {
+                    titleDraft = session.meta.title
+                    showRename = true
+                },
+                onPaper: { showPaper = true },
+                onSettings: { showSettings = true },
+                onShare: share,
+                onInsertPhoto: { showPhotoPicker = true },
+                onInsertImageFile: {
+                    importPurpose = .image
+                    showImporter = true
+                },
+                onAppendPDF: {
+                    importPurpose = .pdf
+                    showImporter = true
+                }
+            )
+            Divider()
+
+            HStack(spacing: 0) {
+                workspace
+                if showPages {
+                    Divider()
+                    PagesSidebar(session: session, chrome: session.chrome) {
+                        withAnimation(.easeInOut(duration: 0.22)) { showPages = false }
+                    }
+                    .transition(.move(edge: .trailing))
+                }
+            }
+        }
+        .background(Color(Theme.canvasBackground))
+        .overlay {
+            if session.isBusy {
+                ZStack {
+                    Color.black.opacity(0.25).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text(session.busyMessage).font(.callout)
+                    }
+                    .padding(24)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
+            }
+        }
+        .sheet(isPresented: $showPaper) {
+            PaperSettingsView(session: session)
+        }
+        .sheet(isPresented: $showSettings) {
+            InkSettingsView(tools: session.tools)
+        }
+        .sheet(item: $session.conversion) { request in
+            ConversionSheet(session: session, request: request)
+        }
+        .sheet(item: $shareItem) { item in
+            ShareSheet(items: item.urls)
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { item in
+            guard let item = item else { return }
+            Task { @MainActor in
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    session.addImage(image)
+                } else {
+                    errorText = "Couldn't load that photo."
+                }
+                photoItem = nil
+            }
+        }
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: importPurpose == .pdf ? [.pdf] : [.image],
+            allowsMultipleSelection: false
+        ) { result in
+            handleImport(result)
+        }
+        .alert("Rename Note", isPresented: $showRename) {
+            TextField("Title", text: $titleDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { session.rename(to: titleDraft) }
+        }
+        .alert(
+            "Something went wrong",
+            isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } }),
+            presenting: errorText
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
+        .onDisappear { session.saveNow(final: true) }
+    }
+
+    private var workspace: some View {
+        PDFEditorView(session: session)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .overlay(alignment: .top) {
+                VStack(spacing: 10) {
+                    FloatingToolbox(tools: session.tools) { showPhotoPicker = true }
+                    ZoomReadout(chrome: session.chrome)
+                }
+                .padding(.top, 10)
+            }
+            .overlay(alignment: .bottom) {
+                bottomBar
+                    .padding(.bottom, 18)
+                    .animation(.easeInOut(duration: 0.2), value: session.inkSelection)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                PageCounter(session: session, chrome: session.chrome)
+                    .padding(18)
+            }
+    }
+
+    @ViewBuilder
+    private var bottomBar: some View {
+        if let info = session.inkSelection {
+            InkSelectionBar(session: session, info: info)
+        } else if session.selectedObjectID != nil {
+            ObjectInspector(session: session)
+        } else if session.showPaperPicker {
+            PaperPickerBar(session: session) {
+                importPurpose = .pdf
+                showImporter = true
+            }
+        }
+    }
+
+    private func share(_ kind: ShareKind) {
+        session.export(kind) { urls in
+            if let urls = urls, !urls.isEmpty {
+                shareItem = ShareItem(urls: urls)
+            } else {
+                errorText = "Couldn't prepare the export."
+            }
+        }
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            errorText = error.localizedDescription
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            if importPurpose == .pdf {
+                if !session.appendPDF(at: url) {
+                    errorText = "Couldn't read that PDF."
+                }
+            } else {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if let image = UIImage(contentsOfFile: url.path) {
+                    session.addImage(image)
+                } else {
+                    errorText = "Couldn't read that image."
+                }
+            }
+        }
+    }
+}
+
+/// "125%" bubble while pinching.
+struct ZoomReadout: View {
+    @ObservedObject var chrome: EditorChrome
+
+    var body: some View {
+        Group {
+            if chrome.showZoomHUD {
+                ZoomHUD(percent: chrome.zoomPercent)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.15), value: chrome.showZoomHUD)
+    }
+}

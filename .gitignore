@@ -1,0 +1,8 @@
+AppSources/
+Generated/
+Inkwell.xcodeproj/
+build/
+Payload/
+*.ipa
+Inkwell.zip
+.DS_Store

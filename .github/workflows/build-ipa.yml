@@ -1,0 +1,56 @@
+name: Build Inkwell app (.ipa)
+
+# Runs on GitHub's free Mac computers. Start it from the "Actions" tab ("Run workflow"),
+# or it runs by itself whenever you upload changes. The result is an unsigned Inkwell.ipa
+# that Sideloadly / AltStore sign with your own free Apple ID when installing.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Copy the app sources out of the Swift Playgrounds package
+        run: |
+          rm -rf AppSources
+          mkdir -p AppSources
+          rsync -a --exclude 'Package.swift' --exclude '.*' Inkwell.swiftpm/ AppSources/
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      - name: Build
+        run: |
+          xcodebuild \
+            -project Inkwell.xcodeproj \
+            -scheme Inkwell \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            -quiet \
+            build
+
+      - name: Package Inkwell.ipa
+        run: |
+          rm -rf Payload Inkwell.ipa
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Inkwell.app Payload/
+          zip -qry Inkwell.ipa Payload
+
+      - name: Upload Inkwell.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Inkwell-ipa
+          path: Inkwell.ipa
+          retention-days: 30

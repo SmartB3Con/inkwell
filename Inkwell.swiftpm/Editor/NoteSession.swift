@@ -1,0 +1,916 @@
+import SwiftUI
+import PDFKit
+import Combine
+
+enum ZoomPreset {
+    case fitWidth
+    case fitPage
+    case percent(CGFloat)
+}
+
+struct InkSelectionInfo: Equatable {
+    var pageID: UUID
+    var count: Int
+}
+
+/// One open note. Owns the PDF document, per-page vector ink, page objects, undo and saving.
+/// It is also the PDFView overlay provider: every page gets a `PageOverlayView`.
+final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider, UIPencilInteractionDelegate, InkCanvasDelegate {
+
+    // MARK: Published state (changes rarely – frequent values live in `chrome`)
+
+    @Published var meta: NoteMeta
+    @Published private(set) var selectedObjectID: UUID?
+    @Published private(set) var inkSelection: InkSelectionInfo?
+    @Published var showPaperPicker = false
+    @Published var conversion: ConversionRequest?
+    @Published var isBusy = false
+    @Published var busyMessage = ""
+
+    let chrome = EditorChrome()
+    let thumbs = ThumbnailStore()
+    let tools = ToolState()
+    let history = UndoManager()
+    let store: NoteStore
+    let paths: NotePaths
+    let document: PDFDocument
+    weak var pdfView: PDFView?
+
+    // MARK: Private state
+
+    private var strokes: [UUID: [InkStroke]] = [:]
+    private var overlays: [UUID: PageOverlayView] = [:]
+    private var dirtyInk = Set<UUID>()
+    private var pendingThumbs = Set<UUID>()
+    private var pdfDirty = false
+    private var metaDirty = false
+    private var unpublishedChanges = false
+    private var renderScale: CGFloat = UIScreen.main.scale * 1.5
+
+    private let saveQueue = DispatchQueue(label: "inkwell.save", qos: .utility)
+    private var saveWork: DispatchWorkItem?
+    private var thumbWork: DispatchWorkItem?
+    private var hudWork: DispatchWorkItem?
+    private var sharpenWork: DispatchWorkItem?
+
+    private var cancellables = Set<AnyCancellable>()
+    private var viewCancellables = Set<AnyCancellable>()
+    private let imageCache = NSCache<NSString, UIImage>()
+
+    // MARK: Init
+
+    init(meta: NoteMeta, store: NoteStore) {
+        let paths = store.paths(for: meta.id)
+        let prepared = NoteSession.prepareDocument(meta: meta, paths: paths)
+        self.store = store
+        self.paths = paths
+        self.document = prepared.document
+        self.meta = prepared.meta
+        self.pdfDirty = prepared.repaired
+        self.metaDirty = prepared.repaired
+        super.init()
+        chrome.pageCount = document.pageCount
+        history.levelsOfUndo = 200
+        showPaperPicker = isBlankNewNote()
+        subscribe()
+    }
+
+    private static func prepareDocument(meta: NoteMeta, paths: NotePaths) -> (document: PDFDocument, meta: NoteMeta, repaired: Bool) {
+        var meta = meta
+        var repaired = false
+        let document: PDFDocument
+
+        if let loaded = PDFDocument(url: paths.pdf), loaded.pageCount > 0 {
+            document = loaded
+        } else {
+            let data = PaperRenderer.pdfData(style: meta.paperStyle, color: meta.paperColor, size: meta.pageSize.size)
+            if let generated = PDFDocument(data: data), generated.pageCount > 0 {
+                document = generated
+            } else {
+                let fallback = PDFDocument()
+                fallback.insert(PDFPage(), at: 0)
+                document = fallback
+            }
+            meta.pages = [PageInfo(id: UUID(), kind: .template)]
+            repaired = true
+        }
+
+        if meta.pages.count > document.pageCount {
+            meta.pages = Array(meta.pages.prefix(document.pageCount))
+            repaired = true
+        }
+        while meta.pages.count < document.pageCount {
+            meta.pages.append(PageInfo(id: UUID(), kind: .imported))
+            repaired = true
+        }
+        return (document, meta, repaired)
+    }
+
+    private func isBlankNewNote() -> Bool {
+        guard meta.pages.count == 1, meta.pages[0].kind == .template, meta.objects.isEmpty else { return false }
+        return ink(for: meta.pages[0].id).isEmpty
+    }
+
+    private func subscribe() {
+        tools.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyTools() }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in self?.saveNow(final: true) }
+            .store(in: &cancellables)
+    }
+
+    func attach(pdfView: PDFView) {
+        self.pdfView = pdfView
+        viewCancellables.removeAll()
+        let center = NotificationCenter.default
+
+        center.publisher(for: .PDFViewPageChanged, object: pdfView)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncPageIndex() }
+            .store(in: &viewCancellables)
+
+        center.publisher(for: .PDFViewScaleChanged, object: pdfView)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncZoom() }
+            .store(in: &viewCancellables)
+    }
+
+    // MARK: Page index & zoom
+
+    private func syncPageIndex() {
+        guard let pdfView = pdfView, let page = pdfView.currentPage else { return }
+        let index = document.index(for: page)
+        if index != NSNotFound, index != chrome.currentPageIndex {
+            chrome.currentPageIndex = index
+        }
+    }
+
+    private func syncZoom() {
+        guard let pdfView = pdfView else { return }
+        let fit = pdfView.scaleFactorForSizeToFit
+        if fit > 0 {
+            let percent = Int((pdfView.scaleFactor / fit * 100).rounded())
+            if percent != chrome.zoomPercent {
+                chrome.zoomPercent = percent
+                flashZoomHUD()
+            }
+        }
+
+        // Once the pinch settles, re-rasterise ink at the new on-screen resolution.
+        sharpenWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, let view = self.pdfView else { return }
+            self.renderScale = UIScreen.main.scale * min(max(view.scaleFactor, 1), 3)
+            for overlay in self.overlays.values {
+                overlay.ink.setRenderScale(self.renderScale)
+            }
+        }
+        sharpenWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func flashZoomHUD() {
+        if !chrome.showZoomHUD { chrome.showZoomHUD = true }
+        hudWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.chrome.showZoomHUD = false }
+        hudWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
+    }
+
+    func goTo(page index: Int) {
+        guard let page = document.page(at: index) else { return }
+        pdfView?.go(to: page)
+        chrome.currentPageIndex = index
+    }
+
+    func zoom(_ preset: ZoomPreset) {
+        guard let view = pdfView else { return }
+        switch preset {
+        case .fitWidth:
+            view.autoScales = true
+        case .fitPage:
+            guard let page = view.currentPage else { return }
+            let bounds = page.bounds(for: view.displayBox)
+            let scale = min((view.bounds.width - 36) / bounds.width, (view.bounds.height - 36) / bounds.height)
+            view.autoScales = false
+            view.scaleFactor = max(scale, view.minScaleFactor)
+        case .percent(let factor):
+            view.autoScales = false
+            view.scaleFactor = view.scaleFactorForSizeToFit * factor
+        }
+        syncZoom()
+    }
+
+    // MARK: PDFPageOverlayViewProvider
+
+    func pdfView(_ pdfView: PDFView, overlayViewFor page: PDFPage) -> UIView? {
+        let index = document.index(for: page)
+        guard index != NSNotFound, index < meta.pages.count else { return nil }
+        let id = meta.pages[index].id
+        if let existing = overlays[id] { return existing }
+
+        let overlay = PageOverlayView(pageID: id, pageSize: page.bounds(for: .cropBox).size, session: self)
+        overlay.ink.setRenderScale(renderScale)
+        overlay.ink.setStrokes(ink(for: id))
+        overlay.reloadObjects(objects(on: id))
+        overlay.apply(tools: tools)
+        overlay.setSelected(selectedObjectID)
+        overlays[id] = overlay
+        return overlay
+    }
+
+    func pdfView(_ pdfView: PDFView, willDisplayOverlayView overlayView: UIView, for page: PDFPage) {
+        (overlayView as? PageOverlayView)?.apply(tools: tools)
+    }
+
+    func pdfView(_ pdfView: PDFView, willEndDisplayingOverlayView overlayView: UIView, for page: PDFPage) {
+        // Ink lives in the session, so off-screen canvases can be dropped to keep memory flat.
+        guard let overlay = overlayView as? PageOverlayView, overlays.count > 8 else { return }
+        if inkSelection?.pageID == overlay.pageID { inkSelection = nil }
+        overlays[overlay.pageID] = nil
+    }
+
+    private func applyTools() {
+        for overlay in overlays.values {
+            overlay.apply(tools: tools)
+        }
+        if let view = pdfView as? NotePDFView {
+            view.twoFingerScroll = tools.fingerDrawing
+            view.allowsPencilScroll = tools.tool == .hand
+        }
+        if tools.tool != .hand && tools.tool != .text && selectedObjectID != nil {
+            selectObject(nil)
+        }
+    }
+
+    // MARK: Apple Pencil (double-tap & Pencil Pro squeeze)
+
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        // On iPadOS 17.5+ the newer callback below is used instead.
+        if #available(iOS 17.5, *) { return }
+        tools.handleDoubleTap()
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        tools.handleDoubleTap()
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        switch squeeze.phase {
+        case .began:
+            tools.handleSqueeze(began: true, ended: false)
+        case .ended, .cancelled:
+            tools.handleSqueeze(began: false, ended: true)
+        default:
+            break
+        }
+    }
+
+    // MARK: Ink
+
+    func ink(for pageID: UUID) -> [InkStroke] {
+        if let existing = strokes[pageID] { return existing }
+        let loaded = InkStorage.load(pageID: pageID, paths: paths)
+        strokes[pageID] = loaded
+        return loaded
+    }
+
+    func inkCanvasShouldBeginInput(_ canvas: InkCanvasView) -> Bool {
+        // A Pencil touch on a page that's still gliding just stops it.
+        !((pdfView as? NotePDFView)?.haltScrolling() ?? false)
+    }
+
+    func inkCanvas(_ canvas: InkCanvasView, didCommit strokes: [InkStroke], replacing previous: [InkStroke], actionName: String) {
+        applyInk(pageID: canvas.pageID, strokes, previous: previous, actionName: actionName, fromCanvas: true)
+        if actionName == "Ink" || actionName == "Shape", strokes.count > previous.count {
+            appendPageIfWritingOnLastPage(canvas.pageID)
+        }
+    }
+
+    func inkCanvasDidBeginInput(_ canvas: InkCanvasView) {
+        // Only one selection at a time across pages.
+        for overlay in overlays.values where overlay.ink !== canvas {
+            overlay.ink.clearSelection()
+        }
+        if showPaperPicker && tools.tool.isInk { showPaperPicker = false }
+    }
+
+    func inkCanvasSelectionDidChange(_ canvas: InkCanvasView) {
+        if canvas.selectionCount > 0 {
+            inkSelection = InkSelectionInfo(pageID: canvas.pageID, count: canvas.selectionCount)
+        } else if inkSelection?.pageID == canvas.pageID {
+            inkSelection = nil
+        }
+    }
+
+    func inkCanvas(_ canvas: InkCanvasView, didRequestTextAt point: CGPoint) {
+        addTextBox(pageID: canvas.pageID, at: point)
+    }
+
+    /// Stores a page's new ink and registers undo (redo is registered automatically during undo).
+    private func applyInk(pageID: UUID, _ new: [InkStroke], previous: [InkStroke], actionName: String, fromCanvas: Bool) {
+        strokes[pageID] = new
+        if !fromCanvas {
+            overlays[pageID]?.ink.setStrokes(new)
+        }
+        history.registerUndo(withTarget: self) { session in
+            session.applyInk(pageID: pageID, previous, previous: new, actionName: actionName, fromCanvas: false)
+        }
+        history.setActionName(actionName)
+        dirtyInk.insert(pageID)
+        pendingThumbs.insert(pageID)
+        scheduleSave()
+        scheduleThumbRefresh()
+        DispatchQueue.main.async { [weak self] in self?.refreshUndoState() }
+    }
+
+    func deleteInkSelection() {
+        guard let info = inkSelection else { return }
+        overlays[info.pageID]?.ink.deleteSelection()
+    }
+
+    func duplicateInkSelection() {
+        guard let info = inkSelection else { return }
+        overlays[info.pageID]?.ink.duplicateSelection()
+    }
+
+    func recolorInkSelection(hex: String) {
+        guard let info = inkSelection else { return }
+        overlays[info.pageID]?.ink.recolorSelection(InkColor.rgb(hex: hex))
+    }
+
+    func clearInkSelection() {
+        guard let info = inkSelection else { return }
+        overlays[info.pageID]?.ink.clearSelection()
+        inkSelection = nil
+    }
+
+    // MARK: Handwriting → text / math
+
+    func convertInkSelection(_ mode: ConversionMode) {
+        guard let info = inkSelection,
+              let snapshot = overlays[info.pageID]?.ink.selectionSnapshot() else { return }
+        isBusy = true
+        busyMessage = "Reading handwriting…"
+        let image = HandwritingRecognizer.render(strokes: snapshot.strokes, bounds: snapshot.bounds)
+        HandwritingRecognizer.recognize(image: image, math: mode == .math) { [weak self] text in
+            guard let self = self else { return }
+            self.isBusy = false
+            self.conversion = ConversionRequest(
+                pageID: info.pageID,
+                mode: mode,
+                bounds: snapshot.bounds,
+                strokeIDs: Set(snapshot.strokes.map { $0.id }),
+                color: snapshot.strokes.first?.color ?? 0,
+                recognized: text ?? ""
+            )
+        }
+    }
+
+    /// Puts the typed text on the page, optionally removing the handwriting it came from.
+    func finishConversion(_ request: ConversionRequest, text: String, replaceInk: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let lines = max(1, trimmed.components(separatedBy: "\n").count)
+        let fontSize = min(56, max(12, request.bounds.height / CGFloat(lines) * 0.62))
+        addTextObject(
+            pageID: request.pageID,
+            text: trimmed,
+            near: request.bounds,
+            placeRight: false,
+            fontSize: fontSize,
+            colorHex: InkColor.hex(request.color)
+        )
+        if replaceInk {
+            let current = ink(for: request.pageID)
+            let remaining = current.filter { !request.strokeIDs.contains($0.id) }
+            if remaining.count != current.count {
+                applyInk(pageID: request.pageID, remaining, previous: current, actionName: "Convert", fromCanvas: false)
+            }
+        }
+        clearInkSelection()
+    }
+
+    /// Math: writes the answer next to the handwriting (keeps the ink).
+    func insertConversionAnswer(_ request: ConversionRequest, answer: String) {
+        let fontSize = min(56, max(14, request.bounds.height * 0.6))
+        addTextObject(
+            pageID: request.pageID,
+            text: answer,
+            near: request.bounds,
+            placeRight: true,
+            fontSize: fontSize,
+            colorHex: InkColor.hex(request.color)
+        )
+        clearInkSelection()
+    }
+
+    // MARK: Undo / redo
+
+    func refreshUndoState() {
+        if history.canUndo != chrome.canUndo { chrome.canUndo = history.canUndo }
+        if history.canRedo != chrome.canRedo { chrome.canRedo = history.canRedo }
+    }
+
+    func undo() {
+        if history.canUndo { history.undo() }
+        refreshUndoState()
+    }
+
+    func redo() {
+        if history.canRedo { history.redo() }
+        refreshUndoState()
+    }
+
+    @objc func handleUndoGesture() {
+        guard tools.undoGestures else { return }
+        undo()
+    }
+
+    @objc func handleRedoGesture() {
+        guard tools.undoGestures else { return }
+        redo()
+    }
+
+    // MARK: Saving (disk writes happen off the main thread)
+
+    private func scheduleSave() {
+        saveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.saveNow() }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    private func scheduleThumbRefresh() {
+        thumbWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.thumbs.inkChanged(self.pendingThumbs)
+            self.pendingThumbs.removeAll()
+        }
+        thumbWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+
+    /// `final` also refreshes the library (thumbnail + note list); used when closing the note.
+    func saveNow(final: Bool = false, forcePDF: Bool = false) {
+        saveWork?.cancel()
+        saveWork = nil
+
+        let paths = self.paths
+        let changed = pdfDirty || metaDirty || !dirtyInk.isEmpty
+
+        if changed || forcePDF {
+            paths.ensureDirectories()
+            for id in dirtyInk {
+                let snapshot = strokes[id] ?? []
+                saveQueue.async { InkStorage.save(snapshot, pageID: id, paths: paths) }
+            }
+            dirtyInk.removeAll()
+
+            if pdfDirty || forcePDF {
+                document.write(to: paths.pdf)
+                pdfDirty = false
+            }
+
+            if changed {
+                var saved = meta
+                saved.modifiedAt = Date()
+                saveQueue.async { NoteStore.writeMeta(saved, to: paths) }
+                metaDirty = false
+                unpublishedChanges = true
+            }
+        }
+
+        guard final, unpublishedChanges else { return }
+        var saved = meta
+        saved.modifiedAt = Date()
+        if let firstID = meta.pages.first?.id, let page = document.page(at: 0) {
+            let image = NoteExporter.thumbnail(
+                page: page,
+                strokes: ink(for: firstID),
+                objects: objects(on: firstID),
+                paths: paths,
+                width: 320
+            )
+            store.saveThumbnail(image, for: meta.id)
+        }
+        saveQueue.async { NoteStore.writeMeta(saved, to: paths) }
+        saveQueue.sync {}   // let pending writes land before the library reads them
+        store.publish(saved)
+        unpublishedChanges = false
+    }
+
+    func rename(to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != meta.title else { return }
+        meta.title = trimmed
+        metaDirty = true
+        saveNow()
+    }
+
+    // MARK: Pages
+
+    private func structureChanged(goTo index: Int) {
+        pdfDirty = true
+        metaDirty = true
+        chrome.pageCount = document.pageCount
+        inkSelection = nil
+        reloadDocumentView(keepingPage: index)
+        scheduleSave()
+    }
+
+    /// Rebuilds the PDF view's layout after pages were added, removed or replaced.
+    private func reloadDocumentView(keepingPage index: Int) {
+        guard let view = pdfView else { return }
+        let wasAutoScaling = view.autoScales
+        let scale = view.scaleFactor
+        view.document = nil
+        view.document = document
+        if wasAutoScaling {
+            view.autoScales = true
+        } else {
+            view.scaleFactor = scale
+        }
+        view.layoutIfNeeded()
+        let target = min(max(index, 0), document.pageCount - 1)
+        if let page = document.page(at: target) {
+            view.go(to: page)
+        }
+        chrome.currentPageIndex = target
+    }
+
+    /// Writing on page n of n adds page n + 1, so there is always a fresh page waiting.
+    private func appendPageIfWritingOnLastPage(_ pageID: UUID) {
+        guard tools.autoAddPages, meta.pages.last?.id == pageID,
+              let last = document.page(at: document.pageCount - 1) else { return }
+        let page = PaperRenderer.makePage(style: meta.paperStyle, color: meta.paperColor, size: last.bounds(for: .cropBox).size)
+        document.insert(page, at: document.pageCount)
+        meta.pages.append(PageInfo(id: UUID(), kind: .template))
+        pdfDirty = true
+        metaDirty = true
+        chrome.pageCount = document.pageCount
+        pdfView?.layoutDocumentView()   // keeps your scroll position, unlike a full reload
+        scheduleSave()
+    }
+
+    func addPage(after index: Int? = nil) {
+        let at = min(max((index ?? chrome.currentPageIndex) + 1, 0), document.pageCount)
+        let reference = document.page(at: max(0, at - 1))
+        let size = reference?.bounds(for: .cropBox).size ?? meta.pageSize.size
+        let page = PaperRenderer.makePage(style: meta.paperStyle, color: meta.paperColor, size: size)
+        document.insert(page, at: at)
+        meta.pages.insert(PageInfo(id: UUID(), kind: .template), at: at)
+        showPaperPicker = false
+        structureChanged(goTo: at)
+    }
+
+    func duplicatePage(at index: Int) {
+        guard index < meta.pages.count,
+              let copy = document.page(at: index)?.copy() as? PDFPage else { return }
+        let sourceID = meta.pages[index].id
+        let newID = UUID()
+        document.insert(copy, at: index + 1)
+        meta.pages.insert(PageInfo(id: newID, kind: meta.pages[index].kind), at: index + 1)
+
+        strokes[newID] = ink(for: sourceID).map { stroke in
+            var duplicate = stroke
+            duplicate.id = UUID()
+            return duplicate
+        }
+        dirtyInk.insert(newID)
+
+        for object in objects(on: sourceID) {
+            var duplicate = object
+            duplicate.id = UUID()
+            duplicate.pageID = newID
+            if object.kind == .image {
+                try? FileManager.default.copyItem(at: paths.image(object.id), to: paths.image(duplicate.id))
+            }
+            meta.objects.append(duplicate)
+        }
+        structureChanged(goTo: index + 1)
+    }
+
+    func deletePage(at index: Int) {
+        guard index < meta.pages.count else { return }
+        if meta.pages.count == 1 {
+            clearPage(at: index)
+            return
+        }
+        let id = meta.pages[index].id
+        document.removePage(at: index)
+        meta.pages.remove(at: index)
+        removeObjects { $0.pageID == id }
+        strokes[id] = nil
+        dirtyInk.remove(id)
+        overlays[id] = nil
+        let paths = self.paths
+        saveQueue.async {
+            try? FileManager.default.removeItem(at: paths.ink(id))
+            try? FileManager.default.removeItem(at: paths.drawing(id))
+        }
+        history.removeAllActions()
+        refreshUndoState()
+        structureChanged(goTo: min(index, document.pageCount - 1))
+    }
+
+    func movePage(at index: Int, by offset: Int) {
+        let destination = index + offset
+        guard index >= 0, index < meta.pages.count, destination >= 0, destination < meta.pages.count,
+              let page = document.page(at: index) else { return }
+        document.removePage(at: index)
+        document.insert(page, at: destination)
+        let info = meta.pages.remove(at: index)
+        meta.pages.insert(info, at: destination)
+        structureChanged(goTo: destination)
+    }
+
+    func clearPage(at index: Int) {
+        guard index < meta.pages.count else { return }
+        let id = meta.pages[index].id
+        let previous = ink(for: id)
+        if !previous.isEmpty {
+            applyInk(pageID: id, [], previous: previous, actionName: "Clear Page", fromCanvas: false)
+        }
+        if meta.objects.contains(where: { $0.pageID == id }) {
+            removeObjects { $0.pageID == id }
+            overlays[id]?.reloadObjects([])
+            thumbs.pageChanged(id)
+        }
+        scheduleSave()
+    }
+
+    /// Appends all pages of another PDF to the end of this note.
+    func appendPDF(at url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let other = PDFDocument(url: url), other.pageCount > 0 else { return false }
+        if other.isLocked && !other.unlock(withPassword: "") { return false }
+
+        let firstNew = document.pageCount
+        for index in 0..<other.pageCount {
+            guard let page = other.page(at: index)?.copy() as? PDFPage else { continue }
+            document.insert(page, at: document.pageCount)
+            meta.pages.append(PageInfo(id: UUID(), kind: .imported))
+        }
+        showPaperPicker = false
+        structureChanged(goTo: firstNew)
+        return true
+    }
+
+    func updatePaper(style: PaperStyle, color: PaperColor, size: PageSizePreset, applyToExisting: Bool) {
+        meta.paperStyle = style
+        meta.paperColor = color
+        meta.pageSize = size
+        metaDirty = true
+
+        if applyToExisting {
+            for (index, info) in meta.pages.enumerated() where info.kind == .template {
+                guard let old = document.page(at: index) else { continue }
+                let replacement = PaperRenderer.makePage(style: style, color: color, size: old.bounds(for: .cropBox).size)
+                document.removePage(at: index)
+                document.insert(replacement, at: index)
+                thumbs.pageChanged(info.id)
+            }
+            structureChanged(goTo: chrome.currentPageIndex)
+        } else {
+            scheduleSave()
+        }
+    }
+
+    // MARK: Thumbnails
+
+    func thumbnailInputs(pageID: UUID) -> (page: PDFPage, pageSize: CGSize, strokes: [InkStroke], objects: [PageObject])? {
+        guard let index = meta.pages.firstIndex(where: { $0.id == pageID }),
+              let page = document.page(at: index) else { return nil }
+        return (page, page.bounds(for: .cropBox).size, ink(for: pageID), objects(on: pageID))
+    }
+
+    // MARK: Objects (text boxes & images)
+
+    func objects(on pageID: UUID) -> [PageObject] {
+        meta.objects.filter { $0.pageID == pageID }
+    }
+
+    func image(for object: PageObject) -> UIImage? {
+        let key = object.id.uuidString as NSString
+        if let cached = imageCache.object(forKey: key) { return cached }
+        guard let image = UIImage(contentsOfFile: paths.image(object.id).path) else { return nil }
+        imageCache.setObject(image, forKey: key)
+        return image
+    }
+
+    var selectedObject: PageObject? {
+        guard let id = selectedObjectID else { return nil }
+        return meta.objects.first { $0.id == id }
+    }
+
+    func selectObject(_ id: UUID?) {
+        guard id != selectedObjectID else { return }
+        selectedObjectID = id
+        for overlay in overlays.values {
+            overlay.setSelected(id)
+        }
+    }
+
+    private func pageSize(of pageID: UUID) -> CGSize? {
+        guard let index = meta.pages.firstIndex(where: { $0.id == pageID }),
+              let page = document.page(at: index) else { return nil }
+        return page.bounds(for: .cropBox).size
+    }
+
+    /// Text tool: a tap on the page starts a text box right there.
+    func addTextBox(pageID: UUID, at point: CGPoint) {
+        guard let size = pageSize(of: pageID) else { return }
+        let width = min(320, max(140, size.width - point.x - 24))
+        let frame = CGRect(
+            x: max(8, min(point.x - 6, size.width - width - 8)),
+            y: max(8, min(point.y - 22, size.height - 52)),
+            width: width,
+            height: 44
+        )
+        let object = PageObject(id: UUID(), pageID: pageID, kind: .text, frame: frame,
+                                text: "", fontSize: 18, colorHex: tools.pen.colorHex)
+        meta.objects.append(object)
+        metaDirty = true
+        showPaperPicker = false
+        overlays[pageID]?.reloadObjects(objects(on: pageID))
+        overlays[pageID]?.apply(tools: tools)
+        selectObject(object.id)
+        overlays[pageID]?.beginEditing(object.id)
+        appendPageIfWritingOnLastPage(pageID)
+        scheduleSave()
+    }
+
+    /// A finished (not editing) text box sized to fit its text, placed next to or over `bounds`.
+    private func addTextObject(pageID: UUID, text: String, near bounds: CGRect, placeRight: Bool, fontSize: CGFloat, colorHex: String) {
+        guard let size = pageSize(of: pageID) else { return }
+        let font = UIFont.systemFont(ofSize: fontSize)
+        let maxWidth = max(120, size.width - 32)
+        let measured = (text as NSString).boundingRect(
+            with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font],
+            context: nil
+        )
+        let width = min(maxWidth, ceil(measured.width) + 16)
+        let height = ceil(measured.height) + 16
+
+        var origin: CGPoint
+        if placeRight && bounds.maxX + 10 + width <= size.width - 8 {
+            origin = CGPoint(x: bounds.maxX + 10, y: bounds.midY - height / 2)
+        } else if placeRight {
+            origin = CGPoint(x: bounds.minX, y: bounds.maxY + 6)
+        } else {
+            origin = CGPoint(x: bounds.minX - 6, y: bounds.minY - 6)
+        }
+        origin.x = min(max(8, origin.x), size.width - width - 8)
+        origin.y = min(max(8, origin.y), size.height - height - 8)
+
+        let object = PageObject(id: UUID(), pageID: pageID, kind: .text,
+                                frame: CGRect(origin: origin, size: CGSize(width: width, height: height)),
+                                text: text, fontSize: fontSize, colorHex: colorHex)
+        meta.objects.append(object)
+        metaDirty = true
+        overlays[pageID]?.reloadObjects(objects(on: pageID))
+        thumbs.pageChanged(pageID)
+        scheduleSave()
+    }
+
+    func addImage(_ image: UIImage) {
+        let index = chrome.currentPageIndex
+        guard index < meta.pages.count, let page = document.page(at: index) else { return }
+        let pageID = meta.pages[index].id
+        let pageSize = page.bounds(for: .cropBox).size
+
+        let prepared = NoteSession.downscaled(image, maxDimension: 2000)
+        guard let data = prepared.jpegData(compressionQuality: 0.88) else { return }
+
+        let width = min(pageSize.width * 0.6, max(120, prepared.size.width))
+        let height = min(pageSize.height * 0.9, width * prepared.size.height / max(prepared.size.width, 1))
+        let fittedWidth = height * prepared.size.width / max(prepared.size.height, 1)
+        let object = PageObject(
+            id: UUID(),
+            pageID: pageID,
+            kind: .image,
+            frame: CGRect(x: (pageSize.width - fittedWidth) / 2, y: (pageSize.height - height) / 2, width: fittedWidth, height: height),
+            text: "",
+            fontSize: 18,
+            colorHex: "000000"
+        )
+
+        paths.ensureDirectories()
+        do {
+            try data.write(to: paths.image(object.id))
+        } catch {
+            return
+        }
+
+        meta.objects.append(object)
+        metaDirty = true
+        showPaperPicker = false
+        tools.tool = .hand
+        overlays[pageID]?.apply(tools: tools)
+        overlays[pageID]?.reloadObjects(objects(on: pageID))
+        selectObject(object.id)
+        thumbs.pageChanged(pageID)
+        scheduleSave()
+    }
+
+    /// Called by the page overlay when the user finishes moving, resizing or editing an object.
+    func commitObject(_ object: PageObject) {
+        guard let index = meta.objects.firstIndex(where: { $0.id == object.id }) else { return }
+        if object.kind == .text, object.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            removeObject(id: object.id)
+            return
+        }
+        meta.objects[index] = object
+        metaDirty = true
+        thumbs.pageChanged(object.pageID)
+        scheduleSave()
+    }
+
+    func updateSelectedObject(_ change: (inout PageObject) -> Void) {
+        guard let id = selectedObjectID,
+              let index = meta.objects.firstIndex(where: { $0.id == id }) else { return }
+        var object = meta.objects[index]
+        change(&object)
+        meta.objects[index] = object
+        metaDirty = true
+        overlays[object.pageID]?.reloadObjects(objects(on: object.pageID))
+        thumbs.pageChanged(object.pageID)
+        scheduleSave()
+    }
+
+    func deleteSelectedObject() {
+        guard let id = selectedObjectID else { return }
+        removeObject(id: id)
+    }
+
+    private func removeObject(id: UUID) {
+        guard let object = meta.objects.first(where: { $0.id == id }) else { return }
+        meta.objects.removeAll { $0.id == id }
+        if object.kind == .image {
+            try? FileManager.default.removeItem(at: paths.image(id))
+            imageCache.removeObject(forKey: id.uuidString as NSString)
+        }
+        if selectedObjectID == id { selectedObjectID = nil }
+        overlays[object.pageID]?.reloadObjects(objects(on: object.pageID))
+        thumbs.pageChanged(object.pageID)
+        metaDirty = true
+        scheduleSave()
+    }
+
+    private func removeObjects(where predicate: (PageObject) -> Bool) {
+        for object in meta.objects where predicate(object) && object.kind == .image {
+            try? FileManager.default.removeItem(at: paths.image(object.id))
+        }
+        meta.objects.removeAll(where: predicate)
+        if let id = selectedObjectID, !meta.objects.contains(where: { $0.id == id }) {
+            selectedObjectID = nil
+        }
+        metaDirty = true
+    }
+
+    private static func downscaled(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let longest = max(image.size.width, image.size.height)
+        guard longest > maxDimension else { return image }
+        let ratio = maxDimension / longest
+        let size = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    // MARK: Export
+
+    func export(_ kind: ShareKind, completion: @escaping ([URL]?) -> Void) {
+        saveNow(forcePDF: true)
+        saveQueue.sync {}   // ink files must be on disk before packing an .inkwell
+        isBusy = true
+        busyMessage = kind == .inkwell ? "Packing note…" : (kind == .pdf ? "Rendering PDF…" : "Rendering pages…")
+
+        let snapshotMeta = meta
+        let snapshotPaths = paths
+        var snapshotInk: [UUID: [InkStroke]] = [:]
+        for info in meta.pages {
+            snapshotInk[info.id] = ink(for: info.id)
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let urls = NoteExporter.export(kind: kind, meta: snapshotMeta, paths: snapshotPaths, strokes: snapshotInk)
+            DispatchQueue.main.async {
+                self.isBusy = false
+                completion(urls)
+            }
+        }
+    }
+}

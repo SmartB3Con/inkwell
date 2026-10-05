@@ -1,0 +1,70 @@
+# XcodeGen spec used by the GitHub Actions build (.github/workflows/build-ipa.yml).
+# It turns the Swift Playgrounds sources into a normal iPad/iPhone app you can install
+# with Sideloadly or AltStore. You don't need to edit this.
+name: Inkwell
+options:
+  bundleIdPrefix: com.inkwellnotes
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Inkwell:
+    type: application
+    platform: iOS
+    sources:
+      - path: AppSources        # copied from Inkwell.swiftpm by the workflow
+      - path: AppResources
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: Inkwell
+        CFBundleShortVersionString: "3.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Show your notes folder in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: false
+        # Makes "Inkwell" appear in other apps' share sheets for PDFs, images and .inkwell notes.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: PDF Document
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.adobe.pdf]
+          - CFBundleTypeName: Image
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.image]
+          - CFBundleTypeName: Inkwell Note
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.inkwellnotes.note]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.inkwellnotes.note
+            UTTypeDescription: Inkwell Note
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [inkwell]
+    settings:
+      base:
+        PRODUCT_NAME: Inkwell
+        PRODUCT_BUNDLE_IDENTIFIER: com.inkwellnotes.app.igaxcy
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "3.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_PREVIEWS: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+    scheme: {}
