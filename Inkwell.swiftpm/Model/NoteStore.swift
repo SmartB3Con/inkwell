@@ -213,7 +213,6 @@ final class NoteStore: ObservableObject {
         )
         update(meta)
         regenerateThumbnail(for: meta)
-        SearchIndexer.shared.indexFromDisk(meta: meta, paths: paths(for: id))
         return meta
     }
 
@@ -622,6 +621,7 @@ final class NoteStore: ObservableObject {
         )
         update(meta)
         regenerateThumbnail(for: meta)
+        SearchIndexer.shared.indexFromDisk(meta: meta, paths: self.paths(for: id))
         return meta
     }
 

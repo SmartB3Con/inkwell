@@ -57,6 +57,9 @@ The full list of your instructions, kept up to date as new ones come in.
 
 ## Search
 20a. 🔨 **Search, including handwriting search.** Handwriting is recognised in the background, so you can find notes by what you wrote, both in the library and inside a note (with matches highlighted).
+    - Library: the search box finds notes by title, handwriting, typed text and PDF text. Each card shows the matching line and page. Tapping a card opens the note with the matches highlighted.
+    - Inside a note: the 🔍 button in the top bar (or ⌘F with a keyboard) opens the search bar. It shows "x of n", has ↑/↓ to jump between matches and lists matching lines with page numbers.
+    - Free and offline: Apple's on-device text recognition (Vision). Nothing leaves the iPad, with no API or account.
 
 ## Timer and ChatGPT
 24. ✅ **A timer inside the note.** The ring pill in the top bar: countdown or stopwatch.
