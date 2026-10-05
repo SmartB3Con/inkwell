@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Grid card: page thumbnail, title, date and subject colour.
+/// Grid card: the first page as a notebook with a subject-coloured spine, pages peeking out
+/// behind it when the note has more than one, and a serif title underneath.
 struct NoteCardView: View {
     @EnvironmentObject private var store: NoteStore
     let note: NoteMeta
@@ -10,22 +11,46 @@ struct NoteCardView: View {
         return store.folders.first { $0.id == id }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            thumbnail
+    private var spine: Color {
+        folder.map { Theme.folderColor($0.colorIndex) } ?? Color(white: 0.7)
+    }
 
-            VStack(alignment: .leading, spacing: 3) {
+    private let pageShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ZStack {
+                if note.pages.count > 1 {
+                    pageShape
+                        .fill(Color(white: 0.95))
+                        .overlay(pageShape.stroke(Color.black.opacity(0.06), lineWidth: 1))
+                        .rotationEffect(.degrees(3.5))
+                        .offset(x: 5, y: 3)
+                        .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+                }
+                cover
+            }
+            .aspectRatio(0.77, contentMode: .fit)
+
+            VStack(alignment: .leading, spacing: 5) {
                 Text(note.title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                HStack(spacing: 5) {
+                    .font(.system(size: 16, weight: .semibold, design: .serif))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                HStack(spacing: 6) {
                     if let folder = folder {
+                        Text(folder.name.uppercased())
+                            .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                            .tracking(0.8)
+                            .foregroundColor(spine)
+                            .lineLimit(1)
                         Circle()
-                            .fill(Theme.folderColor(folder.colorIndex))
-                            .frame(width: 7, height: 7)
+                            .fill(Color.secondary.opacity(0.5))
+                            .frame(width: 3, height: 3)
                     }
-                    Text(note.modifiedAt.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption)
+                    Text(note.modifiedAt.formatted(.relative(presentation: .named)))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
@@ -34,42 +59,56 @@ struct NoteCardView: View {
         }
     }
 
-    private var thumbnail: some View {
+    private var cover: some View {
         Color.white
-            .aspectRatio(0.77, contentMode: .fit)
             .overlay(alignment: .top) {
                 if let image = store.thumbnail(for: note) {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
                 } else {
-                    Image(systemName: "doc.text")
-                        .font(.largeTitle)
-                        .foregroundColor(Color(.tertiaryLabel))
+                    Image(systemName: "scribble.variable")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundColor(Color(white: 0.8))
                         .frame(maxHeight: .infinity)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Color.black.opacity(0.08), lineWidth: 1)
-            )
+            .overlay(alignment: .leading) {
+                LinearGradient(colors: [spine, spine.opacity(0.82)], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 9)
+                    .overlay(alignment: .trailing) {
+                        Rectangle().fill(Color.black.opacity(0.15)).frame(width: 1)
+                    }
+            }
+            .clipShape(pageShape)
+            .overlay(pageShape.stroke(Color.black.opacity(0.07), lineWidth: 1))
             .overlay(alignment: .topTrailing) {
                 if note.isFavorite {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(6)
-                        .background(Circle().fill(Color.orange))
-                        .padding(7)
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 22))
+                        .foregroundColor(.orange)
+                        .shadow(color: .black.opacity(0.2), radius: 1, y: 1)
+                        .offset(y: -3)
+                        .padding(.trailing, 12)
                 }
             }
-            .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(alignment: .bottomTrailing) {
+                if note.pages.count > 1 {
+                    Text("\(note.pages.count) pages")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.black.opacity(0.55)))
+                        .padding(8)
+                }
+            }
+            .shadow(color: .black.opacity(0.13), radius: 10, y: 5)
+            .contentShape(pageShape)
     }
 }
 
-/// List row: small thumbnail, title, date, subject.
+/// List row: a paper strip with the subject colour down its edge.
 struct NoteRowView: View {
     @EnvironmentObject private var store: NoteStore
     let note: NoteMeta
@@ -79,27 +118,35 @@ struct NoteRowView: View {
         return store.folders.first { $0.id == id }
     }
 
+    private var spine: Color {
+        folder.map { Theme.folderColor($0.colorIndex) } ?? Color(white: 0.7)
+    }
+
     var body: some View {
         HStack(spacing: 14) {
             Color.white
-                .frame(width: 44, height: 57)
+                .frame(width: 46, height: 60)
                 .overlay(alignment: .top) {
                     if let image = store.thumbnail(for: note) {
                         Image(uiImage: image).resizable().scaledToFill()
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(Color.black.opacity(0.1), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(Color.black.opacity(0.1), lineWidth: 1))
+                .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(note.title).font(.body.weight(.semibold)).lineLimit(1)
+                    Text(note.title)
+                        .font(.system(size: 16, weight: .semibold, design: .serif))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
                     if note.isFavorite {
-                        Image(systemName: "star.fill").font(.caption).foregroundColor(.orange)
+                        Image(systemName: "bookmark.fill").font(.caption).foregroundColor(.orange)
                     }
                 }
-                Text(note.modifiedAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption)
+                Text("\(note.modifiedAt.formatted(.relative(presentation: .named))) · \(note.pages.count == 1 ? "1 page" : "\(note.pages.count) pages")")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.secondary)
             }
 
@@ -107,14 +154,40 @@ struct NoteRowView: View {
 
             if let folder = folder {
                 Text(folder.name)
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .foregroundColor(Theme.folderColor(folder.colorIndex))
-                    .background(Capsule().fill(Theme.folderColor(folder.colorIndex).opacity(0.14)))
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .foregroundColor(spine)
+                    .background(Capsule().fill(spine.opacity(0.14)))
             }
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(Color.secondary.opacity(0.6))
         }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
+        .padding(.vertical, 10)
+        .padding(.leading, 18)
+        .padding(.trailing, 16)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(LibraryPalette.card)
+        )
+        .overlay(alignment: .leading) {
+            UnevenSpine(color: spine)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+/// The coloured strip down the left edge of a list row.
+private struct UnevenSpine: View {
+    let color: Color
+
+    var body: some View {
+        Rectangle()
+            .fill(color)
+            .frame(width: 5)
     }
 }
