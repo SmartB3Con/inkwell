@@ -68,6 +68,36 @@ def downgrade(model, path):
     return alias_missing_converters(model)
 
 
+def register_missing_coreml_ops():
+    """onnx2torch emits torch.less / greater / ... which coremltools doesn't map yet."""
+    from coremltools.converters.mil import Builder as mb
+    from coremltools.converters.mil.frontend.torch.ops import _get_inputs
+    from coremltools.converters.mil.frontend.torch.torch_op_registry import register_torch_op
+    try:
+        from coremltools.converters.mil.mil.ops.defs._utils import promote_input_dtypes
+    except Exception:  # noqa: BLE001
+        promote_input_dtypes = None
+
+    def make(name, builder):
+        def convert_op(context, node):
+            x, y = _get_inputs(context, node, expected=2)
+            if promote_input_dtypes is not None:
+                x, y = promote_input_dtypes([x, y])
+            context.add(builder(x=x, y=y, name=node.name))
+        convert_op.__name__ = name
+        try:
+            register_torch_op(convert_op)
+            print(f"   registered Core ML op: {name}")
+        except Exception as error:  # noqa: BLE001
+            print(f"   skip {name}: {error}")
+
+    make("less", mb.less)
+    make("less_equal", mb.less_equal)
+    make("greater", mb.greater)
+    make("greater_equal", mb.greater_equal)
+    make("not_equal", mb.not_equal)
+
+
 def describe(path):
     model = onnx.load(path)
     print(f"== {os.path.basename(path)}")
@@ -206,6 +236,7 @@ def main():
         example_ids[0, 0] = start
         traced_dec = torch.jit.trace(decoder, (example_ids, torch.from_numpy(hidden)))
 
+    register_missing_coreml_ops()
     ml_enc = ct.convert(
         traced_enc,
         inputs=[ct.TensorType(name="pixel_values", shape=pixel.shape, dtype=np.float32)],
