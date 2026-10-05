@@ -39,6 +39,19 @@ def fetch(name):
     return hf_hub_download(REPO, name)
 
 
+def downgrade(model, path):
+    """onnx2torch doesn't know the newest op versions (e.g. Pad-18): convert to an older opset."""
+    for target in (17, 16, 13):
+        try:
+            converted = onnx.version_converter.convert_version(model, target)
+            onnx.checker.check_model(converted)
+            print(f"   {os.path.basename(path)}: converted to opset {target}")
+            return converted
+        except Exception as error:  # noqa: BLE001
+            print(f"   opset {target} failed: {error}")
+    return model
+
+
 def describe(path):
     model = onnx.load(path)
     print(f"== {os.path.basename(path)}")
@@ -140,8 +153,14 @@ def main():
     print("ONNX  :", reference)
 
     # ---- ONNX -> PyTorch -> Core ML
-    enc_torch = convert(enc_onnx).eval()
-    dec_torch = convert(dec_onnx).eval()
+    enc_torch = convert(downgrade(enc_onnx, enc_path)).eval()
+    dec_torch = convert(downgrade(dec_onnx, dec_path)).eval()
+
+    # Sanity check the PyTorch versions before going further.
+    with torch.no_grad():
+        torch_hidden = enc_torch(torch.from_numpy(pixel))
+        torch_hidden = torch_hidden[0] if isinstance(torch_hidden, (tuple, list)) else torch_hidden
+        print("torch vs onnx encoder max diff:", float(np.abs(torch_hidden.numpy() - hidden).max()))
 
     class Decoder(torch.nn.Module):
         """Fixed-length decoder: ids are padded to MAX_LEN; causal attention means padding
