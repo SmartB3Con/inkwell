@@ -42,6 +42,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     let thumbs = ThumbnailStore()
     let tools = ToolState()
     let timer = StudyTimer()
+    let search = NoteSearch()
     let activity: ActivityStore
     let history = UndoManager()
     let store: NoteStore
@@ -65,6 +66,22 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     private var isRestoring = false
     private var lastVersionDate: Date?
     private var changedSinceVersion = false
+
+    // Writing across the page border: the page currently continuing the stroke, and every page it reached.
+    private weak var carryTarget: InkCanvasView?
+    private var carriedCanvases: [InkCanvasView] = []
+    /// A Pencil / finger is on the page right now.
+    private var inputActive = false
+    /// Pages added while you write; checked once they're on screen (they must take ink straight away).
+    private var unverifiedPages = Set<UUID>()
+    private var repairWork: DispatchWorkItem?
+
+    // Search
+    private var searchDirty = Set<UUID>()
+    private var indexWork: DispatchWorkItem?
+    private var searchHighlights: [UUID: [CGRect]] = [:]
+    private var currentHighlight: (pageID: UUID, rect: CGRect)?
+    private var jumpToFirstMatch = false
 
     private let saveQueue = DispatchQueue(label: "inkwell.save", qos: .utility)
     private var saveWork: DispatchWorkItem?
@@ -94,6 +111,13 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         history.levelsOfUndo = 200
         showPaperPicker = isBlankNewNote()
         subscribe()
+        store.openNoteID = meta.id
+        // Reads any handwriting that isn't indexed yet (notes from before search existed).
+        SearchIndexer.shared.indexFromDisk(meta: self.meta, paths: paths)
+    }
+
+    deinit {
+        if store.openNoteID == meta.id { store.openNoteID = nil }
     }
 
     private static func prepareDocument(meta: NoteMeta, paths: NotePaths) -> (document: PDFDocument, meta: NoteMeta, repaired: Bool) {
@@ -141,6 +165,26 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
             .sink { [weak self] _ in self?.saveNow(final: true) }
             .store(in: &cancellables)
+
+        search.$query
+            .removeDuplicates()
+            .debounce(for: .milliseconds(160), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.updateSearchResults(resetPosition: true) }
+            .store(in: &cancellables)
+
+        search.$isActive
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] active in self?.searchActivationChanged(active) }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: SearchIndexer.didUpdate)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] notification in
+                guard let self = self, notification.userInfo?["note"] as? UUID == self.meta.id else { return }
+                self.searchIndexChanged()
+            }
+            .store(in: &cancellables)
     }
 
     func attach(pdfView: PDFView) {
@@ -156,6 +200,11 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         center.publisher(for: .PDFViewScaleChanged, object: pdfView)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.syncZoom() }
+            .store(in: &viewCancellables)
+
+        center.publisher(for: .PDFViewVisiblePagesChanged, object: pdfView)
+            .debounce(for: .milliseconds(350), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.verifyNewPages() }
             .store(in: &viewCancellables)
     }
 
@@ -239,6 +288,9 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         overlay.reloadObjects(objects(on: id))
         overlay.apply(tools: tools)
         overlay.setSelected(selectedObjectID)
+        if let rects = searchHighlights[id] {
+            overlay.setSearchHighlights(rects, current: currentHighlight?.pageID == id ? currentHighlight?.rect : nil)
+        }
         overlays[id] = overlay
         return overlay
     }
@@ -314,6 +366,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     }
 
     func inkCanvasDidBeginInput(_ canvas: InkCanvasView) {
+        inputActive = true
         // Only one selection at a time across pages.
         for overlay in overlays.values where overlay.ink !== canvas {
             overlay.ink.clearSelection()
@@ -354,6 +407,49 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         }
     }
 
+    /// The pen crossed the page edge: the page underneath keeps drawing the same stroke.
+    func inkCanvas(_ canvas: InkCanvasView, carryInkTo point: CGPoint, pressure: Float, template: InkStroke) {
+        let target = neighbourCanvas(at: point, excluding: canvas)
+        if let current = carryTarget, current !== target {
+            current.endCarriedPiece(atWindowPoint: point)
+            carryTarget = nil
+        }
+        guard let target = target else { return }
+        if !carriedCanvases.contains(where: { $0 === target }) {
+            carriedCanvases.append(target)
+        }
+        carryTarget = target
+        target.carryInk(atWindowPoint: point, pressure: pressure, template: template)
+    }
+
+    func inkCanvas(_ canvas: InkCanvasView, didReturnInkAt point: CGPoint) {
+        carryTarget?.endCarriedPiece(atWindowPoint: point)
+        carryTarget = nil
+    }
+
+    func inkCanvasDidEndInput(_ canvas: InkCanvasView, cancelled: Bool) {
+        inputActive = false
+        let carried = carriedCanvases
+        carriedCanvases.removeAll()
+        carryTarget = nil
+        // Same touch event as the page the stroke started on, so it's all one undo step.
+        for other in carried where other !== canvas {
+            if cancelled {
+                other.cancelCarriedInk()
+            } else {
+                other.finishCarriedInk()
+            }
+        }
+    }
+
+    private func neighbourCanvas(at windowPoint: CGPoint, excluding source: InkCanvasView) -> InkCanvasView? {
+        for overlay in overlays.values where overlay.ink !== source && overlay.ink.window != nil {
+            let local = overlay.ink.convert(windowPoint, from: nil)
+            if overlay.ink.bounds.insetBy(dx: -1, dy: -1).contains(local) { return overlay.ink }
+        }
+        return nil
+    }
+
     /// Stores a page's new ink and registers undo (redo is registered automatically during undo).
     private func applyInk(pageID: UUID, _ new: [InkStroke], previous: [InkStroke], actionName: String, fromCanvas: Bool) {
         strokes[pageID] = new
@@ -369,8 +465,10 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         history.setActionName(actionName)
         dirtyInk.insert(pageID)
         pendingThumbs.insert(pageID)
+        searchDirty.insert(pageID)
         scheduleSave()
         scheduleThumbRefresh()
+        scheduleIndexing()
         DispatchQueue.main.async { [weak self] in self?.refreshUndoState() }
     }
 
@@ -636,6 +734,178 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         clearInkSelection()
     }
 
+    // MARK: Search (handwriting, typed text and PDF text)
+
+    private func scheduleIndexing() {
+        indexWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.indexDirtyPages(urgent: false) }
+        indexWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+
+    /// Sends pages whose ink changed to the background reader.
+    private func indexDirtyPages(urgent: Bool) {
+        indexWork?.cancel()
+        indexWork = nil
+        guard !searchDirty.isEmpty else { return }
+        let stamp = Date().timeIntervalSinceReferenceDate
+        var jobs: [SearchIndexer.PageJob] = []
+        for (number, info) in meta.pages.enumerated() where searchDirty.contains(info.id) {
+            guard let page = document.page(at: number) else { continue }
+            jobs.append(SearchIndexer.PageJob(
+                pageID: info.id,
+                pageSize: page.bounds(for: .cropBox).size,
+                strokes: ink(for: info.id),
+                pdfIndex: nil,
+                stamp: stamp
+            ))
+        }
+        searchDirty.removeAll()
+        SearchIndexer.shared.submit(noteID: meta.id, paths: paths, jobs: jobs, urgent: urgent)
+        search.isReading = SearchIndexer.shared.isBusy(noteID: meta.id)
+    }
+
+    private func searchActivationChanged(_ active: Bool) {
+        if active {
+            indexDirtyPages(urgent: true)
+            search.isReading = SearchIndexer.shared.isBusy(noteID: meta.id)
+        }
+        updateSearchResults(resetPosition: true)
+    }
+
+    private func searchIndexChanged() {
+        let busy = SearchIndexer.shared.isBusy(noteID: meta.id)
+        if search.isReading != busy { search.isReading = busy }
+        if search.isActive { updateSearchResults(resetPosition: false) }
+        jumpToFirstIfPending()
+    }
+
+    /// Finds every match in the note and highlights them on the pages.
+    func updateSearchResults(resetPosition: Bool) {
+        let query = SearchQuery(search.query)
+        guard search.isActive, !query.isEmpty else {
+            if !search.matches.isEmpty { search.matches = [] }
+            search.current = nil
+            applySearchHighlights()
+            return
+        }
+
+        var found: [(pageIndex: Int, pageID: UUID, rect: CGRect, snippet: String, source: SearchSource)] = []
+        let index = SearchIndexer.shared.index(noteID: meta.id, paths: paths)
+        for (number, info) in meta.pages.enumerated() {
+            if let page = index.page(info.id) {
+                for line in page.lines {
+                    let text = line.map { $0.t }.joined(separator: " ")
+                    for word in line where query.matches(word: SearchQuery.normalize(word.t)) {
+                        found.append((number, info.id, word.rect, text, .handwriting))
+                    }
+                }
+            }
+            for object in meta.objects where object.pageID == info.id && object.kind == .text {
+                let lines = object.text.components(separatedBy: .newlines)
+                if let hit = lines.first(where: { line in SearchQuery.words(in: line).contains { query.matches(word: $0) } }) {
+                    found.append((number, info.id, object.frame, hit.trimmingCharacters(in: .whitespaces), .typed))
+                }
+            }
+        }
+
+        // Text inside imported PDFs, straight from PDFKit (exact positions).
+        if meta.pages.contains(where: { $0.kind == .imported }) {
+            for selection in document.findString(query.text, withOptions: [.caseInsensitive, .diacriticInsensitive]) {
+                for page in selection.pages {
+                    let number = document.index(for: page)
+                    guard number != NSNotFound, number < meta.pages.count else { continue }
+                    let crop = page.bounds(for: .cropBox)
+                    let box = selection.bounds(for: page)
+                    let rect = CGRect(x: box.minX - crop.minX, y: crop.maxY - box.maxY, width: box.width, height: box.height)
+                    let line = (selection.copy() as? PDFSelection) ?? selection
+                    line.extendForLineBoundaries()
+                    let snippet = (line.string ?? selection.string ?? query.text)
+                        .replacingOccurrences(of: "\n", with: " ")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    found.append((number, meta.pages[number].id, rect, snippet, .pdf))
+                }
+            }
+        }
+
+        found.sort {
+            if $0.pageIndex != $1.pageIndex { return $0.pageIndex < $1.pageIndex }
+            if abs($0.rect.midY - $1.rect.midY) > 6 { return $0.rect.midY < $1.rect.midY }
+            return $0.rect.minX < $1.rect.minX
+        }
+        let matches = found.enumerated().map { position, item in
+            NoteSearch.Match(id: position, pageIndex: item.pageIndex, pageID: item.pageID,
+                             rect: item.rect, snippet: item.snippet, source: item.source)
+        }
+        search.matches = matches
+        if resetPosition || matches.isEmpty {
+            search.current = nil
+        } else if let current = search.current {
+            search.current = min(current, matches.count - 1)
+        }
+        applySearchHighlights()
+    }
+
+    private func applySearchHighlights() {
+        var byPage: [UUID: [CGRect]] = [:]
+        for match in search.matches {
+            byPage[match.pageID, default: []].append(match.rect)
+        }
+        let current = search.current.flatMap { search.matches.indices.contains($0) ? search.matches[$0] : nil }
+        searchHighlights = byPage
+        currentHighlight = current.map { (pageID: $0.pageID, rect: $0.rect) }
+        for (id, overlay) in overlays {
+            overlay.setSearchHighlights(byPage[id] ?? [], current: current?.pageID == id ? current?.rect : nil)
+        }
+    }
+
+    /// Scrolls to a match and marks it as the current one.
+    func goToSearchMatch(_ position: Int) {
+        let count = search.matches.count
+        guard count > 0 else { return }
+        let index = ((position % count) + count) % count
+        search.current = index
+        applySearchHighlights()
+        let match = search.matches[index]
+        guard let page = document.page(at: match.pageIndex), let view = pdfView else { return }
+        let crop = page.bounds(for: .cropBox)
+        let target = CGRect(x: crop.minX + match.rect.minX, y: crop.maxY - match.rect.maxY,
+                            width: match.rect.width, height: match.rect.height)
+            .insetBy(dx: -40, dy: -140)
+        view.go(to: target, on: page)
+        chrome.currentPageIndex = match.pageIndex
+    }
+
+    func nextSearchMatch() {
+        goToSearchMatch(search.current.map { $0 + 1 } ?? 0)
+    }
+
+    func previousSearchMatch() {
+        goToSearchMatch(search.current.map { $0 - 1 } ?? search.matches.count - 1)
+    }
+
+    /// Opens search with a query (e.g. from the library) and jumps to the first match once it's found.
+    func startSearch(_ text: String) {
+        search.query = text
+        search.isActive = true
+        jumpToFirstMatch = true
+        updateSearchResults(resetPosition: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.jumpToFirstIfPending() }
+    }
+
+    /// After opening from a library search, go to the first match as soon as it's known.
+    private func jumpToFirstIfPending() {
+        guard jumpToFirstMatch, pdfView != nil, search.isActive, !search.matches.isEmpty else { return }
+        jumpToFirstMatch = false
+        goToSearchMatch(0)
+    }
+
+    func closeSearch() {
+        jumpToFirstMatch = false
+        search.isActive = false
+        search.query = ""
+    }
+
     // MARK: Undo / redo
 
     func refreshUndoState() {
@@ -727,6 +997,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             saveQueue.async { VersionStore.snapshot(paths: paths) }
         }
 
+        if final { indexDirtyPages(urgent: false) }
+
         guard final, unpublishedChanges else { return }
         var saved = meta
         saved.modifiedAt = Date()
@@ -806,6 +1078,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         inkSelection = nil
         reloadDocumentView(keepingPage: index)
         scheduleSave()
+        if search.isActive { updateSearchResults(resetPosition: false) }
     }
 
     /// Rebuilds the PDF view's layout after pages were added, removed or replaced.
@@ -829,24 +1102,66 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     }
 
     /// Writing on page n of n adds page n + 1, so there is always a fresh page waiting.
+    /// It's added quietly: no reload, no jump – the page you're on doesn't move.
     private func appendPageIfWritingOnLastPage(_ pageID: UUID) {
         guard tools.autoAddPages, meta.pages.last?.id == pageID,
               let last = document.page(at: document.pageCount - 1) else { return }
         let page = PaperRenderer.makePage(style: meta.paperStyle, color: meta.paperColor, size: last.bounds(for: .cropBox).size)
+        let info = PageInfo(id: UUID(), kind: .template)
+        // The page must be known before PDFKit asks for its ink canvas (that can happen during the insert).
+        meta.pages.append(info)
+        unverifiedPages.insert(info.id)
         document.insert(page, at: document.pageCount)
-        meta.pages.append(PageInfo(id: UUID(), kind: .template))
         pdfDirty = true
         metaDirty = true
         chrome.pageCount = document.pageCount
-        // A layout pass alone doesn't give the new page its ink canvas (you couldn't write on it),
-        // so reload the pages – keeping exactly where you are on screen.
-        DispatchQueue.main.async { [weak self] in self?.reloadKeepingPosition() }
         scheduleSave()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.verifyNewPages() }
     }
 
-    private func reloadKeepingPosition() {
-        guard let view = pdfView else { return }
-        let destination = view.currentDestination
+    /// A new page on screen without an ink canvas would ignore the Pencil. If PDFKit didn't
+    /// give it one, rebuild the page views invisibly once you've stopped writing and scrolling.
+    private func verifyNewPages() {
+        guard !unverifiedPages.isEmpty, let view = pdfView else { return }
+        for page in view.visiblePages {
+            let index = document.index(for: page)
+            guard index != NSNotFound, index < meta.pages.count else { continue }
+            let id = meta.pages[index].id
+            guard unverifiedPages.contains(id) else { continue }
+            if let overlay = overlays[id], overlay.window != nil {
+                unverifiedPages.remove(id)
+            } else {
+                scheduleSeamlessReload(after: 0)
+                return
+            }
+        }
+    }
+
+    private func scheduleSeamlessReload(after delay: TimeInterval) {
+        repairWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.seamlessReload() }
+        repairWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func seamlessReload() {
+        guard let view = pdfView as? NotePDFView else { return }
+        if inputActive || view.isScrolling {
+            scheduleSeamlessReload(after: 0.4)
+            return
+        }
+        // A snapshot covers the swap, and the exact scroll position is put back underneath it.
+        let cover = view.snapshotView(afterScreenUpdates: false)
+        if let cover = cover {
+            if let host = view.superview {
+                cover.frame = view.frame
+                host.insertSubview(cover, aboveSubview: view)
+            } else {
+                cover.frame = view.bounds
+                view.addSubview(cover)
+            }
+        }
+        let offset = view.scrollOffset
         let wasAutoScaling = view.autoScales
         let scale = view.scaleFactor
         view.document = nil
@@ -857,8 +1172,15 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             view.scaleFactor = scale
         }
         view.layoutIfNeeded()
-        if let destination = destination {
-            view.go(to: destination)
+        if let offset = offset { view.restore(scrollOffset: offset) }
+        unverifiedPages.removeAll()
+        DispatchQueue.main.async {
+            if let offset = offset { view.restore(scrollOffset: offset) }
+            UIView.animate(withDuration: 0.12, delay: 0.05, options: [.curveEaseOut]) {
+                cover?.alpha = 0
+            } completion: { _ in
+                cover?.removeFromSuperview()
+            }
         }
     }
 

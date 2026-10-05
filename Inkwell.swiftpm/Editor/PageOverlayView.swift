@@ -23,6 +23,14 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
     private var objectsInteractive = false
     private var tapToEdit = false
 
+    // Search matches (under the ink, like a highlighter) and the thin line where pages meet.
+    private let searchLayer = CAShapeLayer()
+    private let searchCurrentLayer = CAShapeLayer()
+    private let separator = CALayer()
+    private static let noActions: [String: CAAction] = [
+        "path": NSNull(), "frame": NSNull(), "bounds": NSNull(), "position": NSNull(), "hidden": NSNull()
+    ]
+
     init(pageID: UUID, pageSize: CGSize, session: NoteSession) {
         self.pageID = pageID
         self.pageSize = pageSize
@@ -36,6 +44,18 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
         addSubview(content)
         content.addSubview(objectsLayer)
         content.addSubview(ink)
+
+        searchLayer.fillColor = UIColor(red: 1, green: 0.84, blue: 0.1, alpha: 0.4).cgColor
+        searchCurrentLayer.fillColor = UIColor(red: 1, green: 0.6, blue: 0, alpha: 0.45).cgColor
+        searchCurrentLayer.strokeColor = UIColor(red: 0.95, green: 0.45, blue: 0, alpha: 0.95).cgColor
+        searchCurrentLayer.lineWidth = 1.5
+        for highlight in [searchLayer, searchCurrentLayer] {
+            highlight.actions = Self.noActions
+            content.layer.insertSublayer(highlight, below: ink.layer)
+        }
+        separator.actions = Self.noActions
+        separator.backgroundColor = UIColor(white: 0.78, alpha: 1).cgColor
+        layer.addSublayer(separator)
         ink.delegate = session
         ink.passthrough = { [weak self] point in
             self?.objectContains(point) ?? false
@@ -66,6 +86,36 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
         }
         objectsLayer.frame = content.bounds
         ink.frame = content.bounds
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        searchLayer.frame = content.bounds
+        searchCurrentLayer.frame = content.bounds
+        let hairline = 1 / max(UIScreen.main.scale, 1)
+        separator.frame = CGRect(x: 0, y: bounds.height - hairline, width: bounds.width, height: hairline)
+        CATransaction.commit()
+    }
+
+    // MARK: Search highlights
+
+    /// Rectangles are in page points; `current` gets a stronger colour.
+    func setSearchHighlights(_ rects: [CGRect], current: CGRect?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        searchLayer.path = rects.isEmpty ? nil : Self.highlightPath(rects)
+        searchCurrentLayer.path = current.map { Self.highlightPath([$0]) }
+        CATransaction.commit()
+    }
+
+    private static func highlightPath(_ rects: [CGRect]) -> CGPath {
+        let path = CGMutablePath()
+        for rect in rects {
+            let box = rect.insetBy(dx: -3, dy: -2)
+            guard box.width > 0, box.height > 0 else { continue }
+            let corner = min(4, box.width / 2, box.height / 2)
+            path.addRoundedRect(in: box, cornerWidth: corner, cornerHeight: corner)
+        }
+        return path
     }
 
     // MARK: Tools

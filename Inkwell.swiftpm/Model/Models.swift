@@ -151,6 +151,8 @@ struct NotePaths {
     var meta: URL { dir.appendingPathComponent("note.json") }
     var pdf: URL { dir.appendingPathComponent("base.pdf") }
     var thumb: URL { dir.appendingPathComponent("thumb.jpg") }
+    /// Recognised handwriting and PDF text, for search.
+    var searchIndex: URL { dir.appendingPathComponent("search.json") }
     var inkDir: URL { dir.appendingPathComponent("ink", isDirectory: true) }
     var drawingsDir: URL { dir.appendingPathComponent("drawings", isDirectory: true) }
     var imagesDir: URL { dir.appendingPathComponent("images", isDirectory: true) }

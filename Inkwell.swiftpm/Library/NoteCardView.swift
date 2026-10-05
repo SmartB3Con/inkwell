@@ -5,6 +5,9 @@ import SwiftUI
 struct NoteCardView: View {
     @EnvironmentObject private var store: NoteStore
     let note: NoteMeta
+    /// Set while searching: the line that matched.
+    var hit: SearchHit? = nil
+    var query: SearchQuery? = nil
 
     private var folder: Folder? {
         guard let id = note.folderID else { return nil }
@@ -53,6 +56,9 @@ struct NoteCardView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                }
+                if let hit = hit, hit.snippet != nil, let query = query {
+                    SearchSnippetView(hit: hit, query: query)
                 }
             }
             .padding(.horizontal, 2)
@@ -112,6 +118,8 @@ struct NoteCardView: View {
 struct NoteRowView: View {
     @EnvironmentObject private var store: NoteStore
     let note: NoteMeta
+    var hit: SearchHit? = nil
+    var query: SearchQuery? = nil
 
     private var folder: Folder? {
         guard let id = note.folderID else { return nil }
@@ -148,6 +156,9 @@ struct NoteRowView: View {
                 Text("\(note.modifiedAt.formatted(.relative(presentation: .named))) · \(note.pages.count == 1 ? "1 page" : "\(note.pages.count) pages")")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.secondary)
+                if let hit = hit, hit.snippet != nil, let query = query {
+                    SearchSnippetView(hit: hit, query: query, lineLimit: 1)
+                }
             }
 
             Spacer()
@@ -178,6 +189,54 @@ struct NoteRowView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+/// The line a search was found in (handwriting, typed or PDF text), with the matching words in bold.
+struct SearchSnippetView: View {
+    let hit: SearchHit
+    let query: SearchQuery
+    var lineLimit = 2
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: hit.source.symbol)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(Theme.accent)
+            (pageLabel + highlighted)
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+                .lineLimit(lineLimit)
+                .multilineTextAlignment(.leading)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.accent.opacity(0.08)))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(hit.source.label) on page \(hit.page + 1): \(hit.snippet ?? "")")
+    }
+
+    private var pageLabel: Text {
+        Text("p.\(hit.page + 1)  ")
+            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .foregroundColor(Theme.accent)
+    }
+
+    private var highlighted: Text {
+        var result: Text?
+        for piece in (hit.snippet ?? "").split(separator: " ", omittingEmptySubsequences: true) {
+            let word = String(piece)
+            let text = query.matches(word: SearchQuery.normalize(word))
+                ? Text(word).bold().foregroundColor(.primary)
+                : Text(word)
+            if let previous = result {
+                result = previous + Text(" ") + text
+            } else {
+                result = text
+            }
+        }
+        return result ?? Text("")
     }
 }
 

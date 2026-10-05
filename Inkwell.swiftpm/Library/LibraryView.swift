@@ -25,6 +25,8 @@ enum NoteSort: String, CaseIterable, Identifiable {
 
 struct OpenNote: Identifiable {
     let id: UUID
+    /// A library search to carry into the note (it opens with the matches highlighted).
+    var query: String? = nil
 }
 
 /// Dragged subjects carry this prefix; dragged notes are just their UUID.
@@ -99,8 +101,10 @@ struct LibraryView: View {
         case .unfiled: list = list.filter { $0.folderID == nil }
         case .folder(let id): list = list.filter { $0.folderID == id }
         }
-        if !search.isEmpty {
-            list = list.filter { $0.title.localizedCaseInsensitiveContains(search) }
+        let query = SearchQuery(search)
+        if !query.isEmpty {
+            // Titles, handwriting, typed text and PDF text.
+            list = list.filter { store.searchHit(for: $0, query: query) != nil }
         }
         switch sort {
         case .modified: list.sort { $0.modifiedAt > $1.modifiedAt }
@@ -111,9 +115,25 @@ struct LibraryView: View {
     }
 
     private func subtitle(for notes: [NoteMeta]) -> String {
+        if !SearchQuery(search).isEmpty {
+            return notes.count == 1 ? "1 note matches" : "\(notes.count) notes match"
+        }
         let count = notes.count == 1 ? "1 note" : "\(notes.count) notes"
         guard let latest = notes.map({ $0.modifiedAt }).max() else { return count }
         return "\(count) · edited \(latest.formatted(.relative(presentation: .named)))"
+    }
+
+    private func searchHit(for note: NoteMeta) -> SearchHit? {
+        let query = SearchQuery(search)
+        guard !query.isEmpty else { return nil }
+        return store.searchHit(for: note, query: query)
+    }
+
+    /// Opens a note; when it was found by its contents, the note opens with those matches highlighted.
+    private func openFromLibrary(_ note: NoteMeta) {
+        var query: String?
+        if let hit = searchHit(for: note), hit.source != .title { query = search }
+        openNote = OpenNote(id: note.id, query: query)
     }
 
     private func count(in folderID: UUID) -> Int {
@@ -150,6 +170,11 @@ struct LibraryView: View {
         }
         .onAppear {
             if sizeClass == .compact { showSidebar = false }
+            store.indexLibraryInBackground()
+        }
+        .onChange(of: openNote?.id) { id in
+            // Back from a note: catch up on anything that changed.
+            if id == nil { store.indexLibraryInBackground() }
         }
         .overlay(alignment: .top) {
             BannerView(store: store)
@@ -157,7 +182,7 @@ struct LibraryView: View {
         }
         .fullScreenCover(item: $openNote) { item in
             if let meta = store.notes.first(where: { $0.id == item.id }) {
-                EditorHost(meta: meta, store: store) { openNote = nil }
+                EditorHost(meta: meta, store: store, initialSearch: item.query) { openNote = nil }
             }
         }
         .sheet(item: $shareItem) { item in
@@ -823,9 +848,16 @@ struct LibraryView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(.secondary)
-            TextField("Search your notes", text: $search)
+            TextField("Search titles, handwriting and text", text: $search)
                 .textFieldStyle(.plain)
                 .submitLabel(.search)
+                .disableAutocorrection(true)
+                .textInputAutocapitalization(.never)
+            if !search.isEmpty && SearchIndexer.shared.isBusy {
+                ProgressView()
+                    .scaleEffect(0.75)
+                    .accessibilityLabel("Reading handwriting")
+            }
             if !search.isEmpty {
                 Button {
                     search = ""
@@ -927,9 +959,9 @@ struct LibraryView: View {
                 LazyVStack(spacing: 10) {
                     ForEach(notes) { note in
                         Button {
-                            openNote = OpenNote(id: note.id)
+                            openFromLibrary(note)
                         } label: {
-                            NoteRowView(note: note)
+                            NoteRowView(note: note, hit: searchHit(for: note), query: SearchQuery(search))
                         }
                         .buttonStyle(PressableStyle())
                         .draggable(note.id.uuidString)
@@ -945,9 +977,9 @@ struct LibraryView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 168, maximum: 230), spacing: 30)], spacing: 34) {
                     ForEach(notes) { note in
                         Button {
-                            openNote = OpenNote(id: note.id)
+                            openFromLibrary(note)
                         } label: {
-                            NoteCardView(note: note)
+                            NoteCardView(note: note, hit: searchHit(for: note), query: SearchQuery(search))
                         }
                         .buttonStyle(PressableStyle())
                         .draggable(note.id.uuidString)

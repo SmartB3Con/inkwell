@@ -23,6 +23,14 @@ final class NoteStore: ObservableObject {
     }
     private var bannerWork: DispatchWorkItem?
 
+    /// The note open in the editor (it keeps its own search index current while you write).
+    var openNoteID: UUID?
+    /// Goes up whenever handwriting has been read, so library search results refresh.
+    @Published private(set) var searchRevision = 0
+    private var corpusCache: [UUID: SearchCorpus] = [:]
+    private var searchObserver: NSObjectProtocol?
+    private var searchRefresh: DispatchWorkItem?
+
     private let rootURL: URL
     private let notesURL: URL
     private let foldersURL: URL
@@ -39,6 +47,12 @@ final class NoteStore: ObservableObject {
         try? FileManager.default.createDirectory(at: notesURL, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: NoteExporter.exportRoot)
         loadAll()
+
+        searchObserver = NotificationCenter.default.addObserver(forName: SearchIndexer.didUpdate, object: nil, queue: .main) { [weak self] notification in
+            guard let self = self else { return }
+            if let id = notification.userInfo?["note"] as? UUID { self.corpusCache[id] = nil }
+            self.scheduleSearchRefresh()
+        }
     }
 
     // MARK: Loading
@@ -112,6 +126,9 @@ final class NoteStore: ObservableObject {
         meta.modifiedAt = Date()
         update(meta)
         regenerateThumbnail(for: meta)
+        // The restored ink may be older than the index, so read the note again from scratch.
+        SearchIndexer.shared.reset(noteID: id, paths: paths)
+        SearchIndexer.shared.indexFromDisk(meta: meta, paths: paths)
     }
 
     /// Brings back an old version as its own note, next to the current one.
@@ -196,12 +213,15 @@ final class NoteStore: ObservableObject {
         )
         update(meta)
         regenerateThumbnail(for: meta)
+        SearchIndexer.shared.indexFromDisk(meta: meta, paths: paths(for: id))
         return meta
     }
 
     func delete(_ id: UUID) {
         try? FileManager.default.removeItem(at: paths(for: id).dir)
         notes.removeAll { $0.id == id }
+        SearchIndexer.shared.forget(noteID: id)
+        corpusCache[id] = nil
     }
 
     func duplicate(_ id: UUID) {
@@ -603,6 +623,44 @@ final class NoteStore: ObservableObject {
         update(meta)
         regenerateThumbnail(for: meta)
         return meta
+    }
+
+    // MARK: Search
+
+    /// Reads the handwriting in every note that isn't indexed yet, quietly in the background.
+    /// Notes that are already up to date are skipped in a few milliseconds.
+    func indexLibraryInBackground() {
+        for meta in notes.sorted(by: { $0.modifiedAt > $1.modifiedAt }) where meta.id != openNoteID {
+            SearchIndexer.shared.indexFromDisk(meta: meta, paths: paths(for: meta.id))
+        }
+    }
+
+    /// Why a note matches the search (title, a line of handwriting, typed or PDF text), or nil.
+    func searchHit(for meta: NoteMeta, query: SearchQuery) -> SearchHit? {
+        guard !query.isEmpty else { return nil }
+        let corpus = corpus(for: meta)
+        guard corpus.matches(query) else { return nil }
+        let inTitle = query.tokens.allSatisfy { token in
+            corpus.titleWords.contains { SearchQuery.match(token: token, word: $0) }
+        }
+        if !inTitle, let line = corpus.bestLine(for: query) {
+            return SearchHit(snippet: line.text, source: line.source, page: line.page)
+        }
+        return SearchHit(snippet: nil, source: .title, page: 0)
+    }
+
+    private func corpus(for meta: NoteMeta) -> SearchCorpus {
+        if let cached = corpusCache[meta.id], cached.modifiedAt == meta.modifiedAt { return cached }
+        let corpus = SearchCorpus(meta: meta, index: SearchIndexer.shared.index(noteID: meta.id, paths: paths(for: meta.id)))
+        corpusCache[meta.id] = corpus
+        return corpus
+    }
+
+    private func scheduleSearchRefresh() {
+        searchRefresh?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.searchRevision += 1 }
+        searchRefresh = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
     // MARK: Export (from the library, note not open)

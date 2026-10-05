@@ -41,6 +41,15 @@ struct EditorNavBar: View {
 
                 Spacer()
 
+                SearchToggleButton(search: session.search) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        if session.search.isActive {
+                            session.closeSearch()
+                        } else {
+                            session.search.isActive = true
+                        }
+                    }
+                }
                 TimerPill(timer: session.timer, activity: session.activity) {
                     let index = chrome.currentPageIndex
                     return index < session.meta.pages.count ? session.meta.pages[index].id : nil
@@ -83,6 +92,26 @@ struct EditorNavBar: View {
                 )
         }
         .accessibilityLabel(label)
+    }
+
+    /// Opens and closes search inside the note (⌘F with a keyboard).
+    private struct SearchToggleButton: View {
+        @ObservedObject var search: NoteSearch
+        let action: () -> Void
+
+        var body: some View {
+            Button(action: action) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 18))
+                    .frame(width: 40, height: 40)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(search.isActive ? Theme.accent.opacity(0.14) : Color.clear)
+                    )
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .accessibilityLabel("Search in note")
+        }
     }
 
     /// Opens the ChatGPT side pane with the current page (or lasso selection) attached.

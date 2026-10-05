@@ -40,6 +40,9 @@ The full list of your instructions, kept up to date as new ones come in.
     - ✅ Bug: you couldn't write on the auto-added page ("it still thinks it's the border"). Fixed.
 16. ✅ **Pages sidebar on the right, like Notability:** numbered, scrollable mini pages.
 17. ✅ **The gap between pages is too big.** Now Notability-tight.
+    - 🔨 **No gap at all** between pages.
+17a. 🔨 **Carry on writing from one page to the next** in a single stroke. The pen must keep going across the page border, like the eraser does.
+17b. 🔨 **When a new page is auto-added, leave the notepad undisturbed.** The page is added in the background, with no reload, jump or flicker.
 18. ✅ **Time spent working on each page.** Shown under each page in the pages sidebar and in the timer panel.
 19. ✅ **Version history.** ••• menu → Version History. Saved every 15 minutes of work and on close, kept 30 days; restore, or restore as a separate note.
 20. ✅ **Sped-up timeline replay of the work on a page.** It includes picking work back up later, e.g. left on Monday and picked up Tuesday, shown with the exact date and time to the minute.
@@ -51,6 +54,9 @@ The full list of your instructions, kept up to date as new ones come in.
     - Chosen: **Texo / FormulaNet** (open source), converted to Core ML. It runs on the iPad, offline.
     - Shown with KaTeX typesetting.
 23. ✅ It must recognise **integrals and trig notation** (and fractions, roots, powers, sums, etc.) and calculate or solve them.
+
+## Search
+20a. 🔨 **Search, including handwriting search.** Handwriting is recognised in the background, so you can find notes by what you wrote, both in the library and inside a note (with matches highlighted).
 
 ## Timer and ChatGPT
 24. ✅ **A timer inside the note.** The ring pill in the top bar: countdown or stopwatch.

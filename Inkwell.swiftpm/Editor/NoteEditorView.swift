@@ -5,10 +5,12 @@ import UniformTypeIdentifiers
 /// Owns the NoteSession for one open note.
 struct EditorHost: View {
     @StateObject private var session: NoteSession
+    private let initialSearch: String?
     private let close: () -> Void
 
-    init(meta: NoteMeta, store: NoteStore, close: @escaping () -> Void) {
+    init(meta: NoteMeta, store: NoteStore, initialSearch: String? = nil, close: @escaping () -> Void) {
         _session = StateObject(wrappedValue: NoteSession(meta: meta, store: store))
+        self.initialSearch = initialSearch
         self.close = close
     }
 
@@ -16,6 +18,9 @@ struct EditorHost: View {
         NoteEditorView(session: session) {
             session.saveNow(final: true)
             close()
+        }
+        .onAppear {
+            if let query = initialSearch, !query.isEmpty { session.startSearch(query) }
         }
     }
 }
@@ -178,6 +183,7 @@ struct NoteEditorView: View {
             .overlay(alignment: .top) {
                 VStack(spacing: 10) {
                     FloatingToolbox(tools: session.tools) { showPhotoPicker = true }
+                    NoteSearchOverlay(session: session, search: session.search)
                     ZoomReadout(chrome: session.chrome)
                 }
                 .padding(.top, 10)

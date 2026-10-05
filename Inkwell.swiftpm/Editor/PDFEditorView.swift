@@ -28,6 +28,24 @@ final class NotePDFView: PDFView {
         if abs(maxScaleFactor - highest) > 0.0001 { maxScaleFactor = highest }
     }
 
+    /// True while the pages are being dragged, gliding or pinched.
+    var isScrolling: Bool {
+        guard let scroll = pageScrollView() else { return false }
+        return scroll.isDragging || scroll.isDecelerating || scroll.isZooming || scroll.isZoomBouncing
+    }
+
+    /// The exact scroll position, so a reload can put the pages back where they were.
+    var scrollOffset: CGPoint? { pageScrollView()?.contentOffset }
+
+    func restore(scrollOffset offset: CGPoint) {
+        guard let scroll = pageScrollView() else { return }
+        let inset = scroll.adjustedContentInset
+        let maxX = max(-inset.left, scroll.contentSize.width - scroll.bounds.width + inset.right)
+        let maxY = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+        let clamped = CGPoint(x: min(max(offset.x, -inset.left), maxX), y: min(max(offset.y, -inset.top), maxY))
+        scroll.setContentOffset(clamped, animated: false)
+    }
+
     /// Stops momentum scrolling. Returns true if the page was still moving.
     func haltScrolling() -> Bool {
         guard let scroll = pageScrollView(), scroll.isDecelerating || scroll.isDragging else { return false }
@@ -76,10 +94,10 @@ struct PDFEditorView: UIViewRepresentable {
         view.backgroundColor = Theme.canvasBackground
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
-        view.displaysPageBreaks = true
-        // Small, Notability-like gap between pages.
-        view.pageBreakMargins = UIEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
-        view.pageShadowsEnabled = true
+        // Pages sit edge to edge with no gap, so you can write straight from one into the next.
+        // Each page draws a hairline along its bottom edge (PageOverlayView).
+        view.displaysPageBreaks = false
+        view.pageShadowsEnabled = false
         view.autoScales = true
         view.pageOverlayViewProvider = session
         // Required for overlays: without it PDFView swallows the touches as scroll/zoom.

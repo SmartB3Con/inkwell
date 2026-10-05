@@ -12,6 +12,12 @@ protocol InkCanvasDelegate: AnyObject {
     func inkCanvas(_ canvas: InkCanvasView, eraseAtWindowPoint point: CGPoint)
     /// The eraser was lifted: neighbouring pages it crossed should commit their changes.
     func inkCanvasDidFinishErasing(_ canvas: InkCanvasView)
+    /// A stroke left this page: continue it on whichever page is under this point (window coordinates).
+    func inkCanvas(_ canvas: InkCanvasView, carryInkTo point: CGPoint, pressure: Float, template: InkStroke)
+    /// The stroke came back onto the page it started on (window coordinates of the crossing).
+    func inkCanvas(_ canvas: InkCanvasView, didReturnInkAt point: CGPoint)
+    /// The Pencil was lifted (or the input was cancelled).
+    func inkCanvasDidEndInput(_ canvas: InkCanvasView, cancelled: Bool)
 }
 
 /// Snapshot of the current tool, pushed into every page canvas.
@@ -150,6 +156,8 @@ final class InkCanvasView: UIView {
     private var lastSample: CGPoint?
     private var lastSampleInside = true
     private var smoothedPressure: Float = 0.5
+    /// This page is drawing a stroke that started on the page above or below.
+    private var isCarrying = false
 
     // Draw & hold shapes
     private static let holdDelay: TimeInterval = 0.35
@@ -416,6 +424,7 @@ final class InkCanvasView: UIView {
     }
 
     func inputEnded(_ touch: UITouch, event: UIEvent) {
+        defer { delegate?.inkCanvasDidEndInput(self, cancelled: false) }
         if dragMode != .none {
             endSelectionDrag()
             return
@@ -453,6 +462,8 @@ final class InkCanvasView: UIView {
         lassoPoints = []
         withoutAnimation { lassoLayer.path = nil }
         hideCursor()
+        isCarrying = false
+        delegate?.inkCanvasDidEndInput(self, cancelled: true)
     }
 
     private func updateZoom() {
@@ -605,19 +616,97 @@ final class InkCanvasView: UIView {
             let inside = bounds.contains(point)
             if inside {
                 if !lastSampleInside, let previous = lastSample {
+                    // Back from the neighbouring page: it stops drawing, this page carries on.
+                    let edge = edgePoint(inside: point, outside: previous)
+                    delegate?.inkCanvas(self, didReturnInkAt: convert(edge, to: nil))
                     if liveLayer == nil { startPiece() }
-                    addPoint(edgePoint(inside: point, outside: previous), force: true)
+                    addPoint(edge, force: true)
                 } else if liveLayer == nil {
                     startPiece()
                 }
                 addPoint(point, force: false)
-            } else if lastSampleInside, let previous = lastSample, liveLayer != nil {
-                addPoint(edgePoint(inside: previous, outside: point), force: true)
-                finishPiece()
+            } else {
+                if lastSampleInside, let previous = lastSample, liveLayer != nil {
+                    let edge = edgePoint(inside: previous, outside: point)
+                    addPoint(edge, force: true)
+                    finishPiece()
+                    carry(edge)
+                }
+                // Off this page: the page underneath keeps drawing the stroke.
+                carry(point)
             }
             lastSample = point
             lastSampleInside = inside
         }
+    }
+
+    private func carry(_ point: CGPoint) {
+        guard let template = liveTemplate, !didSnapShape else { return }
+        delegate?.inkCanvas(self, carryInkTo: convert(point, to: nil), pressure: smoothedPressure, template: template)
+    }
+
+    private func clamped(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(point.x, bounds.minX), bounds.maxX), y: min(max(point.y, bounds.minY), bounds.maxY))
+    }
+
+    // MARK: Ink written across the page border
+
+    /// Continues a stroke that started on another page and crossed onto this one.
+    func carryInk(atWindowPoint windowPoint: CGPoint, pressure: Float, template: InkStroke) {
+        guard config.mode == .ink else { return }
+        if !isCarrying {
+            guard liveTemplate == nil else { return }   // this page is busy with its own stroke
+            updateZoom()
+            isCarrying = true
+            var carried = template
+            carried.points = []
+            carried.time = Date().timeIntervalSinceReferenceDate
+            liveTemplate = carried
+            finishedPieces = []
+        }
+        smoothedPressure = pressure
+        let entering = liveLayer == nil
+        if entering { startPiece() }
+        addPoint(clamped(convert(windowPoint, from: nil)), force: entering)
+        renderLive(predicted: [])
+    }
+
+    /// The stroke moved off this page again (back to where it started, or onto another page).
+    func endCarriedPiece(atWindowPoint windowPoint: CGPoint) {
+        guard isCarrying, liveLayer != nil else { return }
+        addPoint(clamped(convert(windowPoint, from: nil)), force: true)
+        renderLive(predicted: [])
+        finishPiece()
+    }
+
+    /// The Pencil was lifted: keep the part of the stroke that crossed onto this page.
+    func finishCarriedInk() {
+        guard isCarrying else { return }
+        isCarrying = false
+        finishPiece()
+        let pieces = finishedPieces
+        finishedPieces = []
+        liveTemplate = nil
+        guard !pieces.isEmpty else { return }
+        let previous = strokes
+        for piece in pieces {
+            strokes.append(piece.stroke)
+            strokeLayers[piece.stroke.id] = piece.layer
+        }
+        delegate?.inkCanvas(self, didCommit: strokes, replacing: previous, actionName: "Ink")
+    }
+
+    func cancelCarriedInk() {
+        guard isCarrying else { return }
+        isCarrying = false
+        withoutAnimation {
+            liveLayer?.removeFromSuperlayer()
+            for piece in finishedPieces { piece.layer.removeFromSuperlayer() }
+        }
+        liveLayer = nil
+        liveTemplate = nil
+        livePoints = []
+        finishedPieces = []
     }
 
     private func addPoint(_ point: CGPoint, force: Bool) {

@@ -1,0 +1,447 @@
+import UIKit
+import PDFKit
+import Vision
+
+// MARK: - Stored index (search.json in each note's folder)
+
+/// One recognised word and where it sits on the page (page points, top-left origin).
+struct IndexedWord: Codable, Equatable {
+    var t: String
+    var r: [Float]
+
+    init(text: String, rect: CGRect) {
+        t = text
+        r = [Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height)]
+    }
+
+    var rect: CGRect {
+        guard r.count == 4 else { return .zero }
+        return CGRect(x: CGFloat(r[0]), y: CGFloat(r[1]), width: CGFloat(r[2]), height: CGFloat(r[3]))
+    }
+}
+
+struct IndexedPage: Codable {
+    /// Fingerprint of the ink this was read from; when the ink changes the page is read again.
+    var fingerprint: String
+    /// When the ink was captured, so an older reading never replaces a newer one.
+    var stamp: Double
+    /// Handwriting, line by line, top to bottom.
+    var lines: [[IndexedWord]]
+    /// Text of an imported PDF page (nil for Inkwell's own paper).
+    var pdfText: String?
+}
+
+struct NoteSearchIndex: Codable {
+    var version = 1
+    var pages: [String: IndexedPage] = [:]
+
+    func page(_ id: UUID) -> IndexedPage? { pages[id.uuidString] }
+}
+
+enum SearchSource {
+    case title, handwriting, typed, pdf
+
+    var label: String {
+        switch self {
+        case .title: return "Title"
+        case .handwriting: return "Handwriting"
+        case .typed: return "Typed text"
+        case .pdf: return "PDF text"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .title: return "textformat"
+        case .handwriting: return "scribble"
+        case .typed: return "character.cursor.ibeam"
+        case .pdf: return "doc.text"
+        }
+    }
+}
+
+// MARK: - Matching
+
+/// What you typed, split into words. Every word has to be found; handwriting gets a little
+/// leeway (one wrong letter in longer words) because recognition isn't perfect.
+struct SearchQuery {
+    let text: String
+    let tokens: [String]
+
+    init(_ text: String) {
+        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        tokens = SearchQuery.words(in: text)
+    }
+
+    var isEmpty: Bool { tokens.isEmpty }
+
+    static func normalize(_ word: String) -> String {
+        word.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+    }
+
+    static func words(in text: String) -> [String] {
+        text.components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .map(normalize)
+            .filter { !$0.isEmpty }
+    }
+
+    /// Does this (normalised) word match any of the query's words?
+    func matches(word: String) -> Bool {
+        tokens.contains { Self.match(token: $0, word: word) }
+    }
+
+    static func match(token: String, word: String) -> Bool {
+        if word.contains(token) { return true }
+        guard token.count >= 5, abs(word.count - token.count) <= 1 else { return false }
+        return editDistanceIsAtMostOne(Array(token), Array(word))
+    }
+
+    private static func editDistanceIsAtMostOne(_ a: [Character], _ b: [Character]) -> Bool {
+        var i = 0, j = 0, edits = 0
+        while i < a.count && j < b.count {
+            if a[i] == b[j] {
+                i += 1
+                j += 1
+                continue
+            }
+            edits += 1
+            if edits > 1 { return false }
+            if a.count > b.count {
+                i += 1
+            } else if b.count > a.count {
+                j += 1
+            } else {
+                i += 1
+                j += 1
+            }
+        }
+        return edits + (a.count - i) + (b.count - j) <= 1
+    }
+}
+
+/// Everything searchable in one note, pre-normalised so typing in the search box stays instant.
+struct SearchCorpus {
+    struct Line {
+        let text: String
+        let words: [String]
+        let source: SearchSource
+        let page: Int
+    }
+
+    let lines: [Line]
+    let titleWords: [String]
+    let modifiedAt: Date
+
+    init(meta: NoteMeta, index: NoteSearchIndex) {
+        var lines: [Line] = []
+        for (number, info) in meta.pages.enumerated() {
+            if let page = index.page(info.id) {
+                for line in page.lines {
+                    let text = line.map { $0.t }.joined(separator: " ")
+                    lines.append(Line(text: text, words: line.map { SearchQuery.normalize($0.t) }, source: .handwriting, page: number))
+                }
+                if let pdf = page.pdfText {
+                    for raw in pdf.components(separatedBy: .newlines) {
+                        let text = raw.trimmingCharacters(in: .whitespaces)
+                        guard !text.isEmpty else { continue }
+                        lines.append(Line(text: text, words: SearchQuery.words(in: text), source: .pdf, page: number))
+                    }
+                }
+            }
+            for object in meta.objects where object.pageID == info.id && object.kind == .text {
+                for raw in object.text.components(separatedBy: .newlines) {
+                    let text = raw.trimmingCharacters(in: .whitespaces)
+                    guard !text.isEmpty else { continue }
+                    lines.append(Line(text: text, words: SearchQuery.words(in: text), source: .typed, page: number))
+                }
+            }
+        }
+        self.lines = lines
+        titleWords = SearchQuery.words(in: meta.title)
+        modifiedAt = meta.modifiedAt
+    }
+
+    /// Every word you typed is found somewhere in the note (title included).
+    func matches(_ query: SearchQuery) -> Bool {
+        query.tokens.allSatisfy { token in
+            titleWords.contains { SearchQuery.match(token: token, word: $0) }
+                || lines.contains { line in line.words.contains { SearchQuery.match(token: token, word: $0) } }
+        }
+    }
+
+    /// The line that best shows why the note matched.
+    func bestLine(for query: SearchQuery) -> Line? {
+        var best: Line?
+        var bestScore = 0
+        for line in lines {
+            let score = query.tokens.filter { token in line.words.contains { SearchQuery.match(token: token, word: $0) } }.count
+            if score > bestScore {
+                best = line
+                bestScore = score
+                if score == query.tokens.count { break }
+            }
+        }
+        return best
+    }
+}
+
+struct SearchHit {
+    let snippet: String?
+    let source: SearchSource
+    let page: Int
+}
+
+// MARK: - Indexer
+
+/// Reads handwriting on the iPad (Apple Vision, nothing leaves the device) in the background,
+/// one page at a time, and keeps each note's search index up to date.
+final class SearchIndexer {
+    static let shared = SearchIndexer()
+    /// Posted on the main thread; `userInfo["note"]` is the note's UUID.
+    static let didUpdate = Notification.Name("InkwellSearchIndexDidUpdate")
+
+    struct PageJob {
+        let pageID: UUID
+        let pageSize: CGSize
+        let strokes: [InkStroke]
+        /// Index of the page in base.pdf when its PDF text should be read (imported pages).
+        let pdfIndex: Int?
+        let stamp: Double
+    }
+
+    private let state = DispatchQueue(label: "inkwell.search.state")
+    private let work = DispatchQueue(label: "inkwell.search.work", qos: .utility)
+    private var cache: [UUID: NoteSearchIndex] = [:]
+    private var pending: [UUID: Int] = [:]
+
+    /// The note's index (loaded from disk the first time).
+    func index(noteID: UUID, paths: NotePaths) -> NoteSearchIndex {
+        state.sync { () -> NoteSearchIndex in
+            if let cached = cache[noteID] { return cached }
+            var loaded = NoteSearchIndex()
+            if let data = try? Data(contentsOf: paths.searchIndex),
+               let decoded = try? JSONDecoder().decode(NoteSearchIndex.self, from: data) {
+                loaded = decoded
+            }
+            cache[noteID] = loaded
+            return loaded
+        }
+    }
+
+    func isBusy(noteID: UUID) -> Bool {
+        state.sync { (pending[noteID] ?? 0) > 0 }
+    }
+
+    var isBusy: Bool {
+        state.sync { pending.values.contains { $0 > 0 } }
+    }
+
+    func forget(noteID: UUID) {
+        state.sync { cache[noteID] = nil }
+    }
+
+    /// Throws away a note's readings so every page is read again.
+    func reset(noteID: UUID, paths: NotePaths) {
+        state.sync {
+            cache[noteID] = NoteSearchIndex()
+            try? FileManager.default.removeItem(at: paths.searchIndex)
+        }
+    }
+
+    /// Reads the given pages (skipping any whose ink hasn't changed).
+    func submit(noteID: UUID, paths: NotePaths, jobs: [PageJob], urgent: Bool) {
+        guard !jobs.isEmpty else { return }
+        begin(noteID)
+        work.async(qos: urgent ? .userInitiated : .utility) {
+            self.process(noteID: noteID, paths: paths, jobs: jobs, pdf: nil)
+        }
+    }
+
+    /// Indexes a note straight from disk (notes that aren't open). Up-to-date notes are skipped quickly.
+    func indexFromDisk(meta: NoteMeta, paths: NotePaths) {
+        begin(meta.id)
+        work.async(qos: .utility) {
+            self.indexFromDiskNow(meta: meta, paths: paths)
+        }
+    }
+
+    private func begin(_ noteID: UUID) {
+        state.sync { pending[noteID, default: 0] += 1 }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.didUpdate, object: nil, userInfo: ["note": noteID])
+        }
+    }
+
+    private func indexFromDiskNow(meta: NoteMeta, paths: NotePaths) {
+        let current = index(noteID: meta.id, paths: paths)
+        let indexDate = Self.modified(paths.searchIndex)
+        var jobs: [PageJob] = []
+        var document: PDFDocument?
+
+        for (number, info) in meta.pages.enumerated() {
+            let inkDate = Self.modified(paths.ink(info.id)) ?? Self.modified(paths.drawing(info.id))
+            let entry = current.page(info.id)
+            let needsPDF = info.kind == .imported && entry?.pdfText == nil
+            if let entry = entry, !needsPDF, let indexDate = indexDate {
+                let inkIsOlder = (inkDate ?? .distantPast) <= indexDate
+                let stillAccurate = inkDate != nil || entry.lines.isEmpty
+                if inkIsOlder && stillAccurate { continue }
+            }
+            if entry == nil && inkDate == nil && !needsPDF { continue }   // blank page
+
+            if document == nil { document = PDFDocument(url: paths.pdf) }
+            let size = document?.page(at: number)?.bounds(for: .cropBox).size ?? meta.pageSize.size
+            jobs.append(PageJob(
+                pageID: info.id,
+                pageSize: size,
+                strokes: InkStorage.load(pageID: info.id, paths: paths),
+                pdfIndex: info.kind == .imported ? number : nil,
+                stamp: inkDate?.timeIntervalSinceReferenceDate ?? 0
+            ))
+        }
+        process(noteID: meta.id, paths: paths, jobs: jobs, pdf: document)
+    }
+
+    private func process(noteID: UUID, paths: NotePaths, jobs: [PageJob], pdf: PDFDocument?) {
+        let current = index(noteID: noteID, paths: paths)
+        var document = pdf
+        var results: [(String, IndexedPage)] = []
+
+        for job in jobs {
+            let key = job.pageID.uuidString
+            var page = current.pages[key]
+            if let existing = page, existing.stamp > job.stamp { continue }
+            var changed = false
+
+            let fingerprint = Self.fingerprint(job.strokes)
+            if page?.fingerprint != fingerprint {
+                let lines = autoreleasepool { Self.recognize(job.strokes, pageSize: job.pageSize) }
+                page = IndexedPage(fingerprint: fingerprint, stamp: job.stamp, lines: lines, pdfText: page?.pdfText)
+                changed = true
+            }
+            if let number = job.pdfIndex, page?.pdfText == nil {
+                if document == nil { document = PDFDocument(url: paths.pdf) }
+                let text = document?.page(at: number)?.string ?? ""
+                if page == nil {
+                    page = IndexedPage(fingerprint: fingerprint, stamp: job.stamp, lines: [], pdfText: text)
+                } else {
+                    page?.pdfText = text
+                }
+                changed = true
+            }
+            if changed, let page = page { results.append((key, page)) }
+        }
+
+        let updated = state.sync { () -> NoteSearchIndex? in
+            pending[noteID] = max(0, (pending[noteID] ?? 1) - 1)
+            guard !results.isEmpty else { return nil }
+            var index = cache[noteID] ?? current
+            for (key, page) in results {
+                if let existing = index.pages[key], existing.stamp > page.stamp { continue }
+                index.pages[key] = page
+            }
+            cache[noteID] = index
+            return index
+        }
+        if let updated = updated, FileManager.default.fileExists(atPath: paths.dir.path),
+           let data = try? JSONEncoder().encode(updated) {
+            try? data.write(to: paths.searchIndex, options: .atomic)
+        }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.didUpdate, object: nil, userInfo: ["note": noteID])
+        }
+    }
+
+    // MARK: Reading handwriting
+
+    static func fingerprint(_ strokes: [InkStroke]) -> String {
+        var points = 0
+        var latest: Double = 0
+        var checksum: Double = 0
+        for stroke in strokes where stroke.kind != .highlighter {
+            points += stroke.points.count
+            latest = max(latest, stroke.time)
+            if let first = stroke.points.first?.location, let last = stroke.points.last?.location {
+                checksum += Double(first.x + first.y * 3 + last.x * 7 + last.y * 11)
+            }
+        }
+        return "\(strokes.count):\(points):\(Int(latest)):\(Int(checksum))"
+    }
+
+    /// Renders the ink black on white (cropped to the writing) and reads it with Vision.
+    static func recognize(_ strokes: [InkStroke], pageSize: CGSize) -> [[IndexedWord]] {
+        let ink = strokes.filter { $0.kind != .highlighter && !$0.points.isEmpty }
+        guard !ink.isEmpty else { return [] }
+
+        let pageRect = CGRect(origin: .zero, size: pageSize)
+        var area = ink.reduce(CGRect.null) { box, stroke in
+            let width = CGFloat(stroke.width)
+            return box.union(InkGeometry.pointBounds(stroke).insetBy(dx: -width, dy: -width))
+        }
+        area = area.insetBy(dx: -16, dy: -16).intersection(pageRect)
+        guard !area.isNull, area.width > 4, area.height > 4 else { return [] }
+
+        let scale = min(4, max(1.5, 2400 / max(area.width, area.height)))
+        let size = CGSize(width: (area.width * scale).rounded(.up), height: (area.height * scale).rounded(.up))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let cg = context.cgContext
+            cg.scaleBy(x: scale, y: scale)
+            cg.translateBy(x: -area.minX, y: -area.minY)
+            cg.setFillColor(UIColor.black.cgColor)
+            for stroke in ink {
+                cg.addPath(InkGeometry.path(for: stroke))
+                cg.fillPath()
+            }
+        }
+        guard let cgImage = image.cgImage else { return [] }
+
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.recognitionLanguages = ["en-US"]
+        request.minimumTextHeight = 0.004
+        do {
+            try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+        } catch {
+            return []
+        }
+
+        func toPage(_ box: CGRect) -> CGRect {
+            CGRect(
+                x: area.minX + box.minX * area.width,
+                y: area.minY + (1 - box.maxY) * area.height,
+                width: box.width * area.width,
+                height: box.height * area.height
+            )
+        }
+
+        let observations = (request.results ?? []).sorted {
+            abs($0.boundingBox.midY - $1.boundingBox.midY) > 0.01
+                ? $0.boundingBox.midY > $1.boundingBox.midY
+                : $0.boundingBox.minX < $1.boundingBox.minX
+        }
+        var lines: [[IndexedWord]] = []
+        for observation in observations {
+            guard let candidate = observation.topCandidates(1).first else { continue }
+            let text = candidate.string
+            var words: [IndexedWord] = []
+            text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byWords) { word, range, _, _ in
+                guard let word = word else { return }
+                let box = (try? candidate.boundingBox(for: range))?.boundingBox ?? observation.boundingBox
+                words.append(IndexedWord(text: word, rect: toPage(box)))
+            }
+            if !words.isEmpty { lines.append(words) }
+        }
+        return lines
+    }
+
+    private static func modified(_ url: URL) -> Date? {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+}
