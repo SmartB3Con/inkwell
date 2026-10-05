@@ -66,9 +66,9 @@ The full list of your instructions, kept up to date as new ones come in.
 
 ## Library: subjects and dividers
 28. ✅ **Subjects and dividers exactly like Notability.**
-29. 🔨 **Drag and drop subjects into dividers.** Long-press a subject and drop it on a divider tab; drop it on "Subjects" to take it out again. Notes drop onto subjects.
-30. 🔨 **The "create subject / divider" button goes at the top right**, above the subjects and dividers ("+ New" next to the Inkwell logo).
-31. 🔨 **Not the default Apple UI – be creative.** Library redesigned: dark ink sidebar with notebook-style subjects and binder-tab dividers, a warm paper desk, notebook cards with subject-coloured spines, serif titles, floating New Note button.
+29. ✅ **Drag and drop subjects into dividers.** Long-press a subject and drop it on a divider tab; drop it on "Subjects" to take it out again. Notes drop onto subjects.
+30. ✅ **The "create subject / divider" button goes at the top right**, above the subjects and dividers ("+ New" next to the Inkwell logo).
+31. ✅ **Not the default Apple UI – be creative.** Library redesigned: dark ink sidebar with notebook-style subjects and binder-tab dividers, a warm paper desk, notebook cards with subject-coloured spines, serif titles, floating New Note button.
 
 ## Getting files in and out
 32. ✅ Import notes (PDF, images, .inkwell) and share notes (PDF, images, .inkwell).
