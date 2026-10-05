@@ -1,0 +1,16 @@
+{
+  // Open this repo in GitHub Codespaces (works in Safari on iPad) and Codex CLI is ready to use.
+  // First time: run `codex login --device-auth` in the terminal and sign in with your ChatGPT account.
+  "name": "Inkwell + Codex",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "lts" },
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "hostRequirements": { "cpus": 2 },
+  "postCreateCommand": "npm install -g @openai/codex",
+  "customizations": {
+    "codespaces": { "openFiles": ["REQUIREMENTS.md"] },
+    "vscode": { "extensions": ["swiftlang.swift-vscode"] }
+  }
+}

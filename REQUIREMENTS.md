@@ -59,10 +59,11 @@ The full list of your instructions, kept up to date as new ones come in.
     - It's shared to ChatGPT and **ChatGPT's response appears in a side pane**.
     - Where: lasso something → **Ask ChatGPT** in the selection bar, or the speech-bubble button in the top bar (sends the current page).
     - **No API key and no OpenAI API model.** It just uses ChatGPT: a chatgpt.com side pane plus "send to ChatGPT app".
-27. ℹ️ Codex CLI via iSH: iSH can't run Codex CLI (it emulates 32-bit Linux) and apps can't call each other.
+27. ℹ️ **Get Codex on the iPad.** Codex CLI via iSH: iSH can't run Codex CLI (it emulates 32-bit Linux) and apps can't call each other.
     - **Get Codex on the iPad instead:** it's built into the **ChatGPT app** (iPhone/iPad, since May 2026; preview on all plans, including free).
     - Connect GitHub and it can work on `bond-anant32/inkwell` in the cloud. Every push rebuilds the .ipa.
     - It can also remote-control Codex running on a computer.
+    - ✅ **Terminal method (real Codex CLI, from the iPad):** GitHub Codespaces in Safari. The repo has a `.devcontainer` that installs Codex CLI automatically, plus an `AGENTS.md` briefing. Sign in with `codex login --device-auth`. Free: 120 core-hours a month, about 60 hours on the 2-core machine.
 
 ## Library: subjects and dividers
 28. ✅ **Subjects and dividers exactly like Notability.**
