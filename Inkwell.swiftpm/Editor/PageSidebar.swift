@@ -125,9 +125,12 @@ struct PageThumbnailCell: View {
             }
             .buttonStyle(.plain)
 
-            Text("\(index + 1)")
-                .font(.caption.weight(isCurrent ? .bold : .regular))
-                .foregroundColor(isCurrent ? Theme.accent : Color.secondary)
+            HStack(spacing: 4) {
+                Text("\(index + 1)")
+                    .font(.caption.weight(isCurrent ? .bold : .regular))
+                    .foregroundColor(isCurrent ? Theme.accent : Color.secondary)
+                PageTimeLabel(activity: session.activity, pageID: pageID)
+            }
         }
         .task(id: thumbs.revision(pageID)) {
             let rendered: UIImage? = await withCheckedContinuation { continuation in
@@ -155,6 +158,12 @@ struct PageThumbnailCell: View {
 
             Divider()
 
+            Button { session.replay(pageIndex: index) } label: {
+                Label("Replay Page", systemImage: "play.rectangle")
+            }
+
+            Divider()
+
             Button(role: .destructive) { session.clearPage(at: index) } label: {
                 Label("Clear Page", systemImage: "eraser")
             }
@@ -172,6 +181,24 @@ struct PageThumbnailCell: View {
                 .scaledToFit()
         } else {
             Color.white.aspectRatio(0.77, contentMode: .fit)
+        }
+    }
+}
+
+
+/// "12m" under a page thumbnail – time spent writing on that page.
+struct PageTimeLabel: View {
+    @ObservedObject var activity: ActivityStore
+    let pageID: UUID
+
+    var body: some View {
+        if let minutes = activity.minutes[pageID], minutes > 0 {
+            Text(minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.primary.opacity(0.07)))
         }
     }
 }

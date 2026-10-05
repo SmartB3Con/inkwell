@@ -34,7 +34,7 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
         clipsToBounds = false
 
         switch object.kind {
-        case .image:
+        case .image, .math:
             imageView.image = image
             imageView.contentMode = .scaleToFill
             imageView.isUserInteractionEnabled = false
@@ -176,7 +176,7 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
             let translation = gesture.translation(in: container)
             let width = max(48, startFrame.width + translation.x)
             let height: CGFloat
-            if object.kind == .image {
+            if object.hasImage {
                 height = width * startFrame.height / max(startFrame.width, 1)
             } else {
                 height = max(36, startFrame.height + translation.y)

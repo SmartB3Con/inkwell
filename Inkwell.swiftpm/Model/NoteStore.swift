@@ -11,6 +11,17 @@ final class NoteStore: ObservableObject {
     @Published var errorMessage: String?
     /// Set when a file arrives from another app; the library opens it.
     @Published var pendingOpenNoteID: UUID?
+    /// A short confirmation shown at the top of the screen ("Imported …").
+    @Published var banner: String? {
+        didSet {
+            guard banner != nil else { return }
+            bannerWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.banner = nil }
+            bannerWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        }
+    }
+    private var bannerWork: DispatchWorkItem?
 
     private let rootURL: URL
     private let notesURL: URL
@@ -91,6 +102,45 @@ final class NoteStore: ObservableObject {
         guard let data = try? encoder.encode(meta) else { return }
         try? FileManager.default.createDirectory(at: paths.dir, withIntermediateDirectories: true)
         try? data.write(to: paths.meta, options: .atomic)
+    }
+
+    /// Re-reads a note from disk (after a version was restored).
+    func reloadNote(_ id: UUID) {
+        let paths = self.paths(for: id)
+        guard let data = try? Data(contentsOf: paths.meta),
+              var meta = try? NoteJSON.decoder.decode(NoteMeta.self, from: data) else { return }
+        meta.modifiedAt = Date()
+        update(meta)
+        regenerateThumbnail(for: meta)
+    }
+
+    /// Brings back an old version as its own note, next to the current one.
+    func restoreAsCopy(_ version: NoteVersion, of original: NoteMeta) {
+        let fm = FileManager.default
+        let newID = UUID()
+        let target = paths(for: newID)
+        do {
+            try fm.createDirectory(at: target.dir, withIntermediateDirectories: true)
+            for item in ["note.json", "base.pdf", "ink", "images"] {
+                let source = version.url.appendingPathComponent(item)
+                if fm.fileExists(atPath: source.path) {
+                    try fm.copyItem(at: source, to: target.dir.appendingPathComponent(item))
+                }
+            }
+            let data = try Data(contentsOf: target.meta)
+            var meta = try NoteJSON.decoder.decode(NoteMeta.self, from: data)
+            meta.id = newID
+            meta.title = original.title + " (" + version.date.formatted(date: .abbreviated, time: .shortened) + ")"
+            meta.folderID = original.folderID
+            meta.createdAt = Date()
+            meta.modifiedAt = Date()
+            update(meta)
+            regenerateThumbnail(for: meta)
+            banner = "Restored as “\(meta.title)”"
+        } catch {
+            try? fm.removeItem(at: target.dir)
+            errorMessage = "Couldn't restore that version: \(error.localizedDescription)"
+        }
     }
 
     /// The editor already wrote the file; just refresh the library's copy.
@@ -375,6 +425,7 @@ final class NoteStore: ObservableObject {
         }
         if let first = created.first {
             pendingOpenNoteID = first.id
+            banner = "Imported “\(first.title)” into Inkwell"
         }
     }
 

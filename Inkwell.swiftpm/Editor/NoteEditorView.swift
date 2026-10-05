@@ -35,6 +35,7 @@ struct NoteEditorView: View {
     @State private var showImporter = false
     @State private var importPurpose: ImportPurpose = .image
     @State private var errorText: String?
+    @State private var showVersions = false
 
     private enum ImportPurpose {
         case image, pdf
@@ -62,13 +63,22 @@ struct NoteEditorView: View {
                 onAppendPDF: {
                     importPurpose = .pdf
                     showImporter = true
-                }
+                },
+                onVersions: { showVersions = true },
+                onReplay: { session.replay(pageIndex: session.chrome.currentPageIndex) },
+                onAskChatGPT: { session.askChatGPT() }
             )
             Divider()
 
             HStack(spacing: 0) {
                 workspace
-                if showPages {
+                if session.showChatGPT {
+                    Divider()
+                    ChatGPTPane(bridge: session.chatGPT, request: session.chatGPTRequest) {
+                        withAnimation(.easeInOut(duration: 0.22)) { session.showChatGPT = false }
+                    }
+                    .transition(.move(edge: .trailing))
+                } else if showPages {
                     Divider()
                     PagesSidebar(session: session, chrome: session.chrome) {
                         withAnimation(.easeInOut(duration: 0.22)) { showPages = false }
@@ -78,6 +88,28 @@ struct NoteEditorView: View {
             }
         }
         .background(Color(Theme.canvasBackground))
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                BannerView(store: session.store)
+                PencilToastView(tools: session.tools)
+            }
+            .padding(.top, 70)
+        }
+        .modifier(TimerFinishedAlert(timer: session.timer) { session.markWithChatGPT() })
+        .fullScreenCover(item: $session.replayTarget) { target in
+            ReplayView(session: session, pageID: target.id)
+        }
+        .sheet(isPresented: $showVersions) {
+            VersionHistoryView(session: session)
+        }
+        .onChange(of: session.reopenRequested) { reopen in
+            guard reopen else { return }
+            let id = session.meta.id
+            close()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                session.store.pendingOpenNoteID = id
+            }
+        }
         .overlay {
             if session.isBusy {
                 ZStack {

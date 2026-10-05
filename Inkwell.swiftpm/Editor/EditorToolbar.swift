@@ -15,6 +15,9 @@ struct EditorNavBar: View {
     let onInsertPhoto: () -> Void
     let onInsertImageFile: () -> Void
     let onAppendPDF: () -> Void
+    let onVersions: () -> Void
+    let onReplay: () -> Void
+    let onAskChatGPT: () -> Void
 
     var body: some View {
         ZStack {
@@ -38,6 +41,11 @@ struct EditorNavBar: View {
 
                 Spacer()
 
+                TimerPill(timer: session.timer, activity: session.activity) {
+                    let index = chrome.currentPageIndex
+                    return index < session.meta.pages.count ? session.meta.pages[index].id : nil
+                }
+                chatGPTButton
                 barButton("plus.rectangle.on.rectangle", label: "Add page") { session.addPage() }
                 shareMenu
                 moreMenu
@@ -77,6 +85,26 @@ struct EditorNavBar: View {
         .accessibilityLabel(label)
     }
 
+    /// Opens the ChatGPT side pane with the current page (or lasso selection) attached.
+    private var chatGPTButton: some View {
+        Button {
+            if session.showChatGPT {
+                withAnimation(.easeInOut(duration: 0.22)) { session.showChatGPT = false }
+            } else {
+                withAnimation(.easeInOut(duration: 0.22)) { onAskChatGPT() }
+            }
+        } label: {
+            Image(systemName: "bubble.left.and.text.bubble.right")
+                .font(.system(size: 17))
+                .frame(width: 40, height: 40)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(session.showChatGPT ? Theme.accent.opacity(0.14) : Color.clear)
+                )
+        }
+        .accessibilityLabel("Ask ChatGPT")
+    }
+
     private var shareMenu: some View {
         Menu {
             Button { onShare(.pdf) } label: { Label("Export as PDF", systemImage: "doc.richtext") }
@@ -104,6 +132,12 @@ struct EditorNavBar: View {
                 } label: {
                     Label("Zoom", systemImage: "plus.magnifyingglass")
                 }
+            }
+
+            Section {
+                Button(action: onAskChatGPT) { Label("Ask ChatGPT About This Page", systemImage: "bubble.left.and.text.bubble.right") }
+                Button(action: onReplay) { Label("Replay This Page", systemImage: "play.rectangle") }
+                Button(action: onVersions) { Label("Version History", systemImage: "clock.arrow.circlepath") }
             }
 
             Section {

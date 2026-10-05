@@ -94,10 +94,12 @@ struct PageInfo: Codable, Identifiable, Equatable {
     var kind: Kind
 }
 
-/// A text box or image placed on a page (lives underneath the ink layer).
+/// A text box, image or typed maths placed on a page (lives underneath the ink layer).
 struct PageObject: Codable, Identifiable, Equatable {
     enum Kind: String, Codable {
         case text, image
+        /// Typed maths: a rendered picture, with its LaTeX kept in `text`.
+        case math
     }
 
     var id: UUID
@@ -107,6 +109,9 @@ struct PageObject: Codable, Identifiable, Equatable {
     var text: String
     var fontSize: CGFloat
     var colorHex: String
+
+    /// Images and typed maths are stored as a picture file.
+    var hasImage: Bool { kind != .text }
 }
 
 struct NoteMeta: Codable, Identifiable, Equatable {

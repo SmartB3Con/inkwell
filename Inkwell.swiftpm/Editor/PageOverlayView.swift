@@ -100,7 +100,7 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
             if let existing = objectViews[object.id] {
                 existing.update(object: object)
             } else {
-                let image = object.kind == .image ? session?.image(for: object) : nil
+                let image = object.hasImage ? session?.image(for: object) : nil
                 let view = PageObjectView(object: object, image: image)
                 view.onSelect = { [weak self] id in self?.session?.selectObject(id) }
                 view.onCommit = { [weak self] updated in self?.session?.commitObject(updated) }

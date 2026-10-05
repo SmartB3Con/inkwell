@@ -13,6 +13,11 @@ struct InkSelectionInfo: Equatable {
     var count: Int
 }
 
+/// Which page the replay sheet is showing.
+struct ReplayTarget: Identifiable {
+    let id: UUID
+}
+
 /// One open note. Owns the PDF document, per-page vector ink, page objects, undo and saving.
 /// It is also the PDFView overlay provider: every page gets a `PageOverlayView`.
 final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider, UIPencilInteractionDelegate, InkCanvasDelegate {
@@ -27,14 +32,23 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     @Published var isBusy = false
     @Published var busyMessage = ""
 
+    @Published var chatGPTRequest: ChatGPTRequest?
+    @Published var showChatGPT = false
+    @Published var replayTarget: ReplayTarget?
+    /// Set after restoring a version: the editor closes and the note reopens fresh.
+    @Published var reopenRequested = false
+
     let chrome = EditorChrome()
     let thumbs = ThumbnailStore()
     let tools = ToolState()
+    let timer = StudyTimer()
+    let activity: ActivityStore
     let history = UndoManager()
     let store: NoteStore
     let paths: NotePaths
     let document: PDFDocument
     weak var pdfView: PDFView?
+    lazy var chatGPT = ChatGPTBridge()
 
     // MARK: Private state
 
@@ -46,6 +60,11 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     private var metaDirty = false
     private var unpublishedChanges = false
     private var renderScale: CGFloat = UIScreen.main.scale * 1.5
+    private var externallyErasing: [InkCanvasView] = []
+    private var historyStarted = Set<UUID>()
+    private var isRestoring = false
+    private var lastVersionDate: Date?
+    private var changedSinceVersion = false
 
     private let saveQueue = DispatchQueue(label: "inkwell.save", qos: .utility)
     private var saveWork: DispatchWorkItem?
@@ -68,7 +87,9 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         self.meta = prepared.meta
         self.pdfDirty = prepared.repaired
         self.metaDirty = prepared.repaired
+        self.activity = ActivityStore(paths: paths)
         super.init()
+        lastVersionDate = VersionStore.list(paths: paths).first?.date
         chrome.pageCount = document.pageCount
         history.levelsOfUndo = 200
         showPaperPicker = isBlankNewNote()
@@ -312,12 +333,36 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         addTextBox(pageID: canvas.pageID, at: point)
     }
 
+    /// The eraser crossed the page edge: keep erasing on the page underneath.
+    func inkCanvas(_ canvas: InkCanvasView, eraseAtWindowPoint point: CGPoint) {
+        for overlay in overlays.values where overlay.ink !== canvas && overlay.ink.window != nil {
+            let local = overlay.ink.convert(point, from: nil)
+            guard overlay.ink.bounds.contains(local) else { continue }
+            if !externallyErasing.contains(where: { $0 === overlay.ink }) {
+                externallyErasing.append(overlay.ink)
+            }
+            overlay.ink.eraseFromNeighbour(at: local)
+            return
+        }
+    }
+
+    func inkCanvasDidFinishErasing(_ canvas: InkCanvasView) {
+        let neighbours = externallyErasing
+        externallyErasing.removeAll()
+        for other in neighbours {
+            other.finishNeighbourErase()
+        }
+    }
+
     /// Stores a page's new ink and registers undo (redo is registered automatically during undo).
     private func applyInk(pageID: UUID, _ new: [InkStroke], previous: [InkStroke], actionName: String, fromCanvas: Bool) {
         strokes[pageID] = new
         if !fromCanvas {
             overlays[pageID]?.ink.setStrokes(new)
         }
+        recordHistory(pageID: pageID, previous: previous, new: new,
+                      fromInput: fromCanvas && (actionName == "Ink" || actionName == "Shape"))
+        changedSinceVersion = true
         history.registerUndo(withTarget: self) { session in
             session.applyInk(pageID: pageID, previous, previous: new, actionName: actionName, fromCanvas: false)
         }
@@ -327,6 +372,59 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         scheduleSave()
         scheduleThumbRefresh()
         DispatchQueue.main.async { [weak self] in self?.refreshUndoState() }
+    }
+
+    /// Appends what changed to the page's history log (for the replay) and updates time on page.
+    private func recordHistory(pageID: UUID, previous: [InkStroke], new: [InkStroke], fromInput: Bool) {
+        let now = Date().timeIntervalSinceReferenceDate
+        let useStrokeTime = fromInput && !history.isUndoing && !history.isRedoing
+        var events = PageHistoryLog.diff(from: previous, to: new, time: now, useStrokeTime: useStrokeTime)
+        guard !events.isEmpty else { return }
+
+        if !historyStarted.contains(pageID) {
+            historyStarted.insert(pageID)
+            if !previous.isEmpty && !PageHistoryLog.exists(for: pageID, paths: paths) {
+                // Ink from before history existed becomes the replay's starting point.
+                let earliest = previous.map { $0.time }.filter { $0 > 0 }.min() ?? (now - 1)
+                events.insert(.snapshot(time: min(earliest, now - 1), strokes: previous), at: 0)
+            }
+        }
+        let paths = self.paths
+        saveQueue.async { PageHistoryLog.append(events, pageID: pageID, paths: paths) }
+
+        var start = now
+        var end = now
+        if useStrokeTime {
+            let oldIDs = Set(previous.map { $0.id })
+            let added = new.filter { !oldIDs.contains($0.id) && $0.time > 0 }
+            if let first = added.map({ $0.time }).min() { start = first }
+            end = max(now, added.map { $0.time + Double($0.duration) }.max() ?? now)
+        }
+        activity.record(pageID: pageID, start: start, end: end)
+    }
+
+    /// Everything that happened on a page, oldest first (for the replay).
+    func historyEvents(for pageID: UUID) -> [HistoryEvent] {
+        saveQueue.sync {}
+        let logged = PageHistoryLog.load(pageID: pageID, paths: paths)
+        if !logged.isEmpty { return logged }
+        // No log yet: rebuild an approximate timeline from stroke timestamps.
+        let current = ink(for: pageID)
+        let undated = current.filter { $0.time == 0 }
+        var events: [HistoryEvent] = []
+        if !undated.isEmpty {
+            let first = current.map { $0.time }.filter { $0 > 0 }.min() ?? Date().timeIntervalSinceReferenceDate
+            events.append(.snapshot(time: first - 1, strokes: undated))
+        }
+        for stroke in current.filter({ $0.time > 0 }).sorted(by: { $0.time < $1.time }) {
+            events.append(.add(time: stroke.time, strokes: [stroke]))
+        }
+        return events
+    }
+
+    func replay(pageIndex: Int) {
+        guard pageIndex >= 0, pageIndex < meta.pages.count else { return }
+        replayTarget = ReplayTarget(id: meta.pages[pageIndex].id)
     }
 
     func deleteInkSelection() {
@@ -356,8 +454,28 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         guard let info = inkSelection,
               let snapshot = overlays[info.pageID]?.ink.selectionSnapshot() else { return }
         isBusy = true
-        busyMessage = "Reading handwriting…"
+        busyMessage = mode == .math ? "Reading maths…" : "Reading handwriting…"
         let image = HandwritingRecognizer.render(strokes: snapshot.strokes, bounds: snapshot.bounds)
+
+        // Maths: the on-device LaTeX model (falls back to plain text recognition if unavailable).
+        if mode == .math, let cgImage = image, MathRecognizer.shared.isAvailable {
+            MathRecognizer.shared.recognize(cgImage) { [weak self] result in
+                guard let self = self else { return }
+                self.isBusy = false
+                var request = ConversionRequest(
+                    pageID: info.pageID,
+                    mode: .math,
+                    bounds: snapshot.bounds,
+                    strokeIDs: Set(snapshot.strokes.map { $0.id }),
+                    color: snapshot.strokes.first?.color ?? 0,
+                    recognized: (try? result.get()) ?? ""
+                )
+                request.isLatex = true
+                self.conversion = request
+            }
+            return
+        }
+
         HandwritingRecognizer.recognize(image: image, math: mode == .math) { [weak self] text in
             guard let self = self else { return }
             self.isBusy = false
@@ -394,6 +512,114 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             }
         }
         clearInkSelection()
+    }
+
+    /// Typed maths (a KaTeX rendering) placed over / next to the handwriting.
+    func insertTypedMath(_ request: ConversionRequest, latex: String, image: UIImage, renderedSize: CGSize,
+                         replaceInk: Bool, placeRight: Bool) {
+        guard let size = pageSize(of: request.pageID), let data = image.pngData() else { return }
+        let bounds = request.bounds
+        let aspect = renderedSize.width / max(renderedSize.height, 1)
+        var height = min(max(placeRight ? bounds.height * 0.8 : bounds.height, 24), 220)
+        var width = height * aspect
+        let maxWidth = size.width - 16
+        if width > maxWidth {
+            width = maxWidth
+            height = width / max(aspect, 0.01)
+        }
+        var origin = placeRight
+            ? CGPoint(x: bounds.maxX + 10, y: bounds.midY - height / 2)
+            : CGPoint(x: bounds.minX, y: bounds.midY - height / 2)
+        if placeRight && origin.x + width > size.width - 8 {
+            origin = CGPoint(x: bounds.minX, y: bounds.maxY + 6)
+        }
+        origin.x = min(max(8, origin.x), size.width - width - 8)
+        origin.y = min(max(8, origin.y), size.height - height - 8)
+
+        let object = PageObject(
+            id: UUID(),
+            pageID: request.pageID,
+            kind: .math,
+            frame: CGRect(origin: origin, size: CGSize(width: width, height: height)),
+            text: latex,
+            fontSize: 0,
+            colorHex: InkColor.hex(request.color)
+        )
+        paths.ensureDirectories()
+        guard (try? data.write(to: paths.image(object.id))) != nil else { return }
+        meta.objects.append(object)
+        metaDirty = true
+        overlays[request.pageID]?.reloadObjects(objects(on: request.pageID))
+        thumbs.pageChanged(request.pageID)
+
+        if replaceInk {
+            let current = ink(for: request.pageID)
+            let remaining = current.filter { !request.strokeIDs.contains($0.id) }
+            if remaining.count != current.count {
+                applyInk(pageID: request.pageID, remaining, previous: current, actionName: "Convert", fromCanvas: false)
+            }
+        }
+        clearInkSelection()
+        scheduleSave()
+    }
+
+    // MARK: ChatGPT (no API key – your normal ChatGPT, in a side pane or the app)
+
+    /// A picture of part of a page (or the whole page) exactly as it looks.
+    func renderImage(pageID: UUID, crop: CGRect?) -> UIImage? {
+        guard let inputs = thumbnailInputs(pageID: pageID) else { return nil }
+        let pageRect = CGRect(origin: .zero, size: inputs.pageSize)
+        let area = (crop ?? pageRect).insetBy(dx: crop == nil ? 0 : -24, dy: crop == nil ? 0 : -24).intersection(pageRect)
+        guard !area.isNull, area.width > 1, area.height > 1 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: area.size, format: format).image { ctx in
+            ctx.cgContext.translateBy(x: -area.minX, y: -area.minY)
+            NoteExporter.drawPage(page: inputs.page, rect: pageRect, strokes: inputs.strokes,
+                                  objects: inputs.objects, paths: paths, in: ctx.cgContext)
+        }
+    }
+
+    /// "Ask ChatGPT" on the lasso selection (or the current page when nothing is selected).
+    func askChatGPT() {
+        var images: [UIImage] = []
+        var title = "This page"
+        if let info = inkSelection, let selection = overlays[info.pageID]?.ink.selectionSnapshot(),
+           let image = renderImage(pageID: info.pageID, crop: selection.bounds) {
+            images = [image]
+            title = "Your selection"
+        } else if chrome.currentPageIndex < meta.pages.count,
+                  let image = renderImage(pageID: meta.pages[chrome.currentPageIndex].id, crop: nil) {
+            images = [image]
+            title = "Page \(chrome.currentPageIndex + 1)"
+        }
+        guard !images.isEmpty else { return }
+        openChatGPT(ChatGPTRequest(images: images, prompt: "", title: title))
+    }
+
+    /// When the timer ends: send the pages you worked on during it for marking.
+    func markWithChatGPT() {
+        let since = timer.startedAt ?? Date().addingTimeInterval(-3600)
+        var worked = activity.pagesWorked(since: since)
+        if worked.isEmpty, chrome.currentPageIndex < meta.pages.count {
+            worked = [meta.pages[chrome.currentPageIndex].id]
+        }
+        let pages = meta.pages.map { $0.id }.filter { worked.contains($0) }
+        let images = pages.prefix(6).compactMap { renderImage(pageID: $0, crop: nil) }
+        guard !images.isEmpty else { return }
+        let prompt = "Please mark my work like a teacher: check every answer, explain any mistakes, show the correct working and give me a score."
+        openChatGPT(ChatGPTRequest(images: images, prompt: prompt,
+                                   title: images.count == 1 ? "1 page from this session" : "\(images.count) pages from this session"))
+    }
+
+    private func openChatGPT(_ request: ChatGPTRequest) {
+        chatGPTRequest = request
+        showChatGPT = true
+        if !request.prompt.isEmpty {
+            let bridge = chatGPT
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { bridge.attach(request) }
+        }
     }
 
     /// Math: writes the answer next to the handwriting (keeps the ink).
@@ -461,6 +687,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func saveNow(final: Bool = false, forcePDF: Bool = false) {
         saveWork?.cancel()
         saveWork = nil
+        guard !isRestoring else { return }
 
         let paths = self.paths
         let changed = pdfDirty || metaDirty || !dirtyInk.isEmpty
@@ -474,7 +701,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             dirtyInk.removeAll()
 
             if pdfDirty || forcePDF {
-                document.write(to: paths.pdf)
+                writePDFAtomically()
                 pdfDirty = false
             }
 
@@ -484,7 +711,20 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
                 saveQueue.async { NoteStore.writeMeta(saved, to: paths) }
                 metaDirty = false
                 unpublishedChanges = true
+                changedSinceVersion = true
             }
+        }
+
+        if let snapshot = activity.takeSnapshot() {
+            let (data, url) = snapshot
+            saveQueue.async { try? data.write(to: url, options: .atomic) }
+        }
+
+        // Version history: a snapshot every 15 minutes of editing, and when you close the note.
+        if changedSinceVersion, final || Date().timeIntervalSince(lastVersionDate ?? .distantPast) > 15 * 60 {
+            changedSinceVersion = false
+            lastVersionDate = Date()
+            saveQueue.async { VersionStore.snapshot(paths: paths) }
         }
 
         guard final, unpublishedChanges else { return }
@@ -504,6 +744,49 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         saveQueue.sync {}   // let pending writes land before the library reads them
         store.publish(saved)
         unpublishedChanges = false
+    }
+
+    /// Writes to a new file and swaps it in, so older versions (hard-linked) keep their copy.
+    private func writePDFAtomically() {
+        let fm = FileManager.default
+        let temporary = paths.dir.appendingPathComponent("base-\(UUID().uuidString).pdf")
+        guard document.write(to: temporary) else { return }
+        if fm.fileExists(atPath: paths.pdf.path) {
+            if (try? fm.replaceItemAt(paths.pdf, withItemAt: temporary)) == nil {
+                try? fm.removeItem(at: temporary)
+            }
+        } else {
+            try? fm.moveItem(at: temporary, to: paths.pdf)
+        }
+    }
+
+    // MARK: Version history
+
+    func versions() -> [NoteVersion] {
+        saveQueue.sync {}
+        return VersionStore.list(paths: paths)
+    }
+
+    /// Saves a version right now (from the Version History screen).
+    func saveVersionNow() {
+        saveNow()
+        let paths = self.paths
+        saveQueue.async { VersionStore.snapshot(paths: paths) }
+        saveQueue.sync {}
+        lastVersionDate = Date()
+        changedSinceVersion = false
+    }
+
+    /// Replaces the note with an older version. The current state is kept as a version first.
+    func restore(_ version: NoteVersion) {
+        saveNow(final: true)
+        let paths = self.paths
+        saveQueue.async { VersionStore.snapshot(paths: paths) }
+        saveQueue.sync {}
+        isRestoring = true
+        VersionStore.restore(version, into: paths)
+        store.reloadNote(meta.id)
+        reopenRequested = true
     }
 
     func rename(to title: String) {
@@ -555,8 +838,28 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         pdfDirty = true
         metaDirty = true
         chrome.pageCount = document.pageCount
-        pdfView?.layoutDocumentView()   // keeps your scroll position, unlike a full reload
+        // A layout pass alone doesn't give the new page its ink canvas (you couldn't write on it),
+        // so reload the pages – keeping exactly where you are on screen.
+        DispatchQueue.main.async { [weak self] in self?.reloadKeepingPosition() }
         scheduleSave()
+    }
+
+    private func reloadKeepingPosition() {
+        guard let view = pdfView else { return }
+        let destination = view.currentDestination
+        let wasAutoScaling = view.autoScales
+        let scale = view.scaleFactor
+        view.document = nil
+        view.document = document
+        if wasAutoScaling {
+            view.autoScales = true
+        } else {
+            view.scaleFactor = scale
+        }
+        view.layoutIfNeeded()
+        if let destination = destination {
+            view.go(to: destination)
+        }
     }
 
     func addPage(after index: Int? = nil) {
@@ -589,7 +892,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             var duplicate = object
             duplicate.id = UUID()
             duplicate.pageID = newID
-            if object.kind == .image {
+            if object.hasImage {
                 try? FileManager.default.copyItem(at: paths.image(object.id), to: paths.image(duplicate.id))
             }
             meta.objects.append(duplicate)
@@ -856,7 +1159,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     private func removeObject(id: UUID) {
         guard let object = meta.objects.first(where: { $0.id == id }) else { return }
         meta.objects.removeAll { $0.id == id }
-        if object.kind == .image {
+        if object.hasImage {
             try? FileManager.default.removeItem(at: paths.image(id))
             imageCache.removeObject(forKey: id.uuidString as NSString)
         }
@@ -868,7 +1171,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     }
 
     private func removeObjects(where predicate: (PageObject) -> Bool) {
-        for object in meta.objects where predicate(object) && object.kind == .image {
+        for object in meta.objects where predicate(object) && object.hasImage {
             try? FileManager.default.removeItem(at: paths.image(object.id))
         }
         meta.objects.removeAll(where: predicate)

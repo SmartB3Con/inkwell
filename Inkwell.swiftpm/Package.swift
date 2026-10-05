@@ -31,7 +31,11 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "AppModule",
-            path: "."
+            path: ".",
+            resources: [
+                .copy("Resources/MathModel"),
+                .copy("Resources/KaTeX")
+            ]
         )
     ]
 )

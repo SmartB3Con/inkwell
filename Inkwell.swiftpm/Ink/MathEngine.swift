@@ -204,6 +204,17 @@ enum MathEngine {
 
     // MARK: Evaluation
 
+    /// Trig functions use degrees when true, radians otherwise (a written ° always means degrees).
+    static var degrees = false
+
+    private static func angle(_ value: Double) -> Double {
+        degrees ? value * .pi / 180 : value
+    }
+
+    private static func fromAngle(_ value: Double) -> Double {
+        degrees ? value * 180 / .pi : value
+    }
+
     static func variables(in node: MathNode) -> Set<String> {
         switch node {
         case .number: return []
@@ -211,6 +222,11 @@ enum MathEngine {
         case .negate(let inner): return variables(in: inner)
         case .binary(_, let a, let b): return variables(in: a).union(variables(in: b))
         case .call(_, let argument): return variables(in: argument)
+        case .factorial(let inner): return variables(in: inner)
+        case .integral(let lower, let upper, let body, let variable):
+            return variables(in: lower).union(variables(in: upper)).union(variables(in: body).subtracting([variable]))
+        case .series(_, let variable, let from, let to, let body):
+            return variables(in: from).union(variables(in: to)).union(variables(in: body).subtracting([variable]))
         }
     }
 
@@ -223,6 +239,38 @@ enum MathEngine {
             return value
         case .negate(let inner):
             return -(try evaluate(inner, values))
+        case .factorial(let inner):
+            let n = try evaluate(inner, values)
+            guard n >= 0, n <= 170, abs(n - n.rounded()) < 1e-9 else { return tgamma(n + 1) }
+            return (0..<Int(n.rounded())).reduce(1.0) { $0 * Double($1 + 1) }
+        case .integral(let lowerNode, let upperNode, let body, let variable):
+            // Composite Simpson's rule – plenty accurate for school & uni maths.
+            let a = try evaluate(lowerNode, values)
+            let b = try evaluate(upperNode, values)
+            guard a.isFinite, b.isFinite else { throw MathError.syntax }
+            let steps = 2000
+            let h = (b - a) / Double(steps)
+            var scope = values
+            var total = 0.0
+            for i in 0...steps {
+                scope[variable] = a + Double(i) * h
+                let weight: Double = (i == 0 || i == steps) ? 1 : (i % 2 == 1 ? 4 : 2)
+                total += weight * (try evaluate(body, scope))
+            }
+            return total * h / 3
+        case .series(let isProduct, let variable, let fromNode, let toNode, let body):
+            let from = Int(try evaluate(fromNode, values).rounded())
+            let to = Int(try evaluate(toNode, values).rounded())
+            guard to >= from else { return isProduct ? 1 : 0 }
+            guard to - from <= 1_000_000 else { throw MathError.syntax }
+            var scope = values
+            var result = isProduct ? 1.0 : 0.0
+            for k in from...to {
+                scope[variable] = Double(k)
+                let term = try evaluate(body, scope)
+                result = isProduct ? result * term : result + term
+            }
+            return result
         case .binary(let op, let a, let b):
             let x = try evaluate(a, values)
             let y = try evaluate(b, values)
@@ -238,12 +286,28 @@ enum MathEngine {
             let v = try evaluate(argument, values)
             switch name {
             case "sqrt": return sqrt(v)
-            case "sin": return sin(v * .pi / 180)
-            case "cos": return cos(v * .pi / 180)
-            case "tan": return tan(v * .pi / 180)
+            case "cbrt": return cbrt(v)
+            case "sin": return sin(angle(v))
+            case "cos": return cos(angle(v))
+            case "tan": return tan(angle(v))
+            case "sec": return 1 / cos(angle(v))
+            case "csc": return 1 / sin(angle(v))
+            case "cot": return 1 / tan(angle(v))
+            case "arcsin": return fromAngle(asin(v))
+            case "arccos": return fromAngle(acos(v))
+            case "arctan": return fromAngle(atan(v))
+            case "sinh": return sinh(v)
+            case "cosh": return cosh(v)
+            case "tanh": return tanh(v)
             case "log": return log10(v)
+            case "lg": return log10(v)
+            case "log2": return log2(v)
             case "ln": return log(v)
+            case "exp": return exp(v)
             case "abs": return abs(v)
+            case "floor": return floor(v)
+            case "ceil": return ceil(v)
+            case "deg": return degrees ? v : v * .pi / 180     // value written with °
             default: throw MathError.syntax
             }
         }
@@ -305,7 +369,7 @@ enum MathEngine {
 // MARK: - Parser
 
 enum MathError: Error {
-    case syntax, unbound
+    case syntax, unbound, indefiniteIntegral
 }
 
 indirect enum MathNode {
@@ -314,6 +378,11 @@ indirect enum MathNode {
     case negate(MathNode)
     case binary(Character, MathNode, MathNode)
     case call(String, MathNode)
+    case factorial(MathNode)
+    /// ∫ from lower to upper of body d(variable)
+    case integral(MathNode, MathNode, MathNode, String)
+    /// Σ (or Π when the flag is true) of body for variable = from … to
+    case series(Bool, String, MathNode, MathNode, MathNode)
 }
 
 struct MathParser {

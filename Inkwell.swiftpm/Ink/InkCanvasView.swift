@@ -8,6 +8,10 @@ protocol InkCanvasDelegate: AnyObject {
     func inkCanvasDidBeginInput(_ canvas: InkCanvasView)
     func inkCanvasSelectionDidChange(_ canvas: InkCanvasView)
     func inkCanvas(_ canvas: InkCanvasView, didRequestTextAt point: CGPoint)
+    /// The eraser left this page: erase on whichever page is under this point (window coordinates).
+    func inkCanvas(_ canvas: InkCanvasView, eraseAtWindowPoint point: CGPoint)
+    /// The eraser was lifted: neighbouring pages it crossed should commit their changes.
+    func inkCanvasDidFinishErasing(_ canvas: InkCanvasView)
 }
 
 /// Snapshot of the current tool, pushed into every page canvas.
@@ -483,7 +487,8 @@ final class InkCanvasView: UIView {
             style: config.style,
             color: config.color,
             width: config.width,
-            points: []
+            points: [],
+            time: Date().timeIntervalSinceReferenceDate
         )
         startPiece()
 
@@ -557,7 +562,12 @@ final class InkCanvasView: UIView {
     }
 
     private func startPiece() {
-        guard let template = liveTemplate else { return }
+        guard var template = liveTemplate else { return }
+        if !finishedPieces.isEmpty {
+            // Re-entering the page: this piece starts now.
+            template.time = Date().timeIntervalSinceReferenceDate
+            liveTemplate = template
+        }
         livePoints = []
         let layer = makeStrokeLayer()
         layer.fillColor = template.uiColor.cgColor
@@ -574,6 +584,7 @@ final class InkCanvasView: UIView {
         }
         stroke.id = UUID()
         stroke.points = livePoints
+        stroke.duration = Float(max(0, Date().timeIntervalSinceReferenceDate - stroke.time))
         livePoints = []
         withoutAnimation { setPath(InkGeometry.path(for: stroke), on: layer) }
         finishedPieces.append((stroke: stroke, layer: layer))
@@ -679,11 +690,39 @@ final class InkCanvasView: UIView {
             let steps = max(1, Int(gap / max(eraserRadius * 0.5, 0.5)))
             for s in 1...steps {
                 let t = CGFloat(s) / CGFloat(steps)
-                erase(at: CGPoint(x: start.x + (point.x - start.x) * t, y: start.y + (point.y - start.y) * t))
+                let p = CGPoint(x: start.x + (point.x - start.x) * t, y: start.y + (point.y - start.y) * t)
+                if bounds.insetBy(dx: -eraserRadius, dy: -eraserRadius).contains(p) {
+                    erase(at: p)
+                }
+                if !bounds.contains(p) {
+                    // The eraser keeps working when it crosses onto the next / previous page.
+                    delegate?.inkCanvas(self, eraseAtWindowPoint: convert(p, to: nil))
+                }
             }
             lastErasePoint = point
         }
-        showCursor(at: touch.preciseLocation(in: self))
+        let location = touch.preciseLocation(in: self)
+        if bounds.contains(location) {
+            showCursor(at: location)
+        } else {
+            hideCursor()
+        }
+    }
+
+    /// Erasing that started on a neighbouring page and crossed onto this one.
+    func eraseFromNeighbour(at point: CGPoint) {
+        guard config.mode == .eraser else { return }
+        if strokesBeforeErase == nil {
+            updateZoom()
+            strokesBeforeErase = strokes
+        }
+        showCursor(at: point)
+        erase(at: point)
+    }
+
+    func finishNeighbourErase() {
+        guard strokesBeforeErase != nil else { return }
+        endErase(notifyNeighbours: false)
     }
 
     private func erase(at center: CGPoint) {
@@ -715,9 +754,12 @@ final class InkCanvasView: UIView {
         if changed { setStrokes(result, reorder: false) }
     }
 
-    private func endErase() {
+    private func endErase(notifyNeighbours: Bool = true) {
         hideCursor()
         lastErasePoint = nil
+        if notifyNeighbours {
+            delegate?.inkCanvasDidFinishErasing(self)
+        }
         guard let before = strokesBeforeErase else { return }
         strokesBeforeErase = nil
         if before != strokes {

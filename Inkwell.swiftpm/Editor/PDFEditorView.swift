@@ -77,7 +77,8 @@ struct PDFEditorView: UIViewRepresentable {
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
         view.displaysPageBreaks = true
-        view.pageBreakMargins = UIEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
+        // Small, Notability-like gap between pages.
+        view.pageBreakMargins = UIEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
         view.pageShadowsEnabled = true
         view.autoScales = true
         view.pageOverlayViewProvider = session

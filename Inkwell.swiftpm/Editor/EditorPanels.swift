@@ -243,6 +243,19 @@ struct InkSelectionBar: View {
                     .font(.callout.weight(.semibold))
             }
 
+            Button {
+                withAnimation(.easeInOut(duration: 0.22)) { session.askChatGPT() }
+            } label: {
+                Label("Ask ChatGPT", systemImage: "bubble.left.and.text.bubble.right")
+                    .labelStyle(.titleAndIcon)
+                    .font(.callout.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color(red: 0.06, green: 0.64, blue: 0.5)))
+            }
+            .buttonStyle(.plain)
+
             Button { session.duplicateInkSelection() } label: {
                 Image(systemName: "plus.square.on.square")
             }

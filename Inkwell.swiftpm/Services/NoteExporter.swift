@@ -68,7 +68,7 @@ enum NoteExporter {
 
         for object in objects {
             switch object.kind {
-            case .image:
+            case .image, .math:
                 if let image = UIImage(contentsOfFile: paths.image(object.id).path) {
                     image.draw(in: object.frame)
                 }

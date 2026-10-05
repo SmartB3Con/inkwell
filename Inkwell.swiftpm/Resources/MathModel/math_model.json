@@ -1,0 +1,22 @@
+{
+  "imageSize": 384,
+  "mean": 0.7931,
+  "std": 0.1738,
+  "maxLength": 200,
+  "startToken": 0,
+  "endToken": 2,
+  "padToken": 1,
+  "specialTokens": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "hiddenShape": [
+    1,
+    144,
+    2048
+  ],
+  "reference": "x ^ { 2 } + { \\frac { 1 } { 2 } } = y",
+  "coreml": "x ^ { 2 } + { \\frac { 1 } { 2 } } = y"
+}

@@ -122,6 +122,20 @@ final class ToolState: ObservableObject {
 
     private(set) var previousTool: EditorTool = .eraser
     private var toolBeforeSqueeze: EditorTool?
+    private var squeezeStart: Date?
+    private var squeezeStartTool: EditorTool?
+
+    /// Short "Eraser" / "Pen" toast after a Pencil double-tap or squeeze.
+    @Published var pencilToast: EditorTool?
+    private var toastWork: DispatchWorkItem?
+
+    func announce(_ tool: EditorTool) {
+        pencilToast = tool
+        toastWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.pencilToast = nil }
+        toastWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
+    }
 
     private static let storageKey = "Inkwell.ToolState.v2"
 
@@ -265,6 +279,7 @@ final class ToolState: ObservableObject {
     }
 
     func handleDoubleTap() {
+        defer { if doubleTapAction != .colors && doubleTapAction != .off { announce(tool) } }
         switch doubleTapAction {
         case .previousTool:
             switchToPrevious()
@@ -284,10 +299,44 @@ final class ToolState: ObservableObject {
         }
     }
 
+    /// Toggle Eraser, done properly:
+    /// - quick squeeze → eraser on; quick squeeze again → back to the tool you had
+    /// - squeeze and hold → eraser only while you hold, back to your tool when you let go
     func handleSqueeze(began: Bool, ended: Bool) {
         switch squeezeAction {
         case .toggleEraser:
-            if ended { toggleEraser() }
+            if began {
+                squeezeStart = Date()
+                squeezeStartTool = tool
+                if tool != .eraser {
+                    toolBeforeSqueeze = tool
+                    tool = .eraser
+                    announce(.eraser)
+                }
+            } else if ended {
+                let held = Date().timeIntervalSince(squeezeStart ?? Date()) > 0.45
+                let startedOn = squeezeStartTool ?? tool
+                defer {
+                    squeezeStart = nil
+                    squeezeStartTool = nil
+                }
+                if startedOn == .eraser {
+                    // Squeezed while already erasing: go back to the writing tool.
+                    let back = (toolBeforeSqueeze ?? previousTool) == .eraser ? EditorTool.pen : (toolBeforeSqueeze ?? previousTool)
+                    tool = back
+                    announce(back)
+                    toolBeforeSqueeze = nil
+                } else if held, let restore = toolBeforeSqueeze {
+                    tool = restore
+                    announce(restore)
+                    toolBeforeSqueeze = nil
+                } else if squeezeStartTool == nil && tool != .eraser {
+                    // No "began" arrived (older systems): plain toggle.
+                    toolBeforeSqueeze = tool
+                    tool = .eraser
+                    announce(.eraser)
+                }
+            }
         case .holdToErase:
             if began, tool != .eraser {
                 toolBeforeSqueeze = tool

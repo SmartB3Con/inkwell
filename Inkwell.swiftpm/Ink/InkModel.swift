@@ -64,6 +64,10 @@ struct InkStroke: Identifiable, Equatable {
     var color: UInt32      // 0xRRGGBB
     var width: Float       // nominal diameter in page points
     var points: [InkPoint]
+    /// When the stroke was started (seconds since 2001) and how long it took to draw.
+    /// 0 for ink made before version 4. Used by the page replay and time tracking.
+    var time: Double = 0
+    var duration: Float = 0
 
     var uiColor: UIColor {
         InkColor.uiColor(color).withAlphaComponent(kind.opacity)
@@ -102,8 +106,14 @@ enum InkColor {
 
 // MARK: - Binary format (.ink)
 
-private struct ByteWriter {
+struct ByteWriter {
     var bytes: [UInt8] = []
+
+    mutating func f64(_ value: Double) {
+        let bits = value.bitPattern
+        u32(UInt32(truncatingIfNeeded: bits))
+        u32(UInt32(truncatingIfNeeded: bits >> 32))
+    }
 
     mutating func u8(_ value: UInt8) {
         bytes.append(value)
@@ -127,11 +137,16 @@ private struct ByteWriter {
     }
 }
 
-private struct ByteReader {
+struct ByteReader {
     let bytes: [UInt8]
     var offset = 0
 
     var remaining: Int { bytes.count - offset }
+
+    mutating func f64() -> Double? {
+        guard let low = u32(), let high = u32() else { return nil }
+        return Double(bitPattern: UInt64(low) | (UInt64(high) << 32))
+    }
 
     mutating func u8() -> UInt8? {
         guard offset + 1 <= bytes.count else { return nil }
@@ -164,27 +179,16 @@ private struct ByteReader {
 }
 
 enum InkCodec {
-    private static let magic: [UInt8] = Array("INK1".utf8)
+    private static let magicV1: [UInt8] = Array("INK1".utf8)
+    private static let magicV2: [UInt8] = Array("INK2".utf8)   // adds time + duration per stroke
 
     static func encode(_ strokes: [InkStroke]) -> Data {
         var writer = ByteWriter()
-        writer.bytes.reserveCapacity(16 + strokes.reduce(0) { $0 + 36 + $1.points.count * 12 })
-        writer.bytes.append(contentsOf: magic)
+        writer.bytes.reserveCapacity(16 + strokes.reduce(0) { $0 + 48 + $1.points.count * 12 })
+        writer.bytes.append(contentsOf: magicV2)
         writer.u32(UInt32(strokes.count))
         for stroke in strokes {
-            writer.uuid(stroke.id)
-            writer.u8(stroke.kind.rawValue)
-            writer.u8(stroke.style.rawValue)
-            writer.u8(0)
-            writer.u8(0)
-            writer.u32(stroke.color)
-            writer.f32(stroke.width)
-            writer.u32(UInt32(stroke.points.count))
-            for point in stroke.points {
-                writer.f32(point.x)
-                writer.f32(point.y)
-                writer.f32(point.pressure)
-            }
+            write(stroke, to: &writer)
         }
         return Data(writer.bytes)
     }
@@ -192,40 +196,78 @@ enum InkCodec {
     static func decode(_ data: Data) -> [InkStroke]? {
         var reader = ByteReader(bytes: [UInt8](data))
         guard reader.remaining >= 8 else { return nil }
-        for byte in magic {
-            guard reader.u8() == byte else { return nil }
+        let header = (0..<4).compactMap { _ in reader.u8() }
+        let timed: Bool
+        if header == magicV2 {
+            timed = true
+        } else if header == magicV1 {
+            timed = false
+        } else {
+            return nil
         }
         guard let count = reader.u32() else { return nil }
 
         var strokes: [InkStroke] = []
         strokes.reserveCapacity(Int(min(count, 100_000)))
         for _ in 0..<count {
-            guard let id = reader.uuid(),
-                  let kindRaw = reader.u8(),
-                  let styleRaw = reader.u8(),
-                  reader.u8() != nil,
-                  reader.u8() != nil,
-                  let color = reader.u32(),
-                  let width = reader.f32(),
-                  let pointCount = reader.u32(),
-                  Int(pointCount) * 12 <= reader.remaining else { return nil }
-
-            var points: [InkPoint] = []
-            points.reserveCapacity(Int(pointCount))
-            for _ in 0..<pointCount {
-                guard let x = reader.f32(), let y = reader.f32(), let p = reader.f32() else { return nil }
-                points.append(InkPoint(x: x, y: y, pressure: p))
-            }
-            strokes.append(InkStroke(
-                id: id,
-                kind: InkKind(rawValue: kindRaw) ?? .pen,
-                style: PenStyle(rawValue: styleRaw) ?? .ballpoint,
-                color: color,
-                width: width,
-                points: points
-            ))
+            guard let stroke = read(from: &reader, timed: timed) else { return nil }
+            strokes.append(stroke)
         }
         return strokes
+    }
+
+    /// One stroke in the INK2 layout (also used by the page history log).
+    static func write(_ stroke: InkStroke, to writer: inout ByteWriter) {
+        writer.uuid(stroke.id)
+        writer.u8(stroke.kind.rawValue)
+        writer.u8(stroke.style.rawValue)
+        writer.u8(0)
+        writer.u8(0)
+        writer.u32(stroke.color)
+        writer.f32(stroke.width)
+        writer.f64(stroke.time)
+        writer.f32(stroke.duration)
+        writer.u32(UInt32(stroke.points.count))
+        for point in stroke.points {
+            writer.f32(point.x)
+            writer.f32(point.y)
+            writer.f32(point.pressure)
+        }
+    }
+
+    static func read(from reader: inout ByteReader, timed: Bool = true) -> InkStroke? {
+        guard let id = reader.uuid(),
+              let kindRaw = reader.u8(),
+              let styleRaw = reader.u8(),
+              reader.u8() != nil,
+              reader.u8() != nil,
+              let color = reader.u32(),
+              let width = reader.f32() else { return nil }
+        var time: Double = 0
+        var duration: Float = 0
+        if timed {
+            guard let t = reader.f64(), let d = reader.f32() else { return nil }
+            time = t
+            duration = d
+        }
+        guard let pointCount = reader.u32(), Int(pointCount) * 12 <= reader.remaining else { return nil }
+
+        var points: [InkPoint] = []
+        points.reserveCapacity(Int(pointCount))
+        for _ in 0..<pointCount {
+            guard let x = reader.f32(), let y = reader.f32(), let p = reader.f32() else { return nil }
+            points.append(InkPoint(x: x, y: y, pressure: p))
+        }
+        return InkStroke(
+            id: id,
+            kind: InkKind(rawValue: kindRaw) ?? .pen,
+            style: PenStyle(rawValue: styleRaw) ?? .ballpoint,
+            color: color,
+            width: width,
+            points: points,
+            time: time,
+            duration: duration
+        )
     }
 }
 

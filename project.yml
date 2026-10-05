@@ -12,6 +12,15 @@ targets:
     platform: iOS
     sources:
       - path: AppSources        # copied from Inkwell.swiftpm by the workflow
+        excludes:
+          - "Resources/**"
+      # Handwriting-to-LaTeX model (Texo/FormulaNet, Core ML) and KaTeX, copied as folders.
+      - path: AppSources/Resources/MathModel
+        type: folder
+        buildPhase: resources
+      - path: AppSources/Resources/KaTeX
+        type: folder
+        buildPhase: resources
       - path: AppResources
     info:
       path: Generated/Info.plist
