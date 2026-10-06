@@ -319,6 +319,13 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         store.freshNotes.remove(meta.id)
     }
 
+    /// The note went off screen (replay over it, or it was replaced): stop the clock and save.
+    func suspend() {
+        guard !finished else { return }
+        tracker.pause()
+        saveNow(final: true)
+    }
+
     private func isUntouchedNewNote() -> Bool {
         guard store.freshNotes.contains(meta.id), !contentEdited, isBlankNewNote() else { return false }
         return meta.title == openedMeta.title
@@ -1253,6 +1260,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     /// Replaces the note with an older version. The current state is kept as a version first.
     func restore(_ version: NoteVersion) {
         contentEdited = true
+        store.freshNotes.remove(meta.id)
         closeVersions()
         saveNow(final: true)
         let paths = self.paths

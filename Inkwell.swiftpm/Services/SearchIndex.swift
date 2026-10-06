@@ -325,7 +325,7 @@ final class SearchIndexer {
             let fingerprint = Self.fingerprint(job.strokes)
             if page?.fingerprint != fingerprint {
                 let lines = autoreleasepool { Self.recognize(job.strokes, pageSize: job.pageSize) }
-                page = IndexedPage(fingerprint: fingerprint, stamp: job.stamp, lines: lines, pdfText: page?.pdfText)
+                page = IndexedPage(fingerprint: fingerprint, stamp: job.stamp, lines: lines, pdfText: page?.pdfText, pdfLines: page?.pdfLines)
                 changed = true
             }
             if let number = job.pdfIndex, page?.pdfText == nil || page?.needsPictureReading == true {

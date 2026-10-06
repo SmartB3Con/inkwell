@@ -179,7 +179,9 @@ struct NoteEditorView: View {
         } message: { message in
             Text(message)
         }
-        .onDisappear { session.finishEditing() }
+        // Also fires when a full-screen replay covers the note, so this only pauses and saves;
+        // closing (and removing an untouched new note) happens on the Library button.
+        .onDisappear { session.suspend() }
     }
 
     private var workspace: some View {
