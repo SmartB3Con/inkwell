@@ -188,6 +188,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             .sink { [weak self] _ in
                 guard let self = self, !self.finished else { return }
                 self.tracker.pause()
+                self.rememberPage()
                 self.saveNow(final: true)
             }
             .store(in: &cancellables)
@@ -240,8 +241,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             .sink { [weak self] _ in self?.verifyNewPages() }
             .store(in: &viewCancellables)
 
-        // Opening the note counts as looking at it.
-        DispatchQueue.main.async { [weak self] in self?.noteReading() }
+        // Back to the page you were on; opening the note counts as looking at it.
+        DispatchQueue.main.async { [weak self] in self?.returnToLastPage() }
     }
 
     // MARK: Study time (see EngagementTracker for how it's worked out)
@@ -296,10 +297,48 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         guard !finished else { return }
         tracker.flush()
         let now = Date().timeIntervalSinceReferenceDate
-        guard now - activitySavedAt > 20, let snapshot = activity.takeSnapshot() else { return }
+        guard now - activitySavedAt > 20, activity.hasUnsavedTime else { return }
         activitySavedAt = now
-        let (data, url) = snapshot
-        saveQueue.async { try? data.write(to: url, options: .atomic) }
+        activity.save()
+    }
+
+    // MARK: Where you were
+
+    private static let lastPagesKey = "Inkwell.lastPage"
+    private var returnedToLastPage = false
+
+    /// Remembers the page you were on, so the note reopens there.
+    private func rememberPage() {
+        guard let id = currentPageID else { return }
+        var saved = UserDefaults.standard.dictionary(forKey: Self.lastPagesKey) as? [String: String] ?? [:]
+        saved[meta.id.uuidString] = id.uuidString
+        UserDefaults.standard.set(saved, forKey: Self.lastPagesKey)
+    }
+
+    /// Opens the note on the page you were last on (once the pages are laid out), then starts
+    /// counting time on it.
+    private func returnToLastPage(attempt: Int = 0) {
+        guard !finished else { return }
+        guard !returnedToLastPage, !search.isActive,
+              let saved = UserDefaults.standard.dictionary(forKey: Self.lastPagesKey) as? [String: String],
+              let id = saved[meta.id.uuidString].flatMap(UUID.init(uuidString:)),
+              let index = meta.pages.firstIndex(where: { $0.id == id }), index > 0 else {
+            noteReading()
+            return
+        }
+        guard let view = pdfView, view.window != nil, view.bounds.height > 0 else {
+            if attempt < 20 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    self?.returnToLastPage(attempt: attempt + 1)
+                }
+            } else {
+                noteReading()
+            }
+            return
+        }
+        returnedToLastPage = true
+        goTo(page: index)
+        noteReading()
     }
 
     // MARK: Closing
@@ -309,6 +348,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func finishEditing() {
         guard !finished else { return }
         tracker.pause()
+        rememberPage()
         if isUntouchedNewNote() {
             finished = true
             discard()
@@ -323,6 +363,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func suspend() {
         guard !finished else { return }
         tracker.pause()
+        rememberPage()
         saveNow(final: true)
     }
 
@@ -1214,10 +1255,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             }
         }
 
-        if let snapshot = activity.takeSnapshot() {
-            let (data, url) = snapshot
-            saveQueue.async { try? data.write(to: url, options: .atomic) }
-        }
+        // Study time goes straight to disk when closing (the library reads it next).
+        activity.save(wait: final)
 
         // Version history: a snapshot every 15 minutes of editing, and when you close the note.
         if changedSinceVersion, final || Date().timeIntervalSince(lastVersionDate ?? .distantPast) > 15 * 60 {

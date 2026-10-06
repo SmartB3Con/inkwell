@@ -95,8 +95,11 @@ struct PageTimeBadge: View {
     @State private var showDetails = false
 
     var body: some View {
-        let pageID = session.currentPageID
+        // While it's counting, show the page the time is going to; otherwise the page on screen.
+        let pageID = (tracker.isLive ? tracker.pageID : nil) ?? session.currentPageID
         let seconds = pageID.map { activity.seconds(for: $0) } ?? 0
+        let number = pageID.flatMap { id in session.meta.pages.firstIndex { $0.id == id } }.map { $0 + 1 }
+            ?? chrome.currentPageIndex + 1
         Button {
             showDetails = true
         } label: {
@@ -104,6 +107,9 @@ struct PageTimeBadge: View {
                 Circle()
                     .fill(tracker.isLive ? Color.green : Color.secondary.opacity(0.45))
                     .frame(width: 7, height: 7)
+                Text("P\(number)")
+                    .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundColor(.secondary)
                 Text(StudyTimer.clock(seconds))
                     .font(.system(size: 14, weight: .semibold, design: .rounded).monospacedDigit())
             }
@@ -113,10 +119,10 @@ struct PageTimeBadge: View {
             .background(Capsule().fill(Color.primary.opacity(0.06)))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Time on this page: \(ActivityStore.format(seconds))")
+        .accessibilityLabel("Time on page \(number): \(ActivityStore.format(seconds))")
         .popover(isPresented: $showDetails) {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Page \(chrome.currentPageIndex + 1)")
+                Text("Page \(number)")
                     .font(.caption.weight(.heavy))
                     .foregroundColor(.secondary)
                     .textCase(.uppercase)
@@ -124,7 +130,7 @@ struct PageTimeBadge: View {
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                 TimerStats(activity: activity, pageID: pageID)
                 Divider()
-                Text("Counts while you're actually studying: writing, touching or scrolling the page, or hovering the Pencil over it. A pause to think or read still counts once you carry on (up to 3 minutes, or 5 on PDF pages). Longer breaks, leaving the note and switching apps don't count.")
+                Text("Counts while you're actually studying: writing, touching or scrolling the page, or hovering the Pencil over it. A pause to think or read still counts once you carry on (up to 3 minutes, or 5 on PDF pages). Longer breaks, leaving the note and switching apps don't count.\n\nEach page's time keeps adding up for good – closing the note, leaving the app or a new day never resets it. Only “This note today” starts again each day.")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

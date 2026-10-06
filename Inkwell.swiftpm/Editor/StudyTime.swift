@@ -20,13 +20,20 @@ struct StudySummary: Equatable {
 
 /// How long you actually studied each page of a note: writing, reading, scrolling, Pencil hover.
 /// Saved in the note's folder (`activity.json`), so it survives closing the note and the app.
+/// Each save *adds* the time since the last save to what's on disk – it never overwrites it – so
+/// a page's total only ever grows (closing and quickly reopening a note can't lose time).
 final class ActivityStore: ObservableObject {
     /// Goes up whenever time is added, so labels refresh.
     @Published private(set) var revision = 0
     private(set) var pages: [UUID: PageActivity] = [:]
     private(set) var days: [String: Double] = [:]
-    private(set) var isDirty = false
+    /// Added since the last save (seconds and sessions are amounts to add, `last` the newest time).
+    private var unsavedPages: [UUID: PageActivity] = [:]
+    private var unsavedDays: [String: Double] = [:]
     private let url: URL
+
+    /// Every note's activity file is written on this one queue, so saves never overlap.
+    private static let queue = DispatchQueue(label: "inkwell.activity", qos: .utility)
 
     private struct Stored: Codable {
         var version: Int
@@ -65,20 +72,96 @@ final class ActivityStore: ObservableObject {
         activity.seconds += seconds
         activity.last = max(activity.last, time)
         pages[pageID] = activity
-        days[Self.dayKey(Date(timeIntervalSinceReferenceDate: time)), default: 0] += seconds
-        isDirty = true
+        var unsaved = unsavedPages[pageID] ?? PageActivity()
+        unsaved.seconds += seconds
+        unsaved.last = max(unsaved.last, time)
+        unsavedPages[pageID] = unsaved
+        let day = Self.dayKey(Date(timeIntervalSinceReferenceDate: time))
+        days[day, default: 0] += seconds
+        unsavedDays[day, default: 0] += seconds
         revision &+= 1
     }
 
     /// You did something on this page now (starts a new session after a 10-minute break).
     func touch(pageID: UUID, at time: Double) {
         var activity = pages[pageID] ?? PageActivity()
+        var unsaved = unsavedPages[pageID] ?? PageActivity()
         if activity.last == 0 || time - activity.last > 600 {
             activity.sessions += 1
+            unsaved.sessions += 1
         }
         activity.last = max(activity.last, time)
+        unsaved.last = max(unsaved.last, time)
         pages[pageID] = activity
-        isDirty = true
+        unsavedPages[pageID] = unsaved
+    }
+
+    var hasUnsavedTime: Bool { !unsavedPages.isEmpty || !unsavedDays.isEmpty }
+
+    /// Adds the time since the last save to the file (in the background, or before returning
+    /// with `wait`), then refreshes the totals here from it.
+    func save(wait: Bool = false) {
+        guard hasUnsavedTime else { return }
+        let pageDeltas = unsavedPages
+        let dayDeltas = unsavedDays
+        unsavedPages = [:]
+        unsavedDays = [:]
+        // If the file can't be read, write everything known here rather than just the new time.
+        var everything: [String: PageActivity] = [:]
+        for (id, value) in pages { everything[id.uuidString] = value }
+        let fallback = Stored(version: 2, pages: everything, days: days)
+        let url = self.url
+        let work = {
+            var stored: Stored
+            if let onDisk = Self.load(url) {
+                stored = onDisk
+                stored.version = 2
+                for (id, delta) in pageDeltas {
+                    stored.pages[id.uuidString] = Self.adding(delta, to: stored.pages[id.uuidString])
+                }
+                for (day, seconds) in dayDeltas {
+                    stored.days[day, default: 0] += seconds
+                }
+            } else {
+                stored = fallback
+            }
+            guard let data = try? JSONEncoder().encode(stored) else { return }
+            try? data.write(to: url, options: .atomic)
+            DispatchQueue.main.async { [weak self] in self?.adopt(stored) }
+        }
+        if wait {
+            Self.queue.sync(execute: work)
+        } else {
+            Self.queue.async(execute: work)
+        }
+    }
+
+    private static func adding(_ delta: PageActivity, to value: PageActivity?) -> PageActivity {
+        var page = value ?? PageActivity()
+        page.seconds += delta.seconds
+        page.last = max(page.last, delta.last)
+        page.sessions += delta.sessions
+        return page
+    }
+
+    /// What was just saved, plus anything added since.
+    private func adopt(_ stored: Stored) {
+        var merged: [UUID: PageActivity] = [:]
+        for (key, value) in stored.pages {
+            guard let id = UUID(uuidString: key) else { continue }
+            merged[id] = value
+        }
+        for (id, delta) in unsavedPages {
+            merged[id] = Self.adding(delta, to: merged[id])
+        }
+        var mergedDays = stored.days
+        for (day, seconds) in unsavedDays {
+            mergedDays[day, default: 0] += seconds
+        }
+        guard merged != pages || mergedDays != days else { return }
+        pages = merged
+        days = mergedDays
+        revision &+= 1
     }
 
     func seconds(for pageID: UUID) -> Double {
@@ -96,16 +179,6 @@ final class ActivityStore: ObservableObject {
     func pagesWorked(since date: Date) -> Set<UUID> {
         let since = date.timeIntervalSinceReferenceDate
         return Set(pages.filter { $0.value.last >= since }.map { $0.key })
-    }
-
-    /// Encoded snapshot for writing on a background queue.
-    func takeSnapshot() -> (Data, URL)? {
-        guard isDirty else { return nil }
-        isDirty = false
-        var stored: [String: PageActivity] = [:]
-        for (id, value) in pages { stored[id.uuidString] = value }
-        guard let data = try? JSONEncoder().encode(Stored(version: 2, pages: stored, days: days)) else { return nil }
-        return (data, url)
     }
 
     // MARK: Library
@@ -189,7 +262,8 @@ final class EngagementTracker: ObservableObject {
     private let activity: ActivityStore
     private var last: Double?
     private var kind: Kind = .reading
-    private var pageID: UUID?
+    /// The page the time is going to.
+    @Published private(set) var pageID: UUID?
     private var creditedUntil: Double = 0
     /// Counting right now (something happened in the last 30 seconds).
     @Published private(set) var isLive = false
@@ -205,7 +279,7 @@ final class EngagementTracker: ObservableObject {
         last = now
         creditedUntil = max(creditedUntil, now)
         self.kind = kind
-        self.pageID = pageID
+        if self.pageID != pageID { self.pageID = pageID }
         activity.touch(pageID: pageID, at: now)
         if !isLive { isLive = true }
     }
