@@ -28,7 +28,7 @@ The full list of your instructions, kept up to date as new ones come in.
    - Bug: it stayed on eraser permanently.
    - Fix: a quick squeeze toggles on and off; squeeze-and-hold erases only while held. A toast shows the tool.
    - ✅ **Still not right (6 Oct)** – the squeeze toggle for the eraser still misbehaved. Now each squeeze flips the moment you squeeze (it no longer waits for the "let go" signal, which some iPadOS versions drop); a long squeeze-and-hold still erases only while held.
-   - 🔨 **Squeeze still doesn't work (6 Oct, build ce839a8).** Fix it properly.
+   - ✅ **Squeeze still doesn't work (6 Oct, build ce839a8).** Fix it properly. Fixed in build 33743a6.
      - Now, as Apple recommends, each squeeze acts once when you let go. If the "let go" signal never arrives, it acts after 1 second anyway.
      - Squeezes are now heard wherever the Pencil is hovering: over a page, the toolbar or a menu. Before, the app only listened on the page stack, and PDFKit's own page views may have been catching the squeeze first.
      - Settings › Apple Pencil has a live test row. Squeeze and it says whether Inkwell heard it. It also warns if the iPad is set to run a Shortcut on squeeze; then apps never get the squeeze.
@@ -38,7 +38,7 @@ The full list of your instructions, kept up to date as new ones come in.
 12. ✅ Draw-and-hold shape snapping.
     - ✅ Faster.
     - ✅ A snapped **straight line becomes a selectable object you can move and adjust** (end handles).
-    - 🔨 **Tapping anywhere else must let go of the snapped line or shape and go straight back to normal writing** (6 Oct).
+    - ✅ **Tapping anywhere else must let go of the snapped line or shape and go straight back to normal writing** (6 Oct).
       - Works with a finger or the Pencil, on any page. It also lets go of lasso selections, text boxes and pictures.
       - A Pencil tap that only lets go leaves no dot. Writing straight away still writes.
 13. ✅ If the page is still scrolling, the **first Pencil touch only stops the scroll** (no ink); the next touch writes.
