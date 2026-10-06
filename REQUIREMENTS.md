@@ -56,7 +56,7 @@ The full list of your instructions, kept up to date as new ones come in.
 18. ✅ **Time spent working on each page.** Shown under each page in the pages sidebar and in the timer panel.
     - ✅ **Check it counts accurately, and it must not be wiped when you exit the note** (6 Oct). Saved every 20 seconds and on close; labels show seconds too, so short sessions no longer look like zero.
 18b. ✅ **On the left of the top bar: a live timer of the time accumulated on the page you're on** (6 Oct). Green dot = counting now. Tap it for this page / today / all time.
-    - 🔨 **It looked like it only counted while the note was open and reset when you left and came back, or the next day (7 Oct).** A page's time must keep adding up for good, across closing the note, leaving the app and new days.
+    - ✅ **It looked like it only counted while the note was open and reset when you left and came back, or the next day (7 Oct).** A page's time must keep adding up for good, across closing the note, leaving the app and new days.
       - A note now reopens on the page you were last on. It used to reopen on page 1, so the timer showed page 1's time.
       - The timer shows which page it is counting ("P3").
       - Saving adds new time on top of what's already saved, instead of overwriting it, so closing and reopening quickly can't lose time.
