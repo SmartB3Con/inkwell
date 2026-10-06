@@ -130,6 +130,17 @@ struct PageThumbnailCell: View {
                     .font(.caption.weight(isCurrent ? .bold : .regular))
                     .foregroundColor(isCurrent ? Theme.accent : Color.secondary)
                 PageTimeLabel(activity: session.activity, pageID: pageID)
+                Spacer(minLength: 0)
+                Button {
+                    session.replay(pageIndex: index)
+                } label: {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 17))
+                        .foregroundColor(Theme.accent.opacity(0.85))
+                        .frame(width: 26, height: 22)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Replay page \(index + 1)")
             }
         }
         .task(id: thumbs.revision(pageID)) {
@@ -186,14 +197,15 @@ struct PageThumbnailCell: View {
 }
 
 
-/// "12m" under a page thumbnail – time spent writing on that page.
+/// "12m" under a page thumbnail – time spent studying that page.
 struct PageTimeLabel: View {
     @ObservedObject var activity: ActivityStore
     let pageID: UUID
 
     var body: some View {
-        if let minutes = activity.minutes[pageID], minutes > 0 {
-            Text(minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m")
+        let seconds = activity.seconds(for: pageID)
+        if seconds >= 1 {
+            Text(ActivityStore.short(seconds))
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
                 .foregroundColor(.secondary)
                 .padding(.horizontal, 5)

@@ -16,7 +16,8 @@ struct EditorHost: View {
 
     var body: some View {
         NoteEditorView(session: session) {
-            session.saveNow(final: true)
+            // Saves – or deletes a new note you left untouched.
+            session.finishEditing()
             close()
         }
         .onAppear {
@@ -40,7 +41,6 @@ struct NoteEditorView: View {
     @State private var showImporter = false
     @State private var importPurpose: ImportPurpose = .image
     @State private var errorText: String?
-    @State private var showVersions = false
 
     private enum ImportPurpose {
         case image, pdf
@@ -69,7 +69,9 @@ struct NoteEditorView: View {
                     importPurpose = .pdf
                     showImporter = true
                 },
-                onVersions: { showVersions = true },
+                onVersions: {
+                    withAnimation(.easeInOut(duration: 0.22)) { session.openVersions() }
+                },
                 onReplay: { session.replay(pageIndex: session.chrome.currentPageIndex) },
                 onAskChatGPT: { session.askChatGPT() }
             )
@@ -81,6 +83,12 @@ struct NoteEditorView: View {
                     Divider()
                     ChatGPTPane(bridge: session.chatGPT, request: session.chatGPTRequest) {
                         withAnimation(.easeInOut(duration: 0.22)) { session.showChatGPT = false }
+                    }
+                    .transition(.move(edge: .trailing))
+                } else if session.showVersions {
+                    Divider()
+                    VersionHistoryPane(session: session) {
+                        withAnimation(.easeInOut(duration: 0.22)) { session.closeVersions() }
                     }
                     .transition(.move(edge: .trailing))
                 } else if showPages {
@@ -103,9 +111,6 @@ struct NoteEditorView: View {
         .modifier(TimerFinishedAlert(timer: session.timer) { session.markWithChatGPT() })
         .fullScreenCover(item: $session.replayTarget) { target in
             ReplayView(session: session, pageID: target.id)
-        }
-        .sheet(isPresented: $showVersions) {
-            VersionHistoryView(session: session)
         }
         .onChange(of: session.reopenRequested) { reopen in
             guard reopen else { return }
@@ -174,10 +179,22 @@ struct NoteEditorView: View {
         } message: { message in
             Text(message)
         }
-        .onDisappear { session.saveNow(final: true) }
+        .onDisappear { session.finishEditing() }
     }
 
     private var workspace: some View {
+        ZStack {
+            notepad
+            // An earlier version, read only, over the note (from the Versions pane).
+            if let version = session.previewVersion {
+                VersionPreview(session: session, version: version)
+                    .id(version.id)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private var notepad: some View {
         PDFEditorView(session: session)
             .ignoresSafeArea(.container, edges: .bottom)
             .overlay(alignment: .top) {

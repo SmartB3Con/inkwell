@@ -1,49 +1,83 @@
 import SwiftUI
 import AudioToolbox
 
-/// Countdown / stopwatch that lives inside a note.
+/// The study timer (countdown or stopwatch). There is one for the whole app: it keeps running
+/// when you leave a note or close the app, and shows in the library while it's going.
 final class StudyTimer: ObservableObject {
-    enum Mode: String, CaseIterable, Identifiable {
+    static let shared = StudyTimer()
+
+    enum Mode: String, CaseIterable, Identifiable, Codable {
         case countdown, stopwatch
 
         var id: String { rawValue }
         var title: String { self == .countdown ? "Countdown" : "Stopwatch" }
     }
 
-    @Published var mode: Mode = .countdown
-    @Published var duration: TimeInterval = 25 * 60
+    @Published var mode: Mode = .countdown { didSet { persist() } }
+    @Published var duration: TimeInterval = 25 * 60 { didSet { persist() } }
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var isRunning = false
     /// Set when a countdown reaches zero.
     @Published var finished = false
-    @Published var offerMarking = true
+    @Published var offerMarking = true { didSet { persist() } }
 
     /// When this run was first started – used to find the pages you worked on.
     private(set) var startedAt: Date?
     private var resumedAt: Date?
     private var accumulated: TimeInterval = 0
     private var ticker: Timer?
+    private var restoring = false
+
+    private static let storageKey = "Inkwell.StudyTimer.v1"
+
+    private struct Saved: Codable {
+        var mode: Mode
+        var duration: TimeInterval
+        var accumulated: TimeInterval
+        var startedAt: Date?
+        var resumedAt: Date?
+        var offerMarking: Bool
+    }
 
     var hasStarted: Bool { startedAt != nil }
     var remaining: TimeInterval { max(0, duration - elapsed) }
     var progress: Double { mode == .countdown ? min(1, elapsed / max(duration, 1)) : 0 }
     var display: String { Self.clock(mode == .countdown ? remaining : elapsed) }
 
+    init() {
+        guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
+              let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        restoring = true
+        mode = saved.mode
+        duration = saved.duration
+        offerMarking = saved.offerMarking
+        accumulated = saved.accumulated
+        startedAt = saved.startedAt
+        resumedAt = saved.resumedAt
+        elapsed = accumulated + (resumedAt.map { Date().timeIntervalSince($0) } ?? 0)
+        restoring = false
+        // Still running from before (the clock kept going while the app was closed).
+        if resumedAt != nil {
+            isRunning = true
+            startTicker()
+            tick()
+        }
+    }
+
     func start() {
         if startedAt == nil { startedAt = Date() }
         resumedAt = Date()
         isRunning = true
         finished = false
-        ticker?.invalidate()
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(timer, forMode: .common)
-        ticker = timer
+        startTicker()
+        persist()
     }
 
     func pause() {
         bank()
         isRunning = false
         ticker?.invalidate()
+        persist()
     }
 
     func reset() {
@@ -54,12 +88,20 @@ final class StudyTimer: ObservableObject {
         startedAt = nil
         resumedAt = nil
         finished = false
+        persist()
     }
 
     func setMinutes(_ minutes: Int) {
         reset()
         mode = .countdown
         duration = TimeInterval(max(1, minutes) * 60)
+    }
+
+    private func startTicker() {
+        ticker?.invalidate()
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
     }
 
     private func tick() {
@@ -72,6 +114,7 @@ final class StudyTimer: ObservableObject {
             isRunning = false
             ticker?.invalidate()
             finished = true
+            persist()
             AudioServicesPlaySystemSound(1005)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             return
@@ -84,6 +127,15 @@ final class StudyTimer: ObservableObject {
             accumulated += Date().timeIntervalSince(resumed)
             resumedAt = nil
             elapsed = accumulated
+        }
+    }
+
+    private func persist() {
+        guard !restoring else { return }
+        let saved = Saved(mode: mode, duration: duration, accumulated: accumulated,
+                          startedAt: startedAt, resumedAt: resumedAt, offerMarking: offerMarking)
+        if let data = try? JSONEncoder().encode(saved) {
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
         }
     }
 
@@ -109,6 +161,28 @@ struct TimerFinishedAlert: ViewModifier {
             if timer.offerMarking {
                 Button("Mark It with ChatGPT") { onMark() }
             }
+            Button("Keep Going") {
+                timer.reset()
+                timer.mode = .stopwatch
+                timer.start()
+            }
+            Button("Done", role: .cancel) { timer.reset() }
+        } message: {
+            Text("Your \(Int(timer.duration / 60))-minute timer has finished.")
+        }
+    }
+}
+
+/// "Time's up" in the library, where there's no note open to mark.
+struct LibraryTimerAlert: ViewModifier {
+    @ObservedObject var timer: StudyTimer
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content.alert("Time's up!", isPresented: Binding(
+            get: { timer.finished && active },
+            set: { if !$0 { timer.finished = false } }
+        )) {
             Button("Keep Going") {
                 timer.reset()
                 timer.mode = .stopwatch
@@ -182,7 +256,8 @@ struct TimerPill: View {
 
 struct TimerPanel: View {
     @ObservedObject var timer: StudyTimer
-    @ObservedObject var activity: ActivityStore
+    /// Nil in the library (no note open).
+    let activity: ActivityStore?
     let pageID: UUID?
     @State private var customMinutes = 30
 
@@ -267,11 +342,9 @@ struct TimerPanel: View {
                 }
             }
 
-            Divider()
-
-            VStack(spacing: 8) {
-                statRow("This page", seconds: pageID.map { activity.seconds(for: $0) } ?? 0, symbol: "doc")
-                statRow("Whole note", seconds: activity.totalSeconds, symbol: "books.vertical")
+            if let activity = activity {
+                Divider()
+                TimerStats(activity: activity, pageID: pageID)
             }
 
             Toggle("When time's up, offer to mark it with ChatGPT", isOn: $timer.offerMarking)
@@ -281,6 +354,21 @@ struct TimerPanel: View {
         .frame(width: 340)
     }
 
+}
+
+/// Study time in the open note (counted from real engagement – see EngagementTracker).
+struct TimerStats: View {
+    @ObservedObject var activity: ActivityStore
+    let pageID: UUID?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            statRow("This page", seconds: pageID.map { activity.seconds(for: $0) } ?? 0, symbol: "doc")
+            statRow("This note today", seconds: activity.todaySeconds, symbol: "sun.max")
+            statRow("This note, all time", seconds: activity.totalSeconds, symbol: "books.vertical")
+        }
+    }
+
     private func statRow(_ title: String, seconds: Double, symbol: String) -> some View {
         HStack {
             Label(title, systemImage: symbol)
@@ -288,6 +376,36 @@ struct TimerPanel: View {
             Spacer()
             Text(ActivityStore.format(seconds))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
+        }
+    }
+}
+
+/// The running timer in the library, so it never disappears when you leave a note.
+struct LibraryTimerChip: View {
+    @ObservedObject var timer: StudyTimer
+    @State private var showPanel = false
+
+    var body: some View {
+        if timer.hasStarted {
+            Button {
+                showPanel = true
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: timer.isRunning ? "timer" : "pause.fill")
+                        .font(.system(size: 13, weight: .bold))
+                    Text(timer.display)
+                        .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                }
+                .foregroundColor(timer.isRunning ? .white : Theme.accent)
+                .padding(.horizontal, 14)
+                .frame(height: 42)
+                .background(Capsule().fill(timer.isRunning ? Theme.accent : Theme.accent.opacity(0.14)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Study timer \(timer.display)")
+            .popover(isPresented: $showPanel) {
+                TimerPanel(timer: timer, activity: nil, pageID: nil)
+            }
         }
     }
 }

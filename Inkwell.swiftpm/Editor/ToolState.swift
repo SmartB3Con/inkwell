@@ -123,7 +123,7 @@ final class ToolState: ObservableObject {
     private(set) var previousTool: EditorTool = .eraser
     private var toolBeforeSqueeze: EditorTool?
     private var squeezeStart: Date?
-    private var squeezeStartTool: EditorTool?
+    private var squeezeHandledOnBegin = false
 
     /// Short "Eraser" / "Pen" toast after a Pencil double-tap or squeeze.
     @Published var pencilToast: EditorTool?
@@ -270,6 +270,19 @@ final class ToolState: ObservableObject {
         tool = target
     }
 
+    /// Eraser on (remembering your tool) or back to that tool.
+    private func flipEraser() {
+        if tool == .eraser {
+            let back = toolBeforeSqueeze ?? (previousTool == .eraser ? .pen : previousTool)
+            tool = back == .eraser ? .pen : back
+            toolBeforeSqueeze = nil
+        } else {
+            toolBeforeSqueeze = tool
+            tool = .eraser
+        }
+        announce(tool)
+    }
+
     func toggleEraser() {
         if tool == .eraser {
             tool = previousTool == .eraser ? .pen : previousTool
@@ -299,42 +312,35 @@ final class ToolState: ObservableObject {
         }
     }
 
-    /// Toggle Eraser, done properly:
-    /// - quick squeeze → eraser on; quick squeeze again → back to the tool you had
-    /// - squeeze and hold → eraser only while you hold, back to your tool when you let go
+    /// Toggle Eraser:
+    /// - every squeeze flips between the eraser and the tool you were using – decided the moment
+    ///   you squeeze, so it never depends on the "let go" event arriving
+    /// - squeeze and hold (over 0.6 s) to erase only while you hold; letting go brings your tool back
     func handleSqueeze(began: Bool, ended: Bool) {
         switch squeezeAction {
         case .toggleEraser:
+            let now = Date()
             if began {
-                squeezeStart = Date()
-                squeezeStartTool = tool
-                if tool != .eraser {
-                    toolBeforeSqueeze = tool
-                    tool = .eraser
-                    announce(.eraser)
-                }
+                // The same squeeze reported twice: ignore the echo.
+                if let start = squeezeStart, now.timeIntervalSince(start) < 0.25 { return }
+                squeezeStart = now
+                squeezeHandledOnBegin = true
+                flipEraser()
             } else if ended {
-                let held = Date().timeIntervalSince(squeezeStart ?? Date()) > 0.45
-                let startedOn = squeezeStartTool ?? tool
                 defer {
                     squeezeStart = nil
-                    squeezeStartTool = nil
+                    squeezeHandledOnBegin = false
                 }
-                if startedOn == .eraser {
-                    // Squeezed while already erasing: go back to the writing tool.
-                    let back = (toolBeforeSqueeze ?? previousTool) == .eraser ? EditorTool.pen : (toolBeforeSqueeze ?? previousTool)
-                    tool = back
-                    announce(back)
-                    toolBeforeSqueeze = nil
-                } else if held, let restore = toolBeforeSqueeze {
+                guard squeezeHandledOnBegin, let start = squeezeStart else {
+                    // Only the release arrived (some iPadOS versions): flip now.
+                    flipEraser()
+                    return
+                }
+                // Held: the eraser was only for while you squeezed.
+                if tool == .eraser, now.timeIntervalSince(start) > 0.6, let restore = toolBeforeSqueeze {
                     tool = restore
-                    announce(restore)
                     toolBeforeSqueeze = nil
-                } else if squeezeStartTool == nil && tool != .eraser {
-                    // No "began" arrived (older systems): plain toggle.
-                    toolBeforeSqueeze = tool
-                    tool = .eraser
-                    announce(.eraser)
+                    announce(restore)
                 }
             }
         case .holdToErase:

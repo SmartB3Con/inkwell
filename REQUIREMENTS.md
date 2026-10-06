@@ -27,6 +27,8 @@ The full list of your instructions, kept up to date as new ones come in.
 9. ✅ **Squeeze (Pencil Pro) toggles the eraser.**
    - Bug: it stayed on eraser permanently.
    - Fix: a quick squeeze toggles on and off; squeeze-and-hold erases only while held. A toast shows the tool.
+   - ⏳ **Still not right (6 Oct)** – the squeeze toggle for the eraser still misbehaves. Make it reliable.
+9a. ⏳ **Can't change the pen colour** (6 Oct). Fix it.
 10. ✅ Ink can't go **outside the page border**. Strokes are clipped at the edge.
 11. ✅ **The eraser must keep working when it crosses into the next or previous page** (e.g. erasing bottom-to-top).
 12. ✅ Draw-and-hold shape snapping.
@@ -40,13 +42,20 @@ The full list of your instructions, kept up to date as new ones come in.
     - ✅ Bug: you couldn't write on the auto-added page ("it still thinks it's the border"). Fixed.
 16. ✅ **Pages sidebar on the right, like Notability:** numbered, scrollable mini pages.
 17. ✅ **The gap between pages is too big.** Now Notability-tight.
-    - ✅ **No gap at all** between pages.
-17a. ✅ **Carry on writing from one page to the next** in a single stroke. The pen must keep going across the page border, like the eraser does.
+    - ⏳ **No gap at all** between pages. Still a gap in the 5 Oct build (reported 6 Oct).
+17a. ⏳ **Carry on writing from one page to the next** (still not working, reported 6 Oct) in a single stroke. The pen must keep going across the page border, like the eraser does.
+17c. ⏳ **Drag a lasso selection (or a text box / image) onto another page.** Today it stops at the page border, the same problem as writing across pages (6 Oct).
 17b. ✅ **When a new page is auto-added, leave the notepad undisturbed.** The page is added in the background, with no reload, jump or flicker.
 18. ✅ **Time spent working on each page.** Shown under each page in the pages sidebar and in the timer panel.
+    - ⏳ **Check it counts accurately, and it must not be wiped when you exit the note** (6 Oct).
+18b. ⏳ **On the left of the top bar: a live timer of the time accumulated on the page you're on** (6 Oct).
+18a. ⏳ **Total study time = time you were actually engaging with the PDF/notes and writing**, worked out by an algorithm (not just "note open"). See it **per subject** too (6 Oct).
 19. ✅ **Version history.** ••• menu → Version History. Saved every 15 minutes of work and on close, kept 30 days; restore, or restore as a separate note.
+    - ⏳ **A side pane to view version history** with its own button, not just a menu sheet (6 Oct).
+    - ⏳ **View an old version right in the pane**, page by page, without restoring it as a separate note. Keep both options: "Restore" (replace) and "Restore as Separate Note" (6 Oct).
 20. ✅ **Sped-up timeline replay of the work on a page.** It includes picking work back up later, e.g. left on Monday and picked up Tuesday, shown with the exact date and time to the minute.
     - Where: ••• menu → Replay This Page, or long-press a page in the sidebar → Replay Page.
+    - ⏳ **Replay needs dedicated buttons**, not hidden in a menu, and you can **swipe to see other pages' replays** (6 Oct).
 
 ## Maths
 21. ✅ Convert handwriting to maths (first version).
@@ -57,12 +66,14 @@ The full list of your instructions, kept up to date as new ones come in.
 
 ## Search
 20a. ✅ **Search, including handwriting search.** Handwriting is recognised in the background, so you can find notes by what you wrote, both in the library and inside a note (with matches highlighted).
+    - ⏳ "Where is the search?" (6 Oct). Make it easy to find.
     - Library: the search box finds notes by title, handwriting, typed text and PDF text. Each card shows the matching line and page. Tapping a card opens the note with the matches highlighted.
     - Inside a note: the 🔍 button in the top bar (or ⌘F with a keyboard) opens the search bar. It shows "x of n", has ↑/↓ to jump between matches and lists matching lines with page numbers.
     - Free and offline: Apple's on-device text recognition (Vision). Nothing leaves the iPad, with no API or account.
 
 ## Timer and ChatGPT
 24. ✅ **A timer inside the note.** The ring pill in the top bar: countdown or stopwatch.
+    - ⏳ **The timer must not disappear when you exit a note or the app.** It keeps running and stays visible (6 Oct).
 25. ✅ **When the timer finishes, share the note to ChatGPT for marking.**
 26. ✅ **Select something, then "Ask ChatGPT":**
     - It's shared to ChatGPT and **ChatGPT's response appears in a side pane**.
@@ -72,7 +83,13 @@ The full list of your instructions, kept up to date as new ones come in.
     - **Get Codex on the iPad instead:** it's built into the **ChatGPT app** (iPhone/iPad, since May 2026; preview on all plans, including free).
     - Connect GitHub and it can work on `bond-anant32/inkwell` in the cloud. Every push rebuilds the .ipa.
     - It can also remote-control Codex running on a computer.
+    - "How to get Codex?" asked again on 6 Oct; steps given in chat.
     - ✅ **Terminal method (real Codex CLI, from the iPad):** GitHub Codespaces in Safari. The repo has a `.devcontainer` that installs Codex CLI automatically, plus an `AGENTS.md` briefing. Sign in with `codex login --device-auth`. Free: 120 core-hours a month, about 60 hours on the 2-core machine.
+
+## Note info
+20b. ⏳ **Info button** showing when the note was created and last modified (6 Oct).
+
+20c. ⏳ **Auto-delete a new note you left untouched** – no writing, nothing changed. **Only for notes you create, never imported ones** (6 Oct).
 
 ## Library: subjects and dividers
 28. ✅ **Subjects and dividers exactly like Notability.**
@@ -80,13 +97,19 @@ The full list of your instructions, kept up to date as new ones come in.
 30. ✅ **The "create subject / divider" button goes at the top right**, above the subjects and dividers ("+ New" next to the Inkwell logo).
 31. ✅ **Not the default Apple UI – be creative.** Library redesigned: dark ink sidebar with notebook-style subjects and binder-tab dividers, a warm paper desk, notebook cards with subject-coloured spines, serif titles, floating New Note button.
 
+31a. ⏳ **"Last touched" date beside every subject and divider**, plus **a calendar** of your study days and what you worked on (6 Oct).
+
 ## Getting files in and out
 32. ✅ Import notes (PDF, images, .inkwell) and share notes (PDF, images, .inkwell).
+32b. ⏳ **Import my notes from Notability** (6 Oct).
 33. ✅ **Share to Inkwell from other apps**, in the installed app.
 34. ℹ️ **Inkwell in the main share-sheet row, "first", not just under More.**
     - iOS doesn't let apps choose their position.
     - You pin it yourself: share sheet → More → Edit → + Inkwell → drag it to the top.
 35. ✅ **After sharing into Inkwell: open the note and show a confirmation**, like Notability.
+
+## Keeping your notes safe
+32a. ⏳ **Your notes must survive app updates and moving to another iPad** (6 Oct). There must be a way to preserve them.
 
 ## Installing it as a real app
 36. ✅ **Home-screen app, for free.** GitHub builds the .ipa (repo `bond-anant32/inkwell`, private) and you install it with SideStore, AltStore or Sideloadly.
@@ -94,6 +117,14 @@ The full list of your instructions, kept up to date as new ones come in.
 38. ✅ **Export Inkwell.ipa from inside Swift Playgrounds** (Riley Testut's method) – in Settings.
 39. ✅ **SideStore setup** guide (`SIDESTORE-SETUP.md`). It keeps the app alive with no PC after setup.
 40. ℹ️ Free sideloading means Developer Mode stays on and SideStore refreshes every 7 days.
+40a. ℹ️ **Selling it on the App Store for about $5/year** (asked, not started).
+    - Blockers:
+      - The ChatGPT web-view pane (OpenAI's terms and App Review rule 5.2.2).
+      - Notability look-alike risk (rule 4.1, copycats).
+      - Check the maths model's licence for commercial use.
+      - "Inkwell" may already be taken.
+    - Costs: $99/yr developer fee; Apple keeps 15% (small business rate). That leaves about $4.25 per subscriber per year.
+    - The hard part is marketing, not code.
 
 ## How to work with me
 41. ✅ **Keep all your instructions in this document, always**, and update it before every context compaction.

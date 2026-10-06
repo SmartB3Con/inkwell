@@ -1,11 +1,15 @@
 import SwiftUI
 
-// MARK: - Top navigation bar (Library · Pages · Undo/Redo · Title · Add page · Share · More)
+// MARK: - Top navigation bar
+// Library · page time · Undo/Redo · Title (info) · Search · Timer · Replay · Versions · ChatGPT ·
+// Add page · Share · More · Pages. One row, nothing overlaps: the title shrinks first.
 
 struct EditorNavBar: View {
     @ObservedObject var session: NoteSession
     @ObservedObject var chrome: EditorChrome
     @Binding var showPages: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showInfo = false
 
     let close: () -> Void
     let onRename: () -> Void
@@ -20,72 +24,111 @@ struct EditorNavBar: View {
     let onAskChatGPT: () -> Void
 
     var body: some View {
-        ZStack {
-            HStack(spacing: 2) {
-                Button(action: close) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 17, weight: .semibold))
+        HStack(spacing: 0) {
+            Button(action: close) {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                    if sizeClass != .compact {
                         Text("Library")
                             .font(.system(size: 16))
                     }
-                    .padding(.horizontal, 6)
-                    .frame(height: 40)
                 }
-                .padding(.trailing, 4)
+                .padding(.horizontal, 6)
+                .frame(height: 40)
+            }
+            .accessibilityLabel("Back to library")
 
-                barButton("arrow.uturn.backward", label: "Undo") { session.undo() }
-                    .disabled(!chrome.canUndo)
-                barButton("arrow.uturn.forward", label: "Redo") { session.redo() }
-                    .disabled(!chrome.canRedo)
+            PageTimeBadge(session: session, chrome: chrome, activity: session.activity, tracker: session.tracker)
+                .padding(.horizontal, 4)
 
-                Spacer()
+            barButton("arrow.uturn.backward", label: "Undo") { session.undo() }
+                .disabled(!chrome.canUndo)
+            barButton("arrow.uturn.forward", label: "Redo") { session.redo() }
+                .disabled(!chrome.canRedo)
 
-                SearchToggleButton(search: session.search) {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        if session.search.isActive {
-                            session.closeSearch()
-                        } else {
-                            session.search.isActive = true
-                        }
+            Spacer(minLength: 8)
+            titleButton
+            Spacer(minLength: 8)
+
+            SearchToggleButton(search: session.search) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if session.search.isActive {
+                        session.closeSearch()
+                    } else {
+                        session.search.isActive = true
                     }
                 }
-                TimerPill(timer: session.timer, activity: session.activity) {
-                    let index = chrome.currentPageIndex
-                    return index < session.meta.pages.count ? session.meta.pages[index].id : nil
-                }
-                chatGPTButton
-                barButton("plus.rectangle.on.rectangle", label: "Add page") { session.addPage() }
-                shareMenu
-                moreMenu
-                barButton("sidebar.right", active: showPages, label: "Pages") {
-                    withAnimation(.easeInOut(duration: 0.22)) { showPages.toggle() }
+            }
+            TimerPill(timer: session.timer, activity: session.activity) { session.currentPageID }
+            barButton("play.rectangle", label: "Replay this page", action: onReplay)
+            barButton("clock.arrow.circlepath", active: session.showVersions, label: "Version history") {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    if session.showVersions {
+                        session.closeVersions()
+                    } else {
+                        session.openVersions()
+                    }
                 }
             }
-
-            Button(action: onRename) {
-                HStack(spacing: 4) {
-                    Text(session.meta.title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.secondary)
+            chatGPTButton
+            barButton("plus.rectangle.on.rectangle", label: "Add page") { session.addPage() }
+            shareMenu
+            moreMenu
+            barButton("sidebar.right", active: showPages && !session.showChatGPT && !session.showVersions, label: "Pages") {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    if session.showChatGPT || session.showVersions {
+                        session.showChatGPT = false
+                        session.closeVersions()
+                        showPages = true
+                    } else {
+                        showPages.toggle()
+                    }
                 }
-                .foregroundColor(.primary)
-                .frame(maxWidth: 260)
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .frame(height: 50)
         .background(Color(.systemBackground))
+    }
+
+    /// The note's name: tap for info (created, last modified, rename).
+    private var titleButton: some View {
+        Button {
+            showInfo = true
+        } label: {
+            HStack(spacing: 5) {
+                Text(session.meta.title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .lineLimit(1)
+                Image(systemName: "info.circle")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
+            .foregroundColor(.primary)
+            .frame(height: 40)
+        }
+        .accessibilityLabel("Note info")
+        .popover(isPresented: $showInfo) {
+            NoteInfoView(
+                session: session,
+                onVersions: {
+                    showInfo = false
+                    withAnimation(.easeInOut(duration: 0.22)) { session.openVersions() }
+                },
+                onReplay: {
+                    showInfo = false
+                    onReplay()
+                }
+            )
+        }
     }
 
     private func barButton(_ symbol: String, active: Bool = false, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 18))
-                .frame(width: 40, height: 40)
+                .frame(width: 38, height: 40)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(active ? Theme.accent.opacity(0.14) : Color.clear)
@@ -103,7 +146,7 @@ struct EditorNavBar: View {
             Button(action: action) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 18))
-                    .frame(width: 40, height: 40)
+                    .frame(width: 38, height: 40)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(search.isActive ? Theme.accent.opacity(0.14) : Color.clear)
@@ -125,7 +168,7 @@ struct EditorNavBar: View {
         } label: {
             Image(systemName: "bubble.left.and.text.bubble.right")
                 .font(.system(size: 17))
-                .frame(width: 40, height: 40)
+                .frame(width: 38, height: 40)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(session.showChatGPT ? Theme.accent.opacity(0.14) : Color.clear)
@@ -142,7 +185,7 @@ struct EditorNavBar: View {
         } label: {
             Image(systemName: "square.and.arrow.up")
                 .font(.system(size: 18))
-                .frame(width: 40, height: 40)
+                .frame(width: 38, height: 40)
         }
         .accessibilityLabel("Share")
     }
@@ -150,6 +193,7 @@ struct EditorNavBar: View {
     private var moreMenu: some View {
         Menu {
             Section {
+                Button { showInfo = true } label: { Label("Note Info", systemImage: "info.circle") }
                 Button(action: onRename) { Label("Rename", systemImage: "pencil") }
                 Button(action: onPaper) { Label("Paper & Template", systemImage: "doc.richtext") }
                 Menu {
@@ -189,7 +233,7 @@ struct EditorNavBar: View {
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 18))
-                .frame(width: 40, height: 40)
+                .frame(width: 38, height: 40)
         }
         .accessibilityLabel("More")
     }
@@ -302,6 +346,7 @@ struct ToolboxButton: View {
 /// Notability's "style tray": favourite colours and sizes for the current tool, one tap away.
 struct StyleTray: View {
     @ObservedObject var tools: ToolState
+    @State private var showPalette = false
 
     var body: some View {
         if let preset = tools.preset(for: tools.tool) {
@@ -344,6 +389,28 @@ struct StyleTray: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Colour \(index + 1)")
+            }
+
+            // Every colour (palette + custom picker) for the selected favourite.
+            Button {
+                showPalette = true
+            } label: {
+                Circle()
+                    .fill(AngularGradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red], center: .center))
+                    .frame(width: 24, height: 24)
+                    .overlay(
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundColor(.white)
+                            .shadow(radius: 1)
+                    )
+                    .padding(3)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("More colours")
+            .popover(isPresented: $showPalette) {
+                ToolSettingsView(tools: tools, tool: tools.tool)
             }
 
             Divider()

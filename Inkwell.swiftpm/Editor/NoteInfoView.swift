@@ -1,0 +1,136 @@
+import SwiftUI
+
+/// Tap the note's title: rename it and see when it was made and last changed.
+struct NoteInfoView: View {
+    let session: NoteSession
+    let onVersions: () -> Void
+    let onReplay: () -> Void
+    @State private var title = ""
+
+    private var subjectName: String? {
+        guard let id = session.meta.folderID else { return nil }
+        return session.store.folders.first { $0.id == id }?.name
+    }
+
+    private var lastModified: Date {
+        let library = session.store.notes.first { $0.id == session.meta.id }?.modifiedAt ?? .distantPast
+        return max(session.meta.modifiedAt, library, session.lastEdited ?? .distantPast)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            TextField("Title", text: $title)
+                .font(.system(size: 22, weight: .bold, design: .serif))
+                .submitLabel(.done)
+                .onSubmit { session.rename(to: title) }
+
+            VStack(spacing: 10) {
+                row("calendar.badge.plus", "Created", session.meta.createdAt)
+                row("pencil.line", "Last modified", lastModified)
+                row("doc.on.doc", "Pages", "\(session.meta.pages.count)")
+                if let subject = subjectName {
+                    row("folder", "Subject", subject)
+                }
+                row("clock", "Study time",
+                    ActivityStore.format(session.activity.totalSeconds) + " · today " + ActivityStore.format(session.activity.todaySeconds))
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Button(action: onVersions) {
+                    Label("Version History", systemImage: "clock.arrow.circlepath")
+                        .frame(maxWidth: .infinity)
+                }
+                Button(action: onReplay) {
+                    Label("Replay Page", systemImage: "play.rectangle")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.bordered)
+            .font(.footnote.weight(.semibold))
+
+            Text("Inkwell build \(BuildInfo.label)")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+        .padding(20)
+        .frame(width: 360)
+        .onAppear { title = session.meta.title }
+        .onDisappear { session.rename(to: title) }
+    }
+
+    private func row(_ symbol: String, _ label: String, _ date: Date) -> some View {
+        row(symbol, label, date.formatted(date: .long, time: .shortened),
+            detail: RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date()))
+    }
+
+    private func row(_ symbol: String, _ label: String, _ value: String, detail: String? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Label(label, systemImage: symbol)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            Spacer(minLength: 12)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(value)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.trailing)
+                if let detail = detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+    }
+}
+
+/// Top-left of the editor: how long you've studied the page you're on, live.
+/// The dot is green while it's counting.
+struct PageTimeBadge: View {
+    let session: NoteSession
+    @ObservedObject var chrome: EditorChrome
+    @ObservedObject var activity: ActivityStore
+    @ObservedObject var tracker: EngagementTracker
+    @State private var showDetails = false
+
+    var body: some View {
+        let pageID = session.currentPageID
+        let seconds = pageID.map { activity.seconds(for: $0) } ?? 0
+        Button {
+            showDetails = true
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(tracker.isLive ? Color.green : Color.secondary.opacity(0.45))
+                    .frame(width: 7, height: 7)
+                Text(StudyTimer.clock(seconds))
+                    .font(.system(size: 14, weight: .semibold, design: .rounded).monospacedDigit())
+            }
+            .foregroundColor(.primary)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(Capsule().fill(Color.primary.opacity(0.06)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Time on this page: \(ActivityStore.format(seconds))")
+        .popover(isPresented: $showDetails) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Page \(chrome.currentPageIndex + 1)")
+                    .font(.caption.weight(.heavy))
+                    .foregroundColor(.secondary)
+                    .textCase(.uppercase)
+                Text(ActivityStore.format(seconds))
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                TimerStats(activity: activity, pageID: pageID)
+                Divider()
+                Text("Counts while you're actually studying: writing, touching or scrolling the page, or hovering the Pencil over it. A pause to think or read still counts once you carry on (up to 3 minutes, or 5 on PDF pages). Longer breaks, leaving the note and switching apps don't count.")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(20)
+            .frame(width: 320)
+        }
+    }
+}

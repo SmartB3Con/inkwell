@@ -18,6 +18,12 @@ protocol InkCanvasDelegate: AnyObject {
     func inkCanvas(_ canvas: InkCanvasView, didReturnInkAt point: CGPoint)
     /// The Pencil was lifted (or the input was cancelled).
     func inkCanvasDidEndInput(_ canvas: InkCanvasView, cancelled: Bool)
+    /// A selection is being moved: float this picture of it above every page (window coordinates)
+    /// so it can cross onto another page. A nil image moves the current one; a nil frame removes it.
+    func inkCanvas(_ canvas: InkCanvasView, dragGhost image: UIImage?, windowFrame: CGRect?)
+    /// A moved selection was let go with its centre off this page. Returns true if the page
+    /// under that point (window coordinates) took the strokes.
+    func inkCanvas(_ canvas: InkCanvasView, handOver strokes: [InkStroke], droppedAt windowPoint: CGPoint) -> Bool
 }
 
 /// Snapshot of the current tool, pushed into every page canvas.
@@ -188,6 +194,8 @@ final class InkCanvasView: UIView {
     private var dragOrigins: [UUID: CGPoint] = [:]
     private var strokesBeforeDrag: [InkStroke]?
     private var lineEditBeforeDrag: LineEdit?
+    /// Where the floating copy of a moving selection started (null when not floating).
+    private var ghostRect: CGRect = .null
 
     private static let noActions: [String: CAAction] = [
         "path": NSNull(), "position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
@@ -450,6 +458,7 @@ final class InkCanvasView: UIView {
         livePoints = []
         finishedPieces = []
         if strokesBeforeErase != nil { endErase() }
+        endGhost()
         if dragMode != .none {
             if let before = strokesBeforeDrag, before != strokes { setStrokes(before) }
             lineEdit = lineEditBeforeDrag ?? lineEdit
@@ -952,7 +961,89 @@ final class InkCanvasView: UIView {
                 if let layer = strokeLayers[id] { dragOrigins[id] = layer.position }
             }
         }
+        if dragMode == .move { startGhost() }
         return true
+    }
+
+    /// While a selection is moved, a picture of it floats above every page (the page itself
+    /// clips at its edge), so it can be dragged onto the next or previous page.
+    private func startGhost() {
+        let selected = strokes.filter { selectedIDs.contains($0.id) }
+        var rect = CGRect.null
+        for stroke in selected {
+            if let frame = strokeLayers[stroke.id]?.frame { rect = rect.union(frame) }
+        }
+        guard !rect.isNull, rect.width > 0 || rect.height > 0 else { return }
+        rect = rect.insetBy(dx: -6 / zoom, dy: -6 / zoom)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        format.scale = min(4, max(1, UIScreen.main.scale * zoom))
+        let boxColor = UIColor(cgColor: selectionLayer.strokeColor ?? UIColor.systemBlue.cgColor)
+        let drawBox = lineEdit == nil
+        let image = UIGraphicsImageRenderer(size: rect.size, format: format).image { context in
+            let cg = context.cgContext
+            for stroke in selected {
+                guard let layer = strokeLayers[stroke.id] else { continue }
+                cg.saveGState()
+                cg.translateBy(x: layer.frame.minX - rect.minX, y: layer.frame.minY - rect.minY)
+                layer.render(in: cg)
+                cg.restoreGState()
+            }
+            if drawBox {
+                let box = UIBezierPath(roundedRect: CGRect(origin: .zero, size: rect.size).insetBy(dx: 1 / zoom, dy: 1 / zoom),
+                                       cornerRadius: 6 / zoom)
+                box.lineWidth = 1.4 / zoom
+                box.setLineDash([6 / zoom, 4 / zoom], count: 2, phase: 0)
+                boxColor.setStroke()
+                box.stroke()
+            }
+        }
+
+        ghostRect = rect
+        withoutAnimation {
+            for stroke in selected { strokeLayers[stroke.id]?.isHidden = true }
+            selectionLayer.isHidden = true
+            handleLayer.isHidden = true
+        }
+        delegate?.inkCanvas(self, dragGhost: image, windowFrame: convert(rect, to: nil))
+    }
+
+    private func endGhost() {
+        guard !ghostRect.isNull else { return }
+        ghostRect = .null
+        withoutAnimation {
+            for layer in strokeLayers.values where layer.isHidden { layer.isHidden = false }
+            selectionLayer.isHidden = false
+            handleLayer.isHidden = false
+        }
+        delegate?.inkCanvas(self, dragGhost: nil, windowFrame: nil)
+    }
+
+    /// Let go with the selection's centre on another page: that page takes it.
+    private func handOverIfDroppedOffPage(moved: [InkStroke], previous: [InkStroke]) -> Bool {
+        let selected = moved.filter { selectedIDs.contains($0.id) }
+        let box = selected.reduce(CGRect.null) { $0.union(InkGeometry.pointBounds($1)) }
+        guard !box.isNull, let delegate = delegate else { return false }
+        let center = CGPoint(x: box.midX, y: box.midY)
+        guard !bounds.contains(center),
+              delegate.inkCanvas(self, handOver: selected, droppedAt: convert(center, to: nil)) else { return false }
+        let remaining = previous.filter { !selectedIDs.contains($0.id) }
+        selectedIDs = []
+        lineEdit = nil
+        setStrokes(remaining, reorder: false)
+        updateSelectionChrome()
+        delegate.inkCanvasSelectionDidChange(self)
+        delegate.inkCanvas(self, didCommit: remaining, replacing: previous, actionName: "Move to Page")
+        return true
+    }
+
+    /// Selects strokes that were just moved here from another page.
+    func select(_ ids: Set<UUID>) {
+        selectedIDs = ids.intersection(Set(strokes.map { $0.id }))
+        lineEdit = nil
+        updateSelectionChrome()
+        delegate?.inkCanvasSelectionDidChange(self)
     }
 
     private func moveSelection(to point: CGPoint) {
@@ -1023,12 +1114,17 @@ final class InkCanvasView: UIView {
                 drawSelectionBox(selectionRect.applying(transform))
             }
         }
+        if !ghostRect.isNull {
+            delegate?.inkCanvas(self, dragGhost: nil, windowFrame: convert(ghostRect.applying(transform), to: nil))
+        }
     }
 
     private func commitDrag() {
         let transform = dragTransform
+        let wasMove = dragMode == .move
         dragMode = .none
         dragOrigins = [:]
+        endGhost()
         guard transform != .identity else {
             updateSelectionChrome()
             return
@@ -1036,6 +1132,7 @@ final class InkCanvasView: UIView {
         let scale = sqrt(abs(transform.a * transform.d - transform.b * transform.c))
         let previous = strokesBeforeDrag ?? strokes
         let moved = strokes.map { selectedIDs.contains($0.id) ? $0.transformed(by: transform, widthScale: scale) : $0 }
+        if wasMove, handOverIfDroppedOffPage(moved: moved, previous: previous) { return }
         setStrokes(moved, reorder: false)
         if var line = lineEdit {
             line.start = line.start.applying(transform)

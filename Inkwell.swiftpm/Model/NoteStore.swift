@@ -25,6 +25,9 @@ final class NoteStore: ObservableObject {
 
     /// The note open in the editor (it keeps its own search index current while you write).
     var openNoteID: UUID?
+    /// Notes made with New Note that haven't been closed yet. If one is closed without any
+    /// change it's deleted (imported notes never go in here).
+    var freshNotes = Set<UUID>()
     /// Goes up whenever handwriting has been read, so library search results refresh.
     @Published private(set) var searchRevision = 0
     private var corpusCache: [UUID: SearchCorpus] = [:]
@@ -213,6 +216,7 @@ final class NoteStore: ObservableObject {
         )
         update(meta)
         regenerateThumbnail(for: meta)
+        freshNotes.insert(id)
         return meta
     }
 

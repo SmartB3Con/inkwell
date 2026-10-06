@@ -283,14 +283,112 @@ struct ReplayCanvas: UIViewRepresentable {
 
 // MARK: - Screen
 
+/// Replays of the note's pages: swipe the page, use the arrows or tap a page number to move
+/// between them.
 struct ReplayView: View {
-    @StateObject private var player: ReplayPlayer
-    let pageNumber: Int
+    let session: NoteSession
+    @State private var index: Int
+    @State private var speed: Double = 20
+    @State private var forward = true
     @Environment(\.dismiss) private var dismiss
 
     init(session: NoteSession, pageID: UUID) {
+        self.session = session
+        _index = State(initialValue: session.meta.pages.firstIndex { $0.id == pageID } ?? 0)
+    }
+
+    private var pages: [PageInfo] { session.meta.pages }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.06, green: 0.08, blue: 0.16), Color(red: 0.11, green: 0.13, blue: 0.27)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                ZStack {
+                    if index < pages.count {
+                        ReplayPageView(
+                            session: session,
+                            pageID: pages[index].id,
+                            pageNumber: index + 1,
+                            pageCount: pages.count,
+                            speed: $speed,
+                            go: { go(to: index + $0) },
+                            close: { dismiss() }
+                        )
+                        .id(pages[index].id)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: forward ? .trailing : .leading),
+                            removal: .move(edge: forward ? .leading : .trailing)
+                        ).combined(with: .opacity))
+                    }
+                }
+                .clipped()
+                if pages.count > 1 {
+                    pageStrip
+                }
+            }
+            .padding(24)
+        }
+    }
+
+    private func go(to target: Int) {
+        guard target >= 0, target < pages.count, target != index else { return }
+        forward = target > index
+        // Let the slide direction settle before the page changes.
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.3)) { index = target }
+        }
+    }
+
+    private var pageStrip: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(pages.indices, id: \.self) { i in
+                        Button {
+                            go(to: i)
+                        } label: {
+                            Text("\(i + 1)")
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                                .foregroundColor(i == index ? .black : .white)
+                                .frame(minWidth: 38, minHeight: 32)
+                                .background(Capsule().fill(i == index ? Color.white : Color.white.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Replay page \(i + 1)")
+                        .id(i)
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+            .onAppear { proxy.scrollTo(index, anchor: .center) }
+            .onChange(of: index) { i in
+                withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(i, anchor: .center) }
+            }
+        }
+        .frame(height: 34)
+    }
+}
+
+/// One page's replay.
+private struct ReplayPageView: View {
+    @StateObject private var player: ReplayPlayer
+    let pageNumber: Int
+    let pageCount: Int
+    @Binding var speed: Double
+    let go: (Int) -> Void
+    let close: () -> Void
+
+    init(session: NoteSession, pageID: UUID, pageNumber: Int, pageCount: Int,
+         speed: Binding<Double>, go: @escaping (Int) -> Void, close: @escaping () -> Void) {
         _player = StateObject(wrappedValue: ReplayPlayer(session: session, pageID: pageID))
-        pageNumber = (session.meta.pages.firstIndex { $0.id == pageID } ?? 0) + 1
+        self.pageNumber = pageNumber
+        self.pageCount = pageCount
+        _speed = speed
+        self.go = go
+        self.close = close
     }
 
     private static let clock: DateFormatter = {
@@ -306,34 +404,65 @@ struct ReplayView: View {
     }()
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(red: 0.06, green: 0.08, blue: 0.16), Color(red: 0.11, green: 0.13, blue: 0.27)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-
-            VStack(spacing: 18) {
-                header
+        VStack(spacing: 18) {
+            header
+            HStack(spacing: 14) {
+                arrow(-1)
                 if player.items.isEmpty {
-                    Spacer()
                     Text("Nothing has been written on this page yet.")
                         .foregroundColor(.white.opacity(0.7))
-                    Spacer()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     stage
-                    timeline
-                    controls
-                    sessionChips
                 }
+                arrow(1)
             }
-            .padding(24)
+            .contentShape(Rectangle())
+            .gesture(swipe)
+            if !player.items.isEmpty {
+                timeline
+                controls
+                sessionChips
+            }
+        }
+        .onAppear {
+            player.speed = speed
+            if !player.items.isEmpty { player.play() }
         }
         .onDisappear { player.pause() }
+    }
+
+    /// Swipe left for the next page, right for the previous one.
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { value in
+                let dx = value.translation.width
+                guard abs(dx) > 60, abs(dx) > abs(value.translation.height) * 1.5 else { return }
+                go(dx < 0 ? 1 : -1)
+            }
+    }
+
+    private func arrow(_ step: Int) -> some View {
+        let enabled = step < 0 ? pageNumber > 1 : pageNumber < pageCount
+        return Button {
+            go(step)
+        } label: {
+            Image(systemName: step < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundColor(.white)
+                .frame(width: 48, height: 48)
+                .background(Circle().fill(Color.white.opacity(0.14)))
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.2)
+        .disabled(!enabled)
+        .accessibilityLabel(step < 0 ? "Previous page" : "Next page")
     }
 
     private var header: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Page \(pageNumber) · Replay")
+                Text("Page \(pageNumber) of \(pageCount) · Replay")
                     .font(.system(size: 26, weight: .bold, design: .serif))
                     .foregroundColor(.white)
                 HStack(spacing: 8) {
@@ -346,7 +475,7 @@ struct ReplayView: View {
             }
             Spacer()
             Button {
-                dismiss()
+                close()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .bold))
@@ -469,7 +598,10 @@ struct ReplayView: View {
             }
             HStack(spacing: 6) {
                 ForEach([5.0, 20, 60, 240], id: \.self) { value in
-                    Button("\(Int(value))×") { player.speed = value }
+                    Button("\(Int(value))×") {
+                        player.speed = value
+                        speed = value
+                    }
                         .font(.footnote.weight(.bold))
                         .foregroundColor(player.speed == value ? .black : .white)
                         .frame(width: 46, height: 30)

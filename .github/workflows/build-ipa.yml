@@ -25,6 +25,16 @@ jobs:
           mkdir -p AppSources
           rsync -a --exclude 'Package.swift' --exclude '.*' Inkwell.swiftpm/ AppSources/
 
+      - name: Stamp the build (shown in Settings and Note Info)
+        run: |
+          cat > AppSources/App/BuildInfo.swift <<EOF
+          enum BuildInfo {
+              static let commit = "$(git rev-parse --short HEAD)"
+              static let date = "$(date -u +'%-d %b %Y, %H:%M') UTC"
+              static var label: String { date.isEmpty ? commit : "\(commit) · \(date)" }
+          }
+          EOF
+
       - name: Generate the Xcode project
         run: xcodegen generate
 

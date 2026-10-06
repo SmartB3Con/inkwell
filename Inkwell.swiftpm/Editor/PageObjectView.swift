@@ -6,6 +6,10 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
 
     var onSelect: ((UUID) -> Void)?
     var onCommit: ((PageObject) -> Void)?
+    /// Floats a copy above every page while moving (window frame; nil view = move it, nil frame = remove).
+    var onGhost: ((UIView?, CGRect?) -> Void)?
+    /// Let go with its centre off the page: returns true if another page took it.
+    var onMoveOffPage: ((PageObject, CGPoint) -> Bool)?
 
     var isInteractive = false {
         didSet {
@@ -152,15 +156,32 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
         case .began:
             startFrame = object.frame
             onSelect?(object.id)
+            // A copy floats above every page, so it can be dragged onto another one.
+            if let ghost = snapshotView(afterScreenUpdates: false) {
+                onGhost?(ghost, container.convert(frame, to: nil))
+                alpha = 0
+            }
         case .changed:
             let translation = gesture.translation(in: container)
             var next = startFrame.offsetBy(dx: translation.x, dy: translation.y)
             let limits = container.bounds
             next.origin.x = min(max(next.origin.x, -next.width + 40), limits.width - 40)
-            next.origin.y = min(max(next.origin.y, -next.height + 40), limits.height - 40)
             object.frame = next
             frame = next
+            onGhost?(nil, container.convert(next, to: nil))
         case .ended, .cancelled:
+            onGhost?(nil, nil)
+            alpha = 1
+            let center = CGPoint(x: object.frame.midX, y: object.frame.midY)
+            if gesture.state == .ended, !container.bounds.contains(center),
+               onMoveOffPage?(object, container.convert(center, to: nil)) == true {
+                return
+            }
+            // Still on this page: keep at least a corner of it on the page.
+            var next = object.frame
+            next.origin.y = min(max(next.origin.y, -next.height + 40), container.bounds.height - 40)
+            object.frame = next
+            frame = next
             onCommit?(object)
         default:
             break

@@ -1,5 +1,6 @@
 import SwiftUI
 import PDFKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// PDFView subclass that keeps the zoom limits relative to "fit width" (Notability-style 100%)
 /// and makes sure the Apple Pencil writes instead of scrolling.
@@ -84,6 +85,56 @@ final class NotePDFView: PDFView {
     }
 }
 
+/// Watches every touch on the pages (finger or Pencil) without ever recognising, so nothing
+/// else is affected. Used to tell when you're actually studying.
+final class PresenceRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private let onActivity: (CGPoint) -> Void
+    private var lastReport: TimeInterval = 0
+
+    init(onActivity: @escaping (CGPoint) -> Void) {
+        self.onActivity = onActivity
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        report(touches, force: true)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        report(touches, force: false)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        report(touches, force: true)
+        finishIfDone(event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        finishIfDone(event)
+    }
+
+    private func finishIfDone(_ event: UIEvent) {
+        let active = event.allTouches?.contains { $0.phase != .ended && $0.phase != .cancelled } ?? false
+        if !active { state = .failed }
+    }
+
+    private func report(_ touches: Set<UITouch>, force: Bool) {
+        let now = CACurrentMediaTime()
+        guard force || now - lastReport > 1, let touch = touches.first, let view = view else { return }
+        lastReport = now
+        onActivity(touch.location(in: view))
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
 /// The scrolling, zooming page stack. PDFView provides continuous scrolling, pinch zoom and
 /// double-tap zoom; every page gets a vector ink canvas through the overlay provider.
 struct PDFEditorView: UIViewRepresentable {
@@ -95,8 +146,10 @@ struct PDFEditorView: UIViewRepresentable {
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
         // Pages sit edge to edge with no gap, so you can write straight from one into the next.
-        // Each page draws a hairline along its bottom edge (PageOverlayView).
-        view.displaysPageBreaks = false
+        // (With page breaks off, PDFKit keeps a fixed 10 pt margin round every page – so breaks
+        // stay on with zero margins.) Each page draws a hairline along its bottom edge.
+        view.displaysPageBreaks = true
+        view.pageBreakMargins = .zero
         view.pageShadowsEnabled = false
         view.autoScales = true
         view.pageOverlayViewProvider = session
@@ -110,6 +163,15 @@ struct PDFEditorView: UIViewRepresentable {
         let pencil = UIPencilInteraction()
         pencil.delegate = session
         view.addInteraction(pencil)
+
+        // Study time: notice touches and the Pencil hovering, without getting in the way.
+        let presence = PresenceRecognizer { [weak session, weak view] point in
+            guard let session = session, let view = view else { return }
+            session.noteEngagement(at: point, in: view)
+        }
+        view.addGestureRecognizer(presence)
+        let hover = UIHoverGestureRecognizer(target: session, action: #selector(NoteSession.handleHover(_:)))
+        view.addGestureRecognizer(hover)
 
         // Notability-style gestures: two-finger tap = undo, three-finger tap = redo.
         let undoTap = UITapGestureRecognizer(target: session, action: #selector(NoteSession.handleUndoGesture))

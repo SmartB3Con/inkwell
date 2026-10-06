@@ -35,15 +35,19 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     @Published var chatGPTRequest: ChatGPTRequest?
     @Published var showChatGPT = false
     @Published var replayTarget: ReplayTarget?
+    /// The version history side pane, and the old version being looked at (shown over the note).
+    @Published var showVersions = false
+    @Published var previewVersion: NoteVersion?
     /// Set after restoring a version: the editor closes and the note reopens fresh.
     @Published var reopenRequested = false
 
     let chrome = EditorChrome()
     let thumbs = ThumbnailStore()
     let tools = ToolState()
-    let timer = StudyTimer()
+    let timer = StudyTimer.shared
     let search = NoteSearch()
     let activity: ActivityStore
+    let tracker: EngagementTracker
     let history = UndoManager()
     let store: NoteStore
     let paths: NotePaths
@@ -66,6 +70,19 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     private var isRestoring = false
     private var lastVersionDate: Date?
     private var changedSinceVersion = false
+    /// Last edit in this session (the library's "modified" date is only written on save).
+    private(set) var lastEdited: Date?
+
+    // Study time
+    private var engagementClock: Timer?
+    private var lastHoverReport: CFTimeInterval = 0
+    private var activitySavedAt: Double = 0
+
+    // A note you've just created and leave without changing anything is deleted on close.
+    private let openedMeta: NoteMeta
+    private var contentEdited = false
+    private var finished = false
+    private(set) var discarded = false
 
     // Writing across the page border: the page currently continuing the stroke, and every page it reached.
     private weak var carryTarget: InkCanvasView?
@@ -104,19 +121,24 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         self.meta = prepared.meta
         self.pdfDirty = prepared.repaired
         self.metaDirty = prepared.repaired
-        self.activity = ActivityStore(paths: paths)
+        let activity = ActivityStore(paths: paths)
+        self.activity = activity
+        self.tracker = EngagementTracker(activity: activity)
+        self.openedMeta = prepared.meta
         super.init()
         lastVersionDate = VersionStore.list(paths: paths).first?.date
         chrome.pageCount = document.pageCount
         history.levelsOfUndo = 200
         showPaperPicker = isBlankNewNote()
         subscribe()
+        startEngagementClock()
         store.openNoteID = meta.id
         // Reads any handwriting that isn't indexed yet (notes from before search existed).
         SearchIndexer.shared.indexFromDisk(meta: self.meta, paths: paths)
     }
 
     deinit {
+        engagementClock?.invalidate()
         if store.openNoteID == meta.id { store.openNoteID = nil }
     }
 
@@ -163,7 +185,18 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             .store(in: &cancellables)
 
         NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
-            .sink { [weak self] _ in self?.saveNow(final: true) }
+            .sink { [weak self] _ in
+                guard let self = self, !self.finished else { return }
+                self.tracker.pause()
+                self.saveNow(final: true)
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                guard let self = self, !self.finished else { return }
+                self.noteReading()
+            }
             .store(in: &cancellables)
 
         search.$query
@@ -206,6 +239,102 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             .debounce(for: .milliseconds(350), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.verifyNewPages() }
             .store(in: &viewCancellables)
+
+        // Opening the note counts as looking at it.
+        DispatchQueue.main.async { [weak self] in self?.noteReading() }
+    }
+
+    // MARK: Study time (see EngagementTracker for how it's worked out)
+
+    /// The page you're on.
+    var currentPageID: UUID? {
+        let index = chrome.currentPageIndex
+        return index < meta.pages.count ? meta.pages[index].id : nil
+    }
+
+    private func engagementKind(for pageID: UUID, writing: Bool) -> EngagementTracker.Kind {
+        if meta.pages.first(where: { $0.id == pageID })?.kind == .imported { return .readingPDF }
+        return writing ? .writing : .reading
+    }
+
+    /// A finger, the Pencil or the pointer at a point in the page view.
+    func noteEngagement(at point: CGPoint, in view: PDFView) {
+        guard !finished, let page = view.page(for: point, nearest: true) else { return }
+        let index = document.index(for: page)
+        guard index != NSNotFound, index < meta.pages.count else { return }
+        let id = meta.pages[index].id
+        tracker.note(engagementKind(for: id, writing: false), pageID: id)
+    }
+
+    /// The Pencil hovering over the page (Pencil 2 / Pro on supported iPads).
+    @objc func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        guard let view = recognizer.view as? PDFView else { return }
+        let now = CACurrentMediaTime()
+        guard recognizer.state == .began || now - lastHoverReport > 2 else { return }
+        lastHoverReport = now
+        noteEngagement(at: recognizer.location(in: view), in: view)
+    }
+
+    private func noteReading() {
+        guard !finished, let id = currentPageID else { return }
+        tracker.note(engagementKind(for: id, writing: false), pageID: id)
+    }
+
+    private func noteWriting(on pageID: UUID) {
+        guard !finished else { return }
+        tracker.note(engagementKind(for: pageID, writing: true), pageID: pageID)
+    }
+
+    private func startEngagementClock() {
+        let clock = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.engagementTick() }
+        RunLoop.main.add(clock, forMode: .common)
+        engagementClock = clock
+    }
+
+    /// Every second: count the live time (so the page timer moves) and save it now and then.
+    private func engagementTick() {
+        guard !finished else { return }
+        tracker.flush()
+        let now = Date().timeIntervalSinceReferenceDate
+        guard now - activitySavedAt > 20, let snapshot = activity.takeSnapshot() else { return }
+        activitySavedAt = now
+        let (data, url) = snapshot
+        saveQueue.async { try? data.write(to: url, options: .atomic) }
+    }
+
+    // MARK: Closing
+
+    /// Closing the note. A note you created and then left completely untouched is deleted
+    /// (only notes made with New Note – imported notes are always kept).
+    func finishEditing() {
+        guard !finished else { return }
+        tracker.pause()
+        if isUntouchedNewNote() {
+            finished = true
+            discard()
+        } else {
+            saveNow(final: true)
+            finished = true
+        }
+        store.freshNotes.remove(meta.id)
+    }
+
+    private func isUntouchedNewNote() -> Bool {
+        guard store.freshNotes.contains(meta.id), !contentEdited, isBlankNewNote() else { return false }
+        return meta.title == openedMeta.title
+            && meta.paperStyle == openedMeta.paperStyle
+            && meta.paperColor == openedMeta.paperColor
+            && meta.pageSize == openedMeta.pageSize
+    }
+
+    private func discard() {
+        discarded = true
+        saveWork?.cancel()
+        indexWork?.cancel()
+        saveQueue.sync {}
+        let title = meta.title
+        store.delete(meta.id)
+        store.banner = "Removed the empty note “\(title)”"
     }
 
     // MARK: Page index & zoom
@@ -367,6 +496,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     func inkCanvasDidBeginInput(_ canvas: InkCanvasView) {
         inputActive = true
+        noteWriting(on: canvas.pageID)
         // Only one selection at a time across pages.
         for overlay in overlays.values where overlay.ink !== canvas {
             overlay.ink.clearSelection()
@@ -442,6 +572,73 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         }
     }
 
+    // MARK: Moving things onto another page
+
+    private var dragGhost: UIView?
+
+    /// Shows `view` floating above every page at a window frame. A nil view moves the current
+    /// one; a nil frame removes it.
+    func setDragGhost(_ view: UIView?, windowFrame: CGRect?) {
+        guard let pdfView = pdfView, let windowFrame = windowFrame else {
+            dragGhost?.removeFromSuperview()
+            dragGhost = nil
+            return
+        }
+        if let view = view {
+            dragGhost?.removeFromSuperview()
+            view.isUserInteractionEnabled = false
+            view.layer.shadowColor = UIColor.black.cgColor
+            view.layer.shadowOpacity = 0.18
+            view.layer.shadowRadius = 8
+            view.layer.shadowOffset = CGSize(width: 0, height: 3)
+            pdfView.addSubview(view)
+            dragGhost = view
+        }
+        dragGhost?.frame = pdfView.convert(windowFrame, from: nil)
+    }
+
+    func inkCanvas(_ canvas: InkCanvasView, dragGhost image: UIImage?, windowFrame: CGRect?) {
+        setDragGhost(image.map { UIImageView(image: $0) }, windowFrame: windowFrame)
+    }
+
+    func inkCanvas(_ canvas: InkCanvasView, handOver moved: [InkStroke], droppedAt windowPoint: CGPoint) -> Bool {
+        guard let target = neighbourCanvas(at: windowPoint, excluding: canvas) else { return false }
+        let map = pageMapping(from: canvas, to: target)
+        let arrived = moved.map { $0.transformed(by: map) }
+        let previous = ink(for: target.pageID)
+        let updated = previous + arrived
+        // Same touch as the source page's commit, so one Undo brings both pages back.
+        applyInk(pageID: target.pageID, updated, previous: previous, actionName: "Move to Page", fromCanvas: false)
+        target.select(Set(arrived.map { $0.id }))
+        return true
+    }
+
+    /// A text box or picture let go over another page: it moves to that page.
+    func moveObject(_ object: PageObject, droppedAt windowPoint: CGPoint) -> Bool {
+        guard let source = overlays[object.pageID]?.ink,
+              let target = neighbourCanvas(at: windowPoint, excluding: source),
+              let index = meta.objects.firstIndex(where: { $0.id == object.id }) else { return false }
+        var moved = object
+        moved.pageID = target.pageID
+        moved.frame = object.frame.applying(pageMapping(from: source, to: target))
+        meta.objects[index] = moved
+        overlays[object.pageID]?.reloadObjects(objects(on: object.pageID))
+        overlays[target.pageID]?.reloadObjects(objects(on: target.pageID))
+        thumbs.pageChanged(object.pageID)
+        thumbs.pageChanged(target.pageID)
+        metaDirty = true
+        scheduleSave()
+        return true
+    }
+
+    /// Converts page points on one page to page points on another (pages scroll together).
+    private func pageMapping(from source: UIView, to target: UIView) -> CGAffineTransform {
+        let origin = target.convert(source.convert(CGPoint.zero, to: nil), from: nil)
+        let unit = target.convert(source.convert(CGPoint(x: 100, y: 0), to: nil), from: nil)
+        let scale = hypot(unit.x - origin.x, unit.y - origin.y) / 100
+        return CGAffineTransform(translationX: origin.x, y: origin.y).scaledBy(x: scale, y: scale)
+    }
+
     private func neighbourCanvas(at windowPoint: CGPoint, excluding source: InkCanvasView) -> InkCanvasView? {
         for overlay in overlays.values where overlay.ink !== source && overlay.ink.window != nil {
             let local = overlay.ink.convert(windowPoint, from: nil)
@@ -466,13 +663,14 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         dirtyInk.insert(pageID)
         pendingThumbs.insert(pageID)
         searchDirty.insert(pageID)
+        noteWriting(on: pageID)
         scheduleSave()
         scheduleThumbRefresh()
         scheduleIndexing()
         DispatchQueue.main.async { [weak self] in self?.refreshUndoState() }
     }
 
-    /// Appends what changed to the page's history log (for the replay) and updates time on page.
+    /// Appends what changed to the page's history log (for the replay).
     private func recordHistory(pageID: UUID, previous: [InkStroke], new: [InkStroke], fromInput: Bool) {
         let now = Date().timeIntervalSinceReferenceDate
         let useStrokeTime = fromInput && !history.isUndoing && !history.isRedoing
@@ -489,16 +687,6 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         }
         let paths = self.paths
         saveQueue.async { PageHistoryLog.append(events, pageID: pageID, paths: paths) }
-
-        var start = now
-        var end = now
-        if useStrokeTime {
-            let oldIDs = Set(previous.map { $0.id })
-            let added = new.filter { !oldIDs.contains($0.id) && $0.time > 0 }
-            if let first = added.map({ $0.time }).min() { start = first }
-            end = max(now, added.map { $0.time + Double($0.duration) }.max() ?? now)
-        }
-        activity.record(pageID: pageID, start: start, end: end)
     }
 
     /// Everything that happened on a page, oldest first (for the replay).
@@ -713,6 +901,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     private func openChatGPT(_ request: ChatGPTRequest) {
         chatGPTRequest = request
+        closeVersions()
         showChatGPT = true
         if !request.prompt.isEmpty {
             let bridge = chatGPT
@@ -936,6 +1125,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     // MARK: Saving (disk writes happen off the main thread)
 
     private func scheduleSave() {
+        contentEdited = true
+        lastEdited = Date()
         saveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.saveNow() }
         saveWork = work
@@ -957,7 +1148,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func saveNow(final: Bool = false, forcePDF: Bool = false) {
         saveWork?.cancel()
         saveWork = nil
-        guard !isRestoring else { return }
+        guard !isRestoring, !discarded else { return }
 
         let paths = self.paths
         let changed = pdfDirty || metaDirty || !dirtyInk.isEmpty
@@ -1034,6 +1225,16 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     // MARK: Version history
 
+    func openVersions() {
+        showChatGPT = false
+        showVersions = true
+    }
+
+    func closeVersions() {
+        showVersions = false
+        previewVersion = nil
+    }
+
     func versions() -> [NoteVersion] {
         saveQueue.sync {}
         return VersionStore.list(paths: paths)
@@ -1051,6 +1252,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     /// Replaces the note with an older version. The current state is kept as a version first.
     func restore(_ version: NoteVersion) {
+        contentEdited = true
+        closeVersions()
         saveNow(final: true)
         let paths = self.paths
         saveQueue.async { VersionStore.snapshot(paths: paths) }
@@ -1066,6 +1269,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         guard !trimmed.isEmpty, trimmed != meta.title else { return }
         meta.title = trimmed
         metaDirty = true
+        contentEdited = true
+        lastEdited = Date()
         saveNow()
     }
 
