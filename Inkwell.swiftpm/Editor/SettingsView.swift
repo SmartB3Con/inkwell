@@ -28,9 +28,7 @@ struct InkSettingsView: View {
                 } header: {
                     Text("Apple Pencil")
                 } footer: {
-                    Text("Toggle Eraser: each squeeze switches between the eraser and your pen when you let go. Hold to Erase: the eraser only while you keep squeezing.
-
-With Draw with Finger off, the Pencil writes and one finger scrolls. With it on, scroll with two fingers.")
+                    Text("Toggle Eraser: each squeeze switches between the eraser and your pen when you let go. Hold to Erase: the eraser only while you keep squeezing.\n\nWith Draw with Finger off, the Pencil writes and one finger scrolls. With it on, scroll with two fingers.")
                 }
 
                 Section {
