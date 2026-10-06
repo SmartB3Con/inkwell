@@ -74,6 +74,7 @@ The full list of your instructions, kept up to date as new ones come in.
 ## Timer and ChatGPT
 24. ✅ **A timer inside the note.** The ring pill in the top bar: countdown or stopwatch.
     - ⏳ **The timer must not disappear when you exit a note or the app.** It keeps running and stays visible (6 Oct).
+    - ⏳ **Laps in the stopwatch** (6 Oct).
 25. ✅ **When the timer finishes, share the note to ChatGPT for marking.**
 26. ✅ **Select something, then "Ask ChatGPT":**
     - It's shared to ChatGPT and **ChatGPT's response appears in a side pane**.

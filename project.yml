@@ -42,7 +42,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         # Show your notes folder in the Files app.
         UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: false
+        LSSupportsOpeningDocumentsInPlace: true
         # Makes "Inkwell" appear in other apps' share sheets for PDFs, images and .inkwell notes.
         CFBundleDocumentTypes:
           - CFBundleTypeName: PDF Document

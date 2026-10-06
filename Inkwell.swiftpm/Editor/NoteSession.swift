@@ -983,7 +983,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         let index = SearchIndexer.shared.index(noteID: meta.id, paths: paths)
         for (number, info) in meta.pages.enumerated() {
             if let page = index.page(info.id) {
-                for line in page.lines {
+                for line in page.lines + (page.pdfLines ?? []) {
                     let text = line.map { $0.t }.joined(separator: " ")
                     for word in line where query.matches(word: SearchQuery.normalize(word.t)) {
                         found.append((number, info.id, word.rect, text, .handwriting))

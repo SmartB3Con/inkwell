@@ -48,6 +48,8 @@ struct InkSettingsView: View {
                     Text("Auto-Add Pages: writing on the last page adds a new blank page after it. A three-finger tap redoes.")
                 }
 
+                BackupSection()
+
                 Section {
                     Button {
                         exportApp()

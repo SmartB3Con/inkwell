@@ -29,6 +29,14 @@ struct IndexedPage: Codable {
     var lines: [[IndexedWord]]
     /// Text of an imported PDF page (nil for Inkwell's own paper).
     var pdfText: String?
+    /// Imported pages with no text inside (scans, notes exported from Notability or GoodNotes):
+    /// what Vision read off the page picture. Empty once read and nothing was found.
+    var pdfLines: [[IndexedWord]]? = nil
+
+    /// An imported page whose PDF has (almost) no text and hasn't been read as a picture yet.
+    var needsPictureReading: Bool {
+        pdfLines == nil && (pdfText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count < 20
+    }
 }
 
 struct NoteSearchIndex: Codable {
@@ -137,7 +145,7 @@ struct SearchCorpus {
         var lines: [Line] = []
         for (number, info) in meta.pages.enumerated() {
             if let page = index.page(info.id) {
-                for line in page.lines {
+                for line in page.lines + (page.pdfLines ?? []) {
                     let text = line.map { $0.t }.joined(separator: " ")
                     lines.append(Line(text: text, words: line.map { SearchQuery.normalize($0.t) }, source: .handwriting, page: number))
                 }
@@ -282,7 +290,7 @@ final class SearchIndexer {
         for (number, info) in meta.pages.enumerated() {
             let inkDate = Self.modified(paths.ink(info.id)) ?? Self.modified(paths.drawing(info.id))
             let entry = current.page(info.id)
-            let needsPDF = info.kind == .imported && entry?.pdfText == nil
+            let needsPDF = info.kind == .imported && (entry?.pdfText == nil || entry?.needsPictureReading == true)
             if let entry = entry, !needsPDF, let indexDate = indexDate {
                 let inkIsOlder = (inkDate ?? .distantPast) <= indexDate
                 let stillAccurate = inkDate != nil || entry.lines.isEmpty
@@ -320,13 +328,19 @@ final class SearchIndexer {
                 page = IndexedPage(fingerprint: fingerprint, stamp: job.stamp, lines: lines, pdfText: page?.pdfText)
                 changed = true
             }
-            if let number = job.pdfIndex, page?.pdfText == nil {
+            if let number = job.pdfIndex, page?.pdfText == nil || page?.needsPictureReading == true {
                 if document == nil { document = PDFDocument(url: paths.pdf) }
-                let text = document?.page(at: number)?.string ?? ""
+                let pdfPage = document?.page(at: number)
+                let text = page?.pdfText ?? pdfPage?.string ?? ""
+                var pictureLines: [[IndexedWord]]?
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).count < 20, let pdfPage = pdfPage {
+                    pictureLines = autoreleasepool { Self.readPicture(of: pdfPage, pageSize: job.pageSize) }
+                }
                 if page == nil {
-                    page = IndexedPage(fingerprint: fingerprint, stamp: job.stamp, lines: [], pdfText: text)
+                    page = IndexedPage(fingerprint: fingerprint, stamp: job.stamp, lines: [], pdfText: text, pdfLines: pictureLines)
                 } else {
                     page?.pdfText = text
+                    page?.pdfLines = pictureLines
                 }
                 changed = true
             }
@@ -400,7 +414,22 @@ final class SearchIndexer {
             }
         }
         guard let cgImage = image.cgImage else { return [] }
+        return readText(in: cgImage, area: area)
+    }
 
+    /// Reads an imported page that has no text inside it, from a picture of the page.
+    static func readPicture(of page: PDFPage, pageSize: CGSize) -> [[IndexedWord]] {
+        let picture = NoteExporter.thumbnail(
+            page: page, strokes: [], objects: [],
+            paths: NotePaths(dir: FileManager.default.temporaryDirectory),
+            width: 2000, pixelScale: 1
+        )
+        guard let cgImage = picture.cgImage else { return [] }
+        return readText(in: cgImage, area: CGRect(origin: .zero, size: pageSize))
+    }
+
+    /// Vision text reading. `area` is the part of the page (in page points) the picture shows.
+    private static func readText(in cgImage: CGImage, area: CGRect) -> [[IndexedWord]] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true

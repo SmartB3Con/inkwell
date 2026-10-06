@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct InkwellApp: App {
     @StateObject private var store = NoteStore()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +14,10 @@ struct InkwellApp: App {
                 .onOpenURL { url in
                     store.handleOpenURL(url)
                 }
+        }
+        .onChange(of: scenePhase) { phase in
+            // Leaving the app: copy new and changed notes to the backup folder.
+            if phase == .background { BackupManager.shared.backUp() }
         }
     }
 }

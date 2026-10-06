@@ -62,6 +62,9 @@ struct LibraryView: View {
     @State private var prompt: TextPrompt?
     @State private var promptText = ""
     @State private var deleteTarget: NoteMeta?
+    @State private var showCalendar = false
+    @State private var showNotability = false
+    @State private var infoNote: NoteMeta?
 
     // MARK: Derived
 
@@ -173,8 +176,22 @@ struct LibraryView: View {
             store.indexLibraryInBackground()
         }
         .onChange(of: openNote?.id) { id in
-            // Back from a note: catch up on anything that changed.
-            if id == nil { store.indexLibraryInBackground() }
+            // Back from a note: catch up on anything that changed, and back it up.
+            if id == nil {
+                store.indexLibraryInBackground()
+                store.refreshStudyStats()
+                BackupManager.shared.backUp()
+            }
+        }
+        .modifier(LibraryTimerAlert(timer: StudyTimer.shared, active: openNote == nil))
+        .sheet(isPresented: $showCalendar) {
+            StudyCalendarView(store: store) { id in openNote = OpenNote(id: id) }
+        }
+        .sheet(isPresented: $showNotability) {
+            NotabilityImportView(store: store) { showImporter = true }
+        }
+        .sheet(item: $infoNote) { note in
+            LibraryNoteInfo(note: note, store: store)
         }
         .overlay(alignment: .top) {
             BannerView(store: store)
@@ -293,6 +310,7 @@ struct LibraryView: View {
                         store.moveNotes(ids, to: nil)
                         return true
                     }
+                    calendarRow
 
                     looseSubjects
                         .padding(.top, 18)
@@ -446,6 +464,53 @@ struct LibraryView: View {
         }
     }
 
+    /// Opens the study calendar; shows today's study time.
+    private var calendarRow: some View {
+        let today = ActivityStore.dayKey(Date())
+        let seconds = store.study.values.reduce(0) { $0 + ($1.days[today] ?? 0) }
+        return Button {
+            showCalendar = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "calendar")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.green)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.green.opacity(0.17))
+                    )
+                Text("Study Calendar")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(.white.opacity(0.82))
+                Spacer()
+                if seconds >= 60 {
+                    Text(ActivityStore.short(seconds) + " today")
+                        .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundColor(.white.opacity(0.42))
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// "Today", "Mon", "3 Oct" – when a subject or divider was last written in or studied.
+    private func touchedCaption(_ date: Date?) -> some View {
+        Group {
+            if let date = date {
+                Text(TouchedCaption.text(date))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.38))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel("Last touched \(date.formatted(date: .abbreviated, time: .omitted))")
+            }
+        }
+    }
+
     /// Subjects that aren't in a divider. Drop a subject on the header to take it out of its divider.
     private var looseSubjects: some View {
         let subjects = store.folders(in: nil)
@@ -519,6 +584,7 @@ struct LibraryView: View {
                             .tracking(1.3)
                             .lineLimit(1)
                         Spacer(minLength: 4)
+                        touchedCaption(store.lastTouched(dividerID: divider.id))
                         Text("\(subjects.count)")
                             .font(.system(size: 11, weight: .bold, design: .rounded))
                             .foregroundColor(.white.opacity(0.5))
@@ -622,6 +688,7 @@ struct LibraryView: View {
                     .foregroundColor(.white.opacity(selected ? 1 : 0.84))
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                touchedCaption(store.lastTouched(folderID: folder.id))
                 countBadge(count(in: folder.id), highlighted: selected)
             }
             .padding(.horizontal, 10)
@@ -823,6 +890,7 @@ struct LibraryView: View {
 
                 Spacer(minLength: 8)
 
+                LibraryTimerChip(timer: StudyTimer.shared)
                 importMenu
                 sortMenu
                 layoutToggle
@@ -878,6 +946,9 @@ struct LibraryView: View {
         Menu {
             Button { showImporter = true } label: {
                 Label("Import from Files…", systemImage: "folder")
+            }
+            Button { showNotability = true } label: {
+                Label("Import from Notability…", systemImage: "square.and.arrow.down.on.square")
             }
             Button { showPhotoPicker = true } label: {
                 Label("Import Photos…", systemImage: "photo.on.rectangle")
@@ -997,6 +1068,9 @@ struct LibraryView: View {
     private func noteMenu(_ note: NoteMeta) -> some View {
         Button { openNote = OpenNote(id: note.id) } label: {
             Label("Open", systemImage: "arrow.up.forward.app")
+        }
+        Button { infoNote = note } label: {
+            Label("Info", systemImage: "info.circle")
         }
         Button { store.toggleFavorite(note.id) } label: {
             Label(note.isFavorite ? "Remove from Favorites" : "Add to Favorites",

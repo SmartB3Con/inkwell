@@ -20,6 +20,8 @@ final class StudyTimer: ObservableObject {
     /// Set when a countdown reaches zero.
     @Published var finished = false
     @Published var offerMarking = true { didSet { persist() } }
+    /// Stopwatch laps: the total time at each Lap tap.
+    @Published private(set) var laps: [TimeInterval] = []
 
     /// When this run was first started – used to find the pages you worked on.
     private(set) var startedAt: Date?
@@ -37,12 +39,15 @@ final class StudyTimer: ObservableObject {
         var startedAt: Date?
         var resumedAt: Date?
         var offerMarking: Bool
+        var laps: [TimeInterval]?
     }
 
     var hasStarted: Bool { startedAt != nil }
     var remaining: TimeInterval { max(0, duration - elapsed) }
     var progress: Double { mode == .countdown ? min(1, elapsed / max(duration, 1)) : 0 }
     var display: String { Self.clock(mode == .countdown ? remaining : elapsed) }
+    /// Time in the lap that's running now.
+    var currentLap: TimeInterval { max(0, elapsed - (laps.last ?? 0)) }
 
     init() {
         guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
@@ -54,6 +59,7 @@ final class StudyTimer: ObservableObject {
         accumulated = saved.accumulated
         startedAt = saved.startedAt
         resumedAt = saved.resumedAt
+        laps = saved.laps ?? []
         elapsed = accumulated + (resumedAt.map { Date().timeIntervalSince($0) } ?? 0)
         restoring = false
         // Still running from before (the clock kept going while the app was closed).
@@ -80,11 +86,20 @@ final class StudyTimer: ObservableObject {
         persist()
     }
 
+    /// Marks a lap (stopwatch, while it's running).
+    func lap() {
+        guard mode == .stopwatch, isRunning else { return }
+        let now = accumulated + (resumedAt.map { Date().timeIntervalSince($0) } ?? 0)
+        laps.append(now)
+        persist()
+    }
+
     func reset() {
         ticker?.invalidate()
         isRunning = false
         elapsed = 0
         accumulated = 0
+        laps = []
         startedAt = nil
         resumedAt = nil
         finished = false
@@ -133,7 +148,7 @@ final class StudyTimer: ObservableObject {
     private func persist() {
         guard !restoring else { return }
         let saved = Saved(mode: mode, duration: duration, accumulated: accumulated,
-                          startedAt: startedAt, resumedAt: resumedAt, offerMarking: offerMarking)
+                          startedAt: startedAt, resumedAt: resumedAt, offerMarking: offerMarking, laps: laps)
         if let data = try? JSONEncoder().encode(saved) {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
         }
@@ -328,6 +343,20 @@ struct TimerPanel: View {
                 }
                 .buttonStyle(.plain)
 
+                if timer.mode == .stopwatch && timer.hasStarted {
+                    Button {
+                        timer.lap()
+                    } label: {
+                        Image(systemName: "flag.fill")
+                            .font(.headline)
+                            .frame(width: 46, height: 46)
+                            .background(Circle().fill(Color(.secondarySystemFill)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!timer.isRunning)
+                    .accessibilityLabel("Lap")
+                }
+
                 if timer.hasStarted {
                     Button {
                         timer.reset()
@@ -342,6 +371,10 @@ struct TimerPanel: View {
                 }
             }
 
+            if timer.mode == .stopwatch && !timer.laps.isEmpty {
+                LapList(timer: timer)
+            }
+
             if let activity = activity {
                 Divider()
                 TimerStats(activity: activity, pageID: pageID)
@@ -354,6 +387,47 @@ struct TimerPanel: View {
         .frame(width: 340)
     }
 
+}
+
+/// Stopwatch laps, newest first: the running lap, then each finished one with the total so far.
+/// The fastest lap is green and the slowest red (from three laps on).
+struct LapList: View {
+    @ObservedObject var timer: StudyTimer
+
+    var body: some View {
+        let ends = timer.laps
+        let durations = ends.enumerated().map { index, end in end - (index == 0 ? 0 : ends[index - 1]) }
+        let fastest = durations.count >= 3 ? durations.min() : nil
+        let slowest = durations.count >= 3 ? durations.max() : nil
+        ScrollView {
+            VStack(spacing: 0) {
+                row("Lap \(ends.count + 1)", StudyTimer.clock(timer.currentLap), total: timer.display, color: .primary)
+                ForEach(Array(durations.enumerated()).reversed(), id: \.offset) { index, duration in
+                    Divider()
+                    row("Lap \(index + 1)", StudyTimer.clock(duration), total: StudyTimer.clock(ends[index]),
+                        color: duration == fastest ? .green : (duration == slowest ? .red : .primary))
+                }
+            }
+        }
+        .frame(maxHeight: 170)
+    }
+
+    private func row(_ name: String, _ time: String, total: String, color: Color) -> some View {
+        HStack {
+            Text(name)
+                .font(.subheadline)
+                .foregroundColor(color)
+            Spacer()
+            Text(time)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundColor(color)
+            Text(total)
+                .font(.caption.monospacedDigit())
+                .foregroundColor(.secondary)
+                .frame(width: 64, alignment: .trailing)
+        }
+        .padding(.vertical, 7)
+    }
 }
 
 /// Study time in the open note (counted from real engagement – see EngagementTracker).

@@ -8,6 +8,8 @@ final class NoteStore: ObservableObject {
     @Published private(set) var notes: [NoteMeta] = []
     @Published private(set) var folders: [Folder] = []
     @Published private(set) var dividers: [SubjectDivider] = []
+    /// Study time per note (read from each note's activity file) – last touched, calendar, subjects.
+    @Published private(set) var study: [UUID: StudySummary] = [:]
     @Published var errorMessage: String?
     /// Set when a file arrives from another app; the library opens it.
     @Published var pendingOpenNoteID: UUID?
@@ -50,6 +52,8 @@ final class NoteStore: ObservableObject {
         try? FileManager.default.createDirectory(at: notesURL, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: NoteExporter.exportRoot)
         loadAll()
+        refreshStudyStats()
+        BackupManager.shared.library = self
 
         searchObserver = NotificationCenter.default.addObserver(forName: SearchIndexer.didUpdate, object: nil, queue: .main) { [weak self] notification in
             guard let self = self else { return }
@@ -62,6 +66,15 @@ final class NoteStore: ObservableObject {
 
     func paths(for id: UUID) -> NotePaths {
         NotePaths(dir: notesURL.appendingPathComponent(id.uuidString, isDirectory: true))
+    }
+
+    /// Re-reads the whole library (after restoring a backup).
+    func reloadFromDisk() {
+        loadAll()
+        corpusCache = [:]
+        thumbCache.removeAllObjects()
+        refreshStudyStats()
+        indexLibraryInBackground()
     }
 
     private func loadAll() {
@@ -222,6 +235,8 @@ final class NoteStore: ObservableObject {
 
     func delete(_ id: UUID) {
         try? FileManager.default.removeItem(at: paths(for: id).dir)
+        BackupManager.shared.noteDeleted(id)
+        study[id] = nil
         notes.removeAll { $0.id == id }
         SearchIndexer.shared.forget(noteID: id)
         corpusCache[id] = nil
@@ -627,6 +642,149 @@ final class NoteStore: ObservableObject {
         regenerateThumbnail(for: meta)
         SearchIndexer.shared.indexFromDisk(meta: meta, paths: self.paths(for: id))
         return meta
+    }
+
+    // MARK: Import – a whole folder (Notability backups)
+
+    struct FolderImportResult {
+        var notes = 0
+        var subjects = 0
+        var alreadyHere = 0
+        var notabilityFiles = 0
+        var failed: [String] = []
+    }
+
+    /// Imports every PDF in a folder and the folders inside it. Folder names become subjects
+    /// (a folder inside a folder: the outer one becomes a divider). Notes keep their names and
+    /// dates; files still in iCloud are downloaded first. A note that's already here is skipped.
+    @MainActor
+    func importFolder(_ root: URL, progress: @escaping (Int, Int) -> Void) async -> FolderImportResult {
+        let scoped = root.startAccessingSecurityScopedResource()
+        defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+
+        var result = FolderImportResult()
+        let found = await Task.detached(priority: .userInitiated) { Self.findPDFs(in: root) }.value
+        result.notabilityFiles = found.notabilityFiles
+        let rootParts = root.standardizedFileURL.pathComponents
+
+        for (number, file) in found.pdfs.enumerated() {
+            progress(number + 1, found.pdfs.count)
+            let title = file.deletingPathExtension().lastPathComponent
+            let parts = Array(file.deletingLastPathComponent().standardizedFileURL.pathComponents.dropFirst(rootParts.count))
+            let folderID = subjectForImport(parts: parts, rootName: root.lastPathComponent, created: &result.subjects)
+            if notes.contains(where: { $0.title == title && $0.folderID == folderID }) {
+                result.alreadyHere += 1
+                continue
+            }
+            // Reading through a file coordinator downloads it from iCloud if needed (off the main thread).
+            guard let local = await Task.detached(priority: .userInitiated, operation: { Self.localCopy(of: file) }).value else {
+                result.failed.append(file.lastPathComponent)
+                continue
+            }
+            defer { try? FileManager.default.removeItem(at: local.deletingLastPathComponent()) }
+            guard var meta = importPDF(at: local, folderID: folderID) else {
+                result.failed.append(file.lastPathComponent)
+                continue
+            }
+            let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            meta.createdAt = values?.creationDate ?? meta.createdAt
+            meta.modifiedAt = values?.contentModificationDate ?? meta.modifiedAt
+            update(meta)
+            result.notes += 1
+            await Task.yield()
+        }
+        refreshStudyStats()
+        return result
+    }
+
+    private static func findPDFs(in root: URL) -> (pdfs: [URL], notabilityFiles: Int) {
+        var pdfs: [URL] = []
+        var notability = 0
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return ([], 0) }
+        for case let url as URL in enumerator {
+            var name = url.lastPathComponent
+            // Not downloaded from iCloud yet: ".Lecture 3.pdf.icloud".
+            if name.hasPrefix("."), name.hasSuffix(".icloud") {
+                name = String(name.dropFirst().dropLast(".icloud".count))
+            } else if name.hasPrefix(".") {
+                continue
+            }
+            let real = url.deletingLastPathComponent().appendingPathComponent(name)
+            switch real.pathExtension.lowercased() {
+            case "pdf": pdfs.append(real)
+            case "note": notability += 1
+            default: break
+            }
+        }
+        return (pdfs.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }, notability)
+    }
+
+    private static func localCopy(of file: URL) -> URL? {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString)", isDirectory: true)
+        let target = folder.appendingPathComponent(file.lastPathComponent)
+        var copied = false
+        var error: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &error) { url in
+            try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            copied = (try? fm.copyItem(at: url, to: target)) != nil
+        }
+        if !copied { try? fm.removeItem(at: folder) }
+        return copied ? target : nil
+    }
+
+    /// The subject a file goes into, from the folders it's in (made if it doesn't exist yet).
+    private func subjectForImport(parts: [String], rootName: String, created: inout Int) -> UUID? {
+        let subjectName: String
+        var dividerName: String?
+        if parts.isEmpty {
+            // Files straight inside the chosen folder: the folder is the subject (but not the
+            // top "Notability" backup folder itself).
+            guard rootName.lowercased() != "notability" else { return nil }
+            subjectName = rootName
+        } else {
+            subjectName = parts[parts.count - 1]
+            if parts.count >= 2 { dividerName = parts[0] }
+        }
+        if subjectName.lowercased() == "unfiled" { return nil }
+        if let existing = folders.first(where: { $0.name.compare(subjectName, options: .caseInsensitive) == .orderedSame }) {
+            return existing.id
+        }
+        var dividerID: UUID?
+        if let name = dividerName {
+            dividerID = dividers.first(where: { $0.name.compare(name, options: .caseInsensitive) == .orderedSame })?.id
+                ?? addDivider(named: name)?.id
+        }
+        guard let folder = addFolder(named: subjectName, dividerID: dividerID) else { return nil }
+        created += 1
+        return folder.id
+    }
+
+    // MARK: Study time
+
+    func refreshStudyStats() {
+        let items = notes.map { ($0.id, paths(for: $0.id)) }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var result: [UUID: StudySummary] = [:]
+            for (id, paths) in items {
+                result[id] = ActivityStore.summary(paths: paths)
+            }
+            DispatchQueue.main.async { self?.study = result }
+        }
+    }
+
+    /// When you last wrote in or studied a note.
+    func lastTouched(_ note: NoteMeta) -> Date {
+        let studied = study[note.id].map { Date(timeIntervalSinceReferenceDate: $0.last) } ?? .distantPast
+        return max(note.modifiedAt, studied)
+    }
+
+    func lastTouched(folderID: UUID) -> Date? {
+        notes.filter { $0.folderID == folderID }.map { lastTouched($0) }.max()
+    }
+
+    func lastTouched(dividerID: UUID) -> Date? {
+        folders(in: dividerID).compactMap { lastTouched(folderID: $0.id) }.max()
     }
 
     // MARK: Search
