@@ -28,12 +28,14 @@ The full list of your instructions, kept up to date as new ones come in.
    - Bug: it stayed on eraser permanently.
    - Fix: a quick squeeze toggles on and off; squeeze-and-hold erases only while held. A toast shows the tool.
    - ✅ **Still not right (6 Oct)** – the squeeze toggle for the eraser still misbehaved. Now each squeeze flips the moment you squeeze (it no longer waits for the "let go" signal, which some iPadOS versions drop); a long squeeze-and-hold still erases only while held.
+   - ⏳ **Squeeze still doesn't work (6 Oct, build ce839a8).** Fix it properly.
 9a. ✅ **Can't change the pen colour** (6 Oct). The rainbow **+** button next to the colour dots (in the floating toolbox's style tray) opens every colour plus a custom picker.
 10. ✅ Ink can't go **outside the page border**. Strokes are clipped at the edge.
 11. ✅ **The eraser must keep working when it crosses into the next or previous page** (e.g. erasing bottom-to-top).
 12. ✅ Draw-and-hold shape snapping.
     - ✅ Faster.
     - ✅ A snapped **straight line becomes a selectable object you can move and adjust** (end handles).
+    - ⏳ **Tapping anywhere else must let go of the snapped line or shape and go straight back to normal writing** (6 Oct).
 13. ✅ If the page is still scrolling, the **first Pencil touch only stops the scroll** (no ink); the next touch writes.
 14. ✅ **Smoother, better performance, cut the bloat, efficient.**
 

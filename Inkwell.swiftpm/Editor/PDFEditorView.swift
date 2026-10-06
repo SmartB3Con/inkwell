@@ -17,6 +17,26 @@ final class NotePDFView: PDFView {
 
     private weak var cachedScrollView: UIScrollView?
 
+    /// Also listens for Pencil double-taps and squeezes on the whole window, so they work with
+    /// the Pencil over the toolbar too. Set by the note; moves with the view between windows.
+    var windowPencilInteraction: UIPencilInteraction? {
+        didSet {
+            if let old = oldValue { old.view?.removeInteraction(old) }
+            installWindowPencilInteraction()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        installWindowPencilInteraction()
+    }
+
+    private func installWindowPencilInteraction() {
+        guard let interaction = windowPencilInteraction, interaction.view !== window else { return }
+        interaction.view?.removeInteraction(interaction)
+        window?.addInteraction(interaction)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         configureScrolling()
@@ -160,9 +180,8 @@ struct PDFEditorView: UIViewRepresentable {
         view.allowsPencilScroll = session.tools.tool == .hand
         session.attach(pdfView: view)
 
-        let pencil = UIPencilInteraction()
-        pencil.delegate = session
-        view.addInteraction(pencil)
+        view.addInteraction(session.makePencilInteraction())
+        view.windowPencilInteraction = session.makePencilInteraction()
 
         // Study time: notice touches and the Pencil hovering, without getting in the way.
         let presence = PresenceRecognizer { [weak session, weak view] point in

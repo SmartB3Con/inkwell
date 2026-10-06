@@ -419,6 +419,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         if let existing = overlays[id] { return existing }
 
         let overlay = PageOverlayView(pageID: id, pageSize: page.bounds(for: .cropBox).size, session: self)
+        overlay.addInteraction(makePencilInteraction())
         overlay.ink.setRenderScale(renderScale)
         overlay.ink.setStrokes(ink(for: id))
         overlay.reloadObjects(objects(on: id))
@@ -457,27 +458,50 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     // MARK: Apple Pencil (double-tap & Pencil Pro squeeze)
 
+    /// The note listens for double-taps and squeezes on the window, the page stack and every
+    /// page, so they arrive wherever the Pencil is hovering (over a page, a toolbar or a menu).
+    func makePencilInteraction() -> UIPencilInteraction {
+        let interaction = UIPencilInteraction()
+        interaction.delegate = self
+        return interaction
+    }
+
+    /// When each kind of double-tap / squeeze event last arrived.
+    private var lastPencilEvent: [String: CFTimeInterval] = [:]
+
+    /// One double-tap or squeeze can reach more than one of those listeners at the same instant:
+    /// act on it once. (Two real ones are never this close together.)
+    private func isEcho(_ event: String) -> Bool {
+        let now = CACurrentMediaTime()
+        defer { lastPencilEvent[event] = now }
+        if let last = lastPencilEvent[event], now - last < 0.1 { return true }
+        return false
+    }
+
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
         // On iPadOS 17.5+ the newer callback below is used instead.
         if #available(iOS 17.5, *) { return }
+        guard !isEcho("tap") else { return }
         tools.handleDoubleTap()
     }
 
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        guard !isEcho("tap") else { return }
         tools.handleDoubleTap()
     }
 
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        let phase: PencilSqueezePhase
         switch squeeze.phase {
-        case .began:
-            tools.handleSqueeze(began: true, ended: false)
-        case .ended, .cancelled:
-            tools.handleSqueeze(began: false, ended: true)
-        default:
-            break
+        case .began: phase = .began
+        case .ended: phase = .ended
+        case .cancelled: phase = .cancelled
+        default: return
         }
+        guard !isEcho("squeeze \(phase)") else { return }
+        tools.handleSqueeze(phase)
     }
 
     // MARK: Ink
@@ -501,14 +525,21 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         }
     }
 
-    func inkCanvasDidBeginInput(_ canvas: InkCanvasView) {
+    func inkCanvasDidBeginInput(_ canvas: InkCanvasView) -> Bool {
         inputActive = true
         noteWriting(on: canvas.pageID)
-        // Only one selection at a time across pages.
-        for overlay in overlays.values where overlay.ink !== canvas {
+        // Only one selection at a time: touching a page lets go of anything selected elsewhere.
+        var dismissed = false
+        for overlay in overlays.values where overlay.ink !== canvas && overlay.ink.selectionCount > 0 {
             overlay.ink.clearSelection()
+            dismissed = true
+        }
+        if selectedObjectID != nil {
+            selectObject(nil)
+            dismissed = true
         }
         if showPaperPicker && tools.tool.isInk { showPaperPicker = false }
+        return dismissed
     }
 
     func inkCanvasSelectionDidChange(_ canvas: InkCanvasView) {

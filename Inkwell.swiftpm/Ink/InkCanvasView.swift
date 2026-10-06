@@ -5,7 +5,9 @@ protocol InkCanvasDelegate: AnyObject {
     /// Return false to swallow the touch (used to stop a scrolling page without drawing).
     func inkCanvasShouldBeginInput(_ canvas: InkCanvasView) -> Bool
     func inkCanvas(_ canvas: InkCanvasView, didCommit strokes: [InkStroke], replacing previous: [InkStroke], actionName: String)
-    func inkCanvasDidBeginInput(_ canvas: InkCanvasView)
+    /// Returns true if this touch let go of a selection somewhere else (another page's ink, a
+    /// text box or picture), so a plain tap only deselects and leaves no dot.
+    func inkCanvasDidBeginInput(_ canvas: InkCanvasView) -> Bool
     func inkCanvasSelectionDidChange(_ canvas: InkCanvasView)
     func inkCanvas(_ canvas: InkCanvasView, didRequestTextAt point: CGPoint)
     /// The eraser left this page: erase on whichever page is under this point (window coordinates).
@@ -171,6 +173,8 @@ final class InkCanvasView: UIView {
     private var holdAnchor: CGPoint = .zero
     private var didSnapShape = false
     private var snappedLineStart: CGPoint?
+    /// This touch let go of a selection: if it turns out to be just a tap, it leaves no dot.
+    private var touchDismissedSelection = false
 
     // Eraser
     private var strokesBeforeErase: [InkStroke]?
@@ -408,7 +412,7 @@ final class InkCanvasView: UIView {
 
     func inputBegan(_ touch: UITouch, event: UIEvent) {
         updateZoom()
-        delegate?.inkCanvasDidBeginInput(self)
+        touchDismissedSelection = delegate?.inkCanvasDidBeginInput(self) ?? false
         let point = touch.preciseLocation(in: self)
         switch config.mode {
         case .ink: beginInk(touch, event: event)
@@ -492,7 +496,9 @@ final class InkCanvasView: UIView {
 
     private func beginInk(_ touch: UITouch, event: UIEvent) {
         let location = touch.preciseLocation(in: self)
+        let hadSelection = !selectedIDs.isEmpty
         if beginSelectionDrag(at: location) { return }
+        if hadSelection { touchDismissedSelection = true }
 
         holdWork?.cancel()
         didSnapShape = false
@@ -561,6 +567,14 @@ final class InkCanvasView: UIView {
         liveTemplate = nil
         guard !pieces.isEmpty else { return }
 
+        // Tapping somewhere else just lets go of the selection, like Notability: no dot.
+        if touchDismissedSelection, !didSnapShape, isTap(pieces.map { $0.stroke }) {
+            withoutAnimation {
+                for piece in pieces { piece.layer.removeFromSuperlayer() }
+            }
+            return
+        }
+
         let previous = strokes
         for piece in pieces {
             strokes.append(piece.stroke)
@@ -579,6 +593,14 @@ final class InkCanvasView: UIView {
             updateSelectionChrome()
             delegate?.inkCanvasSelectionDidChange(self)
         }
+    }
+
+    /// The Pencil came down and lifted without really moving.
+    private func isTap(_ pieces: [InkStroke]) -> Bool {
+        let points = pieces.flatMap { $0.points.map { $0.location } }
+        guard let first = points.first else { return true }
+        let slop = 4 / zoom
+        return points.allSatisfy { InkGeometry.distance($0, first) <= slop }
     }
 
     private func startPiece() {
@@ -937,6 +959,12 @@ final class InkCanvasView: UIView {
         if InkGeometry.distance(point, CGPoint(x: selectionRect.maxX, y: selectionRect.maxY)) <= grab { return .scale }
         if selectionRect.insetBy(dx: -12 / zoom, dy: -12 / zoom).contains(point) { return .move }
         return nil
+    }
+
+    /// True if a touch here would grab the selection (to move it or drag a handle).
+    func hitsSelection(at point: CGPoint) -> Bool {
+        updateZoom()
+        return selectionHit(at: point) != nil
     }
 
     /// Starts moving / resizing the selection if the touch grabbed it; otherwise clears it.

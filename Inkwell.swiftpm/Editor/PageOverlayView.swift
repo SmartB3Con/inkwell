@@ -61,7 +61,7 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
             self?.objectContains(point) ?? false
         }
 
-        let tap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped))
+        let tap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped(_:)))
         tap.cancelsTouchesInView = false
         tap.delegate = self
         content.addGestureRecognizer(tap)
@@ -177,7 +177,12 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
         objectViews[id]?.beginEditing()
     }
 
-    @objc private func backgroundTapped() {
+    /// A tap anywhere else on the page lets go of whatever is selected – a snapped shape, a
+    /// lasso selection, a text box or picture – and you're straight back to writing.
+    @objc private func backgroundTapped(_ gesture: UITapGestureRecognizer) {
+        if !ink.hitsSelection(at: gesture.location(in: ink)) {
+            session?.clearInkSelection()
+        }
         session?.selectObject(nil)
     }
 
