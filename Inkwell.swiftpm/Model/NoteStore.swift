@@ -406,14 +406,20 @@ final class NoteStore: ObservableObject {
     // MARK: Import – files
 
     /// Imports PDFs, images and `.inkwell` backups. Returns the notes that were created.
+    /// Notability .note files are read in the background (they open when they're in).
     @discardableResult
     func importFiles(_ urls: [URL], folderID: UUID?) -> [NoteMeta] {
         var created: [NoteMeta] = []
         var images: [UIImage] = []
         var imageTitle = "Imported Images"
         var failures: [String] = []
+        var notability: [URL] = []
 
         for url in urls {
+            if url.pathExtension.lowercased() == "note" {
+                notability.append(url)
+                continue
+            }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
@@ -430,6 +436,8 @@ final class NoteStore: ObservableObject {
                 } else {
                     failures.append(url.lastPathComponent)
                 }
+            case "ntb":
+                errorMessage = "“\(url.lastPathComponent)” is Notability's newer backup file. Pick the .note file with the same name next to it."
             case "png", "jpg", "jpeg", "heic", "heif", "gif", "tif", "tiff", "bmp", "webp":
                 if let image = UIImage(contentsOfFile: url.path) {
                     images.append(image)
@@ -452,11 +460,23 @@ final class NoteStore: ObservableObject {
         if !failures.isEmpty {
             errorMessage = "Couldn't import: " + failures.joined(separator: ", ")
         }
+        if !notability.isEmpty {
+            Task { @MainActor in
+                await self.importNotabilityFiles(notability, folderID: folderID)
+            }
+        }
         return created
     }
 
     /// A file sent from another app ("Open in Inkwell"). Only works in the standalone build.
     func handleOpenURL(_ url: URL) {
+        if url.pathExtension.lowercased() == "note" {
+            let inbox = url.path.contains("/Inbox/")
+            Task { @MainActor in
+                await self.importNotabilityFiles([url], folderID: nil, removeAfter: inbox)
+            }
+            return
+        }
         let created = importFiles([url], folderID: nil)
         if url.path.contains("/Inbox/") {
             try? FileManager.default.removeItem(at: url)
@@ -644,118 +664,514 @@ final class NoteStore: ObservableObject {
         return meta
     }
 
+    /// Notability's .note files in the file picker (they're ZIP files, or folders on a Mac).
+    static let notabilityTypes: [UTType] = [
+        UTType(filenameExtension: "note", conformingTo: .data),
+        UTType(filenameExtension: "note", conformingTo: .package),
+        UTType("com.gingerlabs.notability.note")
+    ].compactMap { $0 }
+
     // MARK: Import – a whole folder (Notability backups)
 
     struct FolderImportResult {
         var notes = 0
+        /// Notes already here that a newer copy replaced.
+        var updated = 0
         var subjects = 0
         var alreadyHere = 0
-        var notabilityFiles = 0
+        /// Older backup copies of notes that were imported from their newest copy.
+        var olderCopies = 0
+        /// Notability .ntb files with no .note copy next to them.
+        var bundlesOnly = 0
+        /// What Notability notes had that Inkwell doesn't show (recordings, sticky notes…).
+        var leftOut: [String] = []
         var failed: [String] = []
     }
 
-    /// Imports every PDF in a folder and the folders inside it. Folder names become subjects
-    /// (a folder inside a folder: the outer one becomes a divider). Notes keep their names and
-    /// dates; files still in iCloud are downloaded first. A note that's already here is skipped.
+    /// A file found in the chosen folder, with the folders it's in (below the chosen one).
+    private struct FoundFile {
+        let url: URL
+        let parts: [String]
+    }
+
+    private struct FoundFiles {
+        var pdfs: [FoundFile] = []
+        var notes: [FoundFile] = []
+        var bundlesOnly = 0
+    }
+
+    /// One copy of a Notability note, read far enough to tell copies of the same note apart.
+    private struct NoteCopy {
+        let file: FoundFile
+        let info: NotabilityInfo
+        let fileDate: Date
+
+        var date: Date { info.modified ?? fileDate }
+
+        /// Notability's own id for the note, so the same note in two folders (or renamed) is
+        /// one note, while two notes with the same name stay two.
+        var sourceID: String {
+            if let uuid = info.uuid, !uuid.isEmpty { return "notability:" + uuid }
+            return "notability-file:" + (file.parts + [file.url.lastPathComponent]).joined(separator: "/")
+        }
+    }
+
+    /// Where a Notability note goes.
+    private enum NotePlacement {
+        /// Straight into this subject (nil: Unfiled).
+        case folder(UUID?)
+        /// From the folders the file is in (subjects and dividers, made if needed).
+        case byPath(rootName: String)
+        /// Into its Notability subject (made if needed).
+        case bySubject
+    }
+
+    /// Imports every PDF and Notability .note file in a folder and the folders inside it.
+    /// Folder names become subjects (a folder inside a folder: the outer one becomes a divider).
+    /// Notes keep their names and dates; files still in iCloud or Dropbox are downloaded first.
+    /// Notability keeps old copies of a note when it moves, so only the newest copy of each
+    /// note is used, and a note imported before is replaced when the backup has a newer copy
+    /// (the old pages stay in Version History). Notes with the same name in different
+    /// folders are different notes.
     @MainActor
-    func importFolder(_ root: URL, progress: @escaping (Int, Int) -> Void) async -> FolderImportResult {
+    func importFolder(_ root: URL, progress: @escaping (String, Int, Int) -> Void) async -> FolderImportResult {
         let scoped = root.startAccessingSecurityScopedResource()
         defer { if scoped { root.stopAccessingSecurityScopedResource() } }
 
         var result = FolderImportResult()
-        let found = await Task.detached(priority: .userInitiated) { Self.findPDFs(in: root) }.value
-        result.notabilityFiles = found.notabilityFiles
-        let rootParts = root.standardizedFileURL.pathComponents
+        let found = await Task.detached(priority: .userInitiated) { Self.findImportableFiles(in: root) }.value
+        result.bundlesOnly = found.bundlesOnly
+        let rootName = root.lastPathComponent
 
-        for (number, file) in found.pdfs.enumerated() {
-            progress(number + 1, found.pdfs.count)
-            let title = file.deletingPathExtension().lastPathComponent
-            let parts = Array(file.deletingLastPathComponent().standardizedFileURL.pathComponents.dropFirst(rootParts.count))
-            let folderID = subjectForImport(parts: parts, rootName: root.lastPathComponent, created: &result.subjects)
-            if notes.contains(where: { $0.title == title && $0.folderID == folderID }) {
-                result.alreadyHere += 1
-                continue
+        // 1. Read each .note's id and date (this downloads it, if it's in the cloud).
+        var copies: [NoteCopy] = []
+        for (number, file) in found.notes.enumerated() {
+            progress("Checking", number + 1, found.notes.count)
+            if let copy = await Self.readCopy(file) {
+                copies.append(copy)
+            } else {
+                result.failed.append(file.url.lastPathComponent)
             }
-            // Reading through a file coordinator downloads it from iCloud if needed (off the main thread).
-            guard let local = await Task.detached(priority: .userInitiated, operation: { Self.localCopy(of: file) }).value else {
-                result.failed.append(file.lastPathComponent)
-                continue
+        }
+
+        // 2. Group the copies of each note, newest first.
+        var groups: [String: [NoteCopy]] = [:]
+        for copy in copies {
+            groups[copy.sourceID, default: []].append(copy)
+        }
+        let ordered = groups.values
+            .map { list in
+                list.sorted { a, b in
+                    if a.date != b.date { return a.date > b.date }
+                    if a.fileDate != b.fileDate { return a.fileDate > b.fileDate }
+                    return a.file.url.path < b.file.url.path
+                }
             }
-            defer { try? FileManager.default.removeItem(at: local.deletingLastPathComponent()) }
-            guard var meta = importPDF(at: local, folderID: folderID) else {
-                result.failed.append(file.lastPathComponent)
-                continue
-            }
-            let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-            meta.createdAt = values?.creationDate ?? meta.createdAt
-            meta.modifiedAt = values?.contentModificationDate ?? meta.modifiedAt
-            update(meta)
-            result.notes += 1
+            .sorted { $0[0].file.url.path.localizedStandardCompare($1[0].file.url.path) == .orderedAscending }
+
+        let total = ordered.count + found.pdfs.count
+        var done = 0
+        for list in ordered {
+            done += 1
+            progress("Importing", done, total)
+            result.olderCopies += list.count - 1
+            _ = await importNotability(list, placement: .byPath(rootName: rootName), result: &result)
+            await Task.yield()
+        }
+
+        // 3. PDFs (Notability's PDF backups and exports).
+        for file in found.pdfs {
+            done += 1
+            progress("Importing", done, total)
+            await importBackupPDF(file, rootName: rootName, result: &result)
             await Task.yield()
         }
         refreshStudyStats()
         return result
     }
 
-    private static func findPDFs(in root: URL) -> (pdfs: [URL], notabilityFiles: Int) {
-        var pdfs: [URL] = []
-        var notability = 0
-        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return ([], 0) }
+    /// Notability .note files picked one by one (or sent from another app). Each goes into
+    /// `folderID`, or into its Notability subject when imported at the top of the library.
+    @MainActor
+    func importNotabilityFiles(_ urls: [URL], folderID: UUID?, removeAfter: Bool = false) async {
+        var result = FolderImportResult()
+        var last: NoteMeta?
+        var lastWasUpToDate = false
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            let copy = await Self.readCopy(FoundFile(url: url, parts: []))
+            if let copy = copy {
+                let before = result.alreadyHere
+                let placement: NotePlacement = folderID.map { .folder($0) } ?? .bySubject
+                last = await importNotability([copy], placement: placement, result: &result) ?? last
+                lastWasUpToDate = result.alreadyHere > before
+            } else {
+                result.failed.append(url.lastPathComponent)
+            }
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            if removeAfter { try? FileManager.default.removeItem(at: url) }
+        }
+        refreshStudyStats()
+
+        if !result.failed.isEmpty {
+            errorMessage = "Couldn't read: " + result.failed.joined(separator: ", ")
+        }
+        guard let note = last else { return }
+        if result.notes + result.updated == 1 {
+            pendingOpenNoteID = note.id
+        }
+        if lastWasUpToDate && urls.count == 1 {
+            banner = "“\(note.title)” is already up to date"
+        } else if result.updated > 0 && result.notes == 0 {
+            banner = result.updated == 1 ? "Updated “\(note.title)” from Notability" : "Updated \(result.updated) notes from Notability"
+        } else if result.notes + result.updated > 1 {
+            banner = "Imported \(result.notes + result.updated) Notability notes"
+        } else {
+            banner = "Imported “\(note.title)” from Notability"
+        }
+    }
+
+    /// Reads a .note's id, name and dates.
+    private static func readCopy(_ file: FoundFile) async -> NoteCopy? {
+        await Task.detached(priority: .userInitiated) { () -> NoteCopy? in
+            readCoordinated(file.url) { url in
+                guard let package = NotabilityPackage(url: url) else { return nil }
+                let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                return NoteCopy(file: file, info: NotabilityInfo(package: package), fileDate: date)
+            }
+        }.value
+    }
+
+    /// Brings over the newest copy of one Notability note (an older one only when the newest
+    /// has nothing in it). Returns the note in the library afterwards.
+    @MainActor
+    private func importNotability(_ copies: [NoteCopy], placement: NotePlacement, result: inout FolderImportResult) async -> NoteMeta? {
+        guard let newest = copies.first else { return nil }
+        let sourceID = newest.sourceID
+        let existing = notes.first { $0.source?.id == sourceID }
+        if let existing = existing, let known = existing.source?.modified, newest.date.timeIntervalSince(known) < 1 {
+            result.alreadyHere += 1
+            return existing
+        }
+        if let existing = existing, existing.id == openNoteID {
+            result.failed.append("“\(existing.title)” (close it, then import again)")
+            return nil
+        }
+        let pageIDs = existing?.pages.map(\.id) ?? []
+
+        var chosen: (copy: NoteCopy, note: NotabilityNote, staged: StagedNote)?
+        for copy in copies {
+            let built = await Task.detached(priority: .userInitiated) { () -> (NotabilityNote, StagedNote)? in
+                Self.readCoordinated(copy.file.url) { url in
+                    guard let package = NotabilityPackage(url: url),
+                          let note = try? NotabilityReader.read(package, info: copy.info,
+                                                                 fallbackTitle: copy.file.url.deletingPathExtension().lastPathComponent),
+                          let staged = try? NotabilityImporter.stage(note, reusing: pageIDs) else { return nil }
+                    return (note, staged)
+                }
+            }.value
+            guard let built = built else { continue }
+            let (note, staged) = built
+            if note.hasContent || chosen == nil {
+                chosen?.staged.discard()
+                chosen = (copy, note, staged)
+                if note.hasContent { break }
+            } else {
+                staged.discard()
+            }
+        }
+        guard let picked = chosen else {
+            result.failed.append(newest.file.url.lastPathComponent)
+            return nil
+        }
+        if let existing = existing, let known = existing.source?.modified, picked.copy.date.timeIntervalSince(known) < 1 {
+            picked.staged.discard()
+            result.alreadyHere += 1
+            return existing
+        }
+        for thing in picked.note.leftOut where !result.leftOut.contains(thing) {
+            result.leftOut.append(thing)
+        }
+
+        let source = ImportSource(id: sourceID, modified: picked.copy.date)
+        if let existing = existing {
+            guard let meta = replaceContents(of: existing, with: picked.staged, title: picked.note.title,
+                                             modified: picked.copy.date, paperStyle: picked.note.paperStyle, source: source) else {
+                result.failed.append(picked.copy.file.url.lastPathComponent)
+                return nil
+            }
+            result.updated += 1
+            return meta
+        }
+
+        let folderID: UUID?
+        switch placement {
+        case .folder(let id):
+            folderID = id
+        case .byPath(let rootName):
+            folderID = makeSubject(for: importDestination(parts: picked.copy.file.parts, rootName: rootName), created: &result.subjects)
+        case .bySubject:
+            folderID = makeSubject(for: picked.copy.info.subject.map { ImportDestination(subject: $0, divider: nil) }, created: &result.subjects)
+        }
+        guard let meta = addStagedNote(picked.staged, title: picked.note.title,
+                                       created: picked.copy.info.created ?? picked.copy.date, modified: picked.copy.date,
+                                       folderID: folderID, paperStyle: picked.note.paperStyle, source: source) else {
+            result.failed.append(picked.copy.file.url.lastPathComponent)
+            return nil
+        }
+        result.notes += 1
+        return meta
+    }
+
+    /// One PDF from a backup: new, already here, or a newer copy of a PDF imported before.
+    @MainActor
+    private func importBackupPDF(_ file: FoundFile, rootName: String, result: inout FolderImportResult) async {
+        let title = file.url.deletingPathExtension().lastPathComponent
+        let destination = importDestination(parts: file.parts, rootName: rootName)
+        let folderID = existingSubject(for: destination)
+        let fileDate = try? file.url.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+        let modified = fileDate?.contentModificationDate ?? Date()
+        let sourceID = "pdf:" + title
+
+        // Same name in the same subject; a subject that doesn't exist yet holds nothing.
+        let subjectMissing = destination != nil && folderID == nil
+        let existing = subjectMissing ? nil : notes.first { note in
+            note.folderID == folderID && (note.source?.id == sourceID || (note.source == nil && note.title == title))
+        }
+        if let existing = existing {
+            let known = existing.source?.modified ?? existing.modifiedAt
+            guard modified.timeIntervalSince(known) >= 1 else {
+                result.alreadyHere += 1
+                return
+            }
+            guard existing.id != openNoteID else {
+                result.failed.append("“\(existing.title)” (close it, then import again)")
+                return
+            }
+        }
+
+        let pageIDs = existing?.pages.map(\.id) ?? []
+        let staged = await Task.detached(priority: .userInitiated) { () -> StagedNote? in
+            Self.readCoordinated(file.url) { url in Self.stagePDF(at: url, reusing: pageIDs) }
+        }.value
+        guard let staged = staged else {
+            result.failed.append(file.url.lastPathComponent)
+            return
+        }
+        let source = ImportSource(id: sourceID, modified: modified)
+        if let existing = existing {
+            if replaceContents(of: existing, with: staged, title: existing.title, modified: modified, paperStyle: nil, source: source) != nil {
+                result.updated += 1
+            } else {
+                result.failed.append(file.url.lastPathComponent)
+            }
+            return
+        }
+        let folder = makeSubject(for: destination, created: &result.subjects)
+        if addStagedNote(staged, title: title, created: fileDate?.creationDate ?? modified, modified: modified,
+                         folderID: folder, paperStyle: .lined, source: source) != nil {
+            result.notes += 1
+        } else {
+            result.failed.append(file.url.lastPathComponent)
+        }
+    }
+
+    private static func stagePDF(at url: URL, reusing pageIDs: [UUID]) -> StagedNote? {
+        guard let document = PDFDocument(url: url) else { return nil }
+        if document.isLocked && !document.unlock(withPassword: "") { return nil }
+        guard document.pageCount > 0 else { return nil }
+        let fm = FileManager.default
+        let paths = NotePaths(dir: fm.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString)", isDirectory: true))
+        paths.ensureDirectories()
+        if !document.write(to: paths.pdf) {
+            try? fm.removeItem(at: paths.pdf)
+            guard (try? fm.copyItem(at: url, to: paths.pdf)) != nil else {
+                try? fm.removeItem(at: paths.dir)
+                return nil
+            }
+        }
+        let pages = (0..<document.pageCount).map { PageInfo(id: $0 < pageIDs.count ? pageIDs[$0] : UUID(), kind: .imported) }
+        return StagedNote(paths: paths, pages: pages, objects: [])
+    }
+
+    /// Moves a staged note into the library as a new note.
+    private func addStagedNote(_ staged: StagedNote, title: String, created: Date, modified: Date,
+                               folderID: UUID?, paperStyle: PaperStyle, source: ImportSource) -> NoteMeta? {
+        let id = UUID()
+        let target = paths(for: id)
+        do {
+            try FileManager.default.moveItem(at: staged.paths.dir, to: target.dir)
+        } catch {
+            staged.discard()
+            return nil
+        }
+        let meta = NoteMeta(
+            id: id,
+            title: title,
+            createdAt: created,
+            modifiedAt: modified,
+            folderID: folderID,
+            isFavorite: false,
+            paperStyle: paperStyle,
+            paperColor: .white,
+            pageSize: .letter,
+            pages: staged.pages,
+            objects: staged.objects,
+            source: source
+        )
+        update(meta)
+        regenerateThumbnail(for: meta)
+        SearchIndexer.shared.indexFromDisk(meta: meta, paths: target)
+        return meta
+    }
+
+    /// Puts a newer copy's pages in place of a note imported before. The note keeps its place,
+    /// favourite and page times; what it looked like before stays in Version History.
+    private func replaceContents(of existing: NoteMeta, with staged: StagedNote, title: String, modified: Date,
+                                 paperStyle: PaperStyle?, source: ImportSource) -> NoteMeta? {
+        let fm = FileManager.default
+        let target = paths(for: existing.id)
+        VersionStore.snapshot(paths: target)
+        // Files are swapped rather than rewritten: the version just saved shares them.
+        do {
+            if fm.fileExists(atPath: target.pdf.path) {
+                _ = try fm.replaceItemAt(target.pdf, withItemAt: staged.paths.pdf)
+            } else {
+                try fm.moveItem(at: staged.paths.pdf, to: target.pdf)
+            }
+        } catch {
+            staged.discard()
+            return nil
+        }
+        for folder in ["ink", "images"] {
+            let old = target.dir.appendingPathComponent(folder, isDirectory: true)
+            let new = staged.paths.dir.appendingPathComponent(folder, isDirectory: true)
+            try? fm.removeItem(at: old)
+            if (try? fm.moveItem(at: new, to: old)) == nil {
+                try? fm.createDirectory(at: old, withIntermediateDirectories: true)
+            }
+        }
+        try? fm.removeItem(at: target.drawingsDir)
+        staged.discard()
+
+        var meta = existing
+        meta.title = title
+        meta.modifiedAt = modified
+        meta.pages = staged.pages
+        meta.objects = staged.objects
+        meta.source = source
+        if let style = paperStyle { meta.paperStyle = style }
+        update(meta)
+        regenerateThumbnail(for: meta)
+        corpusCache[meta.id] = nil
+        SearchIndexer.shared.reset(noteID: meta.id, paths: target)
+        SearchIndexer.shared.indexFromDisk(meta: meta, paths: target)
+        return meta
+    }
+
+    private static func findImportableFiles(in root: URL) -> FoundFiles {
+        var found = FoundFiles()
+        var bundles: [URL] = []
+        let rootParts = root.standardizedFileURL.pathComponents
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { return found }
         for case let url as URL in enumerator {
             var name = url.lastPathComponent
             // Not downloaded from iCloud yet: ".Lecture 3.pdf.icloud".
             if name.hasPrefix("."), name.hasSuffix(".icloud") {
                 name = String(name.dropFirst().dropLast(".icloud".count))
             } else if name.hasPrefix(".") {
+                enumerator.skipDescendants()
                 continue
             }
             let real = url.deletingLastPathComponent().appendingPathComponent(name)
+            let parts = Array(real.deletingLastPathComponent().standardizedFileURL.pathComponents.dropFirst(rootParts.count))
             switch real.pathExtension.lowercased() {
-            case "pdf": pdfs.append(real)
-            case "note": notability += 1
-            default: break
+            case "pdf":
+                found.pdfs.append(FoundFile(url: real, parts: parts))
+            case "note":
+                found.notes.append(FoundFile(url: real, parts: parts))
+                enumerator.skipDescendants()   // an unzipped .note package is one note
+            case "ntb":
+                bundles.append(real)
+                enumerator.skipDescendants()
+            default:
+                break
             }
         }
-        return (pdfs.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }, notability)
+        // Notability's own PDF of a note sits next to its .note, which has more in it.
+        let noteNames = Set(found.notes.map { $0.url.deletingPathExtension().path.lowercased() })
+        found.pdfs.removeAll { noteNames.contains($0.url.deletingPathExtension().path.lowercased()) }
+        found.bundlesOnly = bundles.filter { !noteNames.contains($0.deletingPathExtension().path.lowercased()) }.count
+        found.pdfs.sort { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+        found.notes.sort { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+        return found
     }
 
-    private static func localCopy(of file: URL) -> URL? {
-        let fm = FileManager.default
-        let folder = fm.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString)", isDirectory: true)
-        let target = folder.appendingPathComponent(file.lastPathComponent)
-        var copied = false
+    /// Reads a file through a file coordinator, which downloads it from iCloud or Dropbox first.
+    private static func readCoordinated<T>(_ url: URL, _ body: (URL) -> T?) -> T? {
+        var value: T?
         var error: NSError?
-        NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &error) { url in
-            try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            copied = (try? fm.copyItem(at: url, to: target)) != nil
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { readable in
+            value = body(readable)
         }
-        if !copied { try? fm.removeItem(at: folder) }
-        return copied ? target : nil
+        return value
     }
 
-    /// The subject a file goes into, from the folders it's in (made if it doesn't exist yet).
-    private func subjectForImport(parts: [String], rootName: String, created: inout Int) -> UUID? {
-        let subjectName: String
-        var dividerName: String?
-        if parts.isEmpty {
-            // Files straight inside the chosen folder: the folder is the subject (but not the
-            // top "Notability" backup folder itself).
-            guard rootName.lowercased() != "notability" else { return nil }
-            subjectName = rootName
-        } else {
-            subjectName = parts[parts.count - 1]
-            if parts.count >= 2 { dividerName = parts[0] }
+    /// The subject a file belongs in, from the folders it's in: the last folder is the subject,
+    /// a folder around it the divider. nil: Unfiled.
+    private struct ImportDestination {
+        let subject: String
+        let divider: String?
+    }
+
+    private func importDestination(parts rawParts: [String], rootName: String) -> ImportDestination? {
+        func isBackupFolder(_ name: String) -> Bool { name.compare("Notability", options: .caseInsensitive) == .orderedSame }
+        var parts = rawParts
+        // The "Notability" backup folder itself is neither a divider nor a subject.
+        while let first = parts.first, isBackupFolder(first) { parts.removeFirst() }
+        let subject: String
+        var divider: String?
+        switch parts.count {
+        case 0:
+            // Files straight inside the chosen folder: that folder is the subject.
+            guard rawParts.isEmpty, !isBackupFolder(rootName) else { return nil }
+            subject = rootName
+        case 1:
+            subject = parts[0]
+        default:
+            divider = parts[0]
+            subject = parts.dropFirst().joined(separator: " – ")
         }
-        if subjectName.lowercased() == "unfiled" { return nil }
-        if let existing = folders.first(where: { $0.name.compare(subjectName, options: .caseInsensitive) == .orderedSame }) {
-            return existing.id
+        if subject.compare("Unfiled", options: .caseInsensitive) == .orderedSame { return nil }
+        return ImportDestination(subject: subject, divider: divider)
+    }
+
+    /// The subject for a destination if it's already here. A subject of the same name in
+    /// another divider is a different subject.
+    private func existingSubject(for destination: ImportDestination?) -> UUID? {
+        guard let destination = destination else { return nil }
+        func same(_ a: String, _ b: String) -> Bool { a.compare(b, options: .caseInsensitive) == .orderedSame }
+        if let dividerName = destination.divider {
+            let dividerIDs = Set(dividers.filter { same($0.name, dividerName) }.map(\.id))
+            return folders.first { folder in
+                same(folder.name, destination.subject) && folder.dividerID.map { dividerIDs.contains($0) } == true
+            }?.id
         }
+        return folders.first { folder in
+            same(folder.name, destination.subject) && (folder.dividerID == nil || !dividers.contains { $0.id == folder.dividerID })
+        }?.id
+    }
+
+    /// The subject for a destination, made (with its divider) if it doesn't exist yet.
+    private func makeSubject(for destination: ImportDestination?, created: inout Int) -> UUID? {
+        guard let destination = destination else { return nil }
+        if let existing = existingSubject(for: destination) { return existing }
         var dividerID: UUID?
-        if let name = dividerName {
-            dividerID = dividers.first(where: { $0.name.compare(name, options: .caseInsensitive) == .orderedSame })?.id
+        if let name = destination.divider {
+            dividerID = dividers.first { $0.name.compare(name, options: .caseInsensitive) == .orderedSame }?.id
                 ?? addDivider(named: name)?.id
         }
-        guard let folder = addFolder(named: subjectName, dividerID: dividerID) else { return nil }
+        guard let folder = addFolder(named: destination.subject, dividerID: dividerID) else { return nil }
         created += 1
         return folder.id
     }

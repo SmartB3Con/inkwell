@@ -83,6 +83,12 @@ enum AppExporter {
                 "CFBundleTypeRole": "Editor",
                 "LSHandlerRank": "Owner",
                 "LSItemContentTypes": ["com.inkwellnotes.note"]
+            ],
+            [
+                "CFBundleTypeName": "Notability Note",
+                "CFBundleTypeRole": "Viewer",
+                "LSHandlerRank": "Alternate",
+                "LSItemContentTypes": ["com.gingerlabs.notability.note"]
             ]
         ]
         info["UTExportedTypeDeclarations"] = [
@@ -91,6 +97,14 @@ enum AppExporter {
                 "UTTypeDescription": "Inkwell Note",
                 "UTTypeConformsTo": ["public.data", "public.content"],
                 "UTTypeTagSpecification": ["public.filename-extension": ["inkwell"]]
+            ]
+        ]
+        info["UTImportedTypeDeclarations"] = [
+            [
+                "UTTypeIdentifier": "com.gingerlabs.notability.note",
+                "UTTypeDescription": "Notability Note",
+                "UTTypeConformsTo": ["public.data", "public.content"],
+                "UTTypeTagSpecification": ["public.filename-extension": ["note"]]
             ]
         ]
 

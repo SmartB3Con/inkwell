@@ -126,6 +126,16 @@ struct NoteMeta: Codable, Identifiable, Equatable {
     var pageSize: PageSizePreset
     var pages: [PageInfo]
     var objects: [PageObject]
+    /// Set on notes brought over from Notability, so importing again updates them in place.
+    var source: ImportSource? = nil
+}
+
+/// Where an imported note came from.
+struct ImportSource: Codable, Equatable {
+    /// "notability:<Notability's id for the note>", or "pdf:<file name>" for PDF backups.
+    var id: String
+    /// When that copy was last changed; only a newer copy replaces the note.
+    var modified: Date
 }
 
 /// A subject (Notability calls folders "subjects"). It can live inside a divider.

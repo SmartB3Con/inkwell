@@ -128,6 +128,15 @@ The full list of your instructions, kept up to date as new ones come in.
     - Notability backs up or exports as PDF; Inkwell imports the whole folder. Folders become subjects (and dividers). Names and dates are kept.
     - The handwriting is read with Vision so search finds it.
     - Notability's own .note format can't be read; send a sample if you want me to try.
+32c. 🔨 **Import Notability's own .note files (the "NTB" backup format), e.g. from a Dropbox backup** (7 Oct). Dropbox shows up in the Files picker once the Dropbox app is installed.
+    - Your words: "make sure the current file on the app overwrites any other files and make sure theres no problems of same file names if in different folders and also for the folders and dividers they should be auto imported like so just follow the same nesting rules" (7 Oct).
+    - The newest copy of a note wins. Notability can leave older backup copies; Inkwell matches them by the note's own Notability id and keeps only the newest.
+    - Importing again updates a note that changed in Notability. The old state stays in Version History. Notes that haven't changed are skipped.
+    - Two notes with the same name in different folders stay two separate notes.
+    - Folders become subjects and dividers with the same nesting rules as 32b.
+    - Handwriting comes over as real ink you can erase, move and keep writing with. Paper, PDF pages, pictures and text boxes come over too.
+    - Not brought over (Inkwell doesn't have them): typed maths, sticky notes, audio recordings.
+    - A lone .ntb file (with no .note copy next to it) is skipped for now.
 33. ✅ **Share to Inkwell from other apps**, in the installed app.
 34. ℹ️ **Inkwell in the main share-sheet row, "first", not just under More.**
     - iOS doesn't let apps choose their position.

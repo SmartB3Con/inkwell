@@ -1,30 +1,30 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Library → Import → Import from Notability. Notability's own .note files can't be read by
-/// other apps, so notes come over as PDFs (its auto-backup or export), folder by folder.
+/// Library → Import → Import from Notability: its auto-backup folder (Dropbox, iCloud Drive,
+/// Google Drive…) with .note files – or PDFs – folder by folder.
 struct NotabilityImportView: View {
     @ObservedObject var store: NoteStore
     /// Pick single PDF files instead (the normal importer).
     let onPickFiles: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var showFolderPicker = false
-    @State private var progress: (done: Int, total: Int)?
+    @State private var progress: (step: String, done: Int, total: Int)?
     @State private var result: NoteStore.FolderImportResult?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Your Notability notes come over as PDFs: every page, with your handwriting, highlights and images exactly as they look. You can keep writing on them in Inkwell, and their handwriting is read so search finds it.")
+                    Text("Your Notability notes come over as real Inkwell notes: your handwriting and highlighter stay ink you can erase, move and keep writing with, on the same paper or PDF pages, with pictures and text boxes where you put them. Handwriting is read so search finds it.")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
 
-                    step(1, "Get your notes out of Notability as PDFs",
-                         "Either: Notability › Settings › Auto-backup › choose iCloud Drive and set the file format to PDF. It makes a “Notability” folder with a folder for each subject.\n\nOr: in Notability's library, select notes › Share/Export › PDF › Save to Files, into a folder in iCloud Drive or On My iPad.")
+                    step(1, "Back up Notability",
+                         "Notability › Settings › Auto-backup › pick Dropbox, iCloud Drive or Google Drive, with the file format Note. It makes a “Notability” folder with a folder for each subject (in its divider). PDF backups work too.\n\nOr: in Notability's library, select notes › Share/Export › Note › Save to Files.")
 
                     step(2, "Choose that folder here",
-                         "Pick the “Notability” backup folder (or any folder of PDFs). Each folder becomes a subject – a folder inside a folder becomes a divider with that subject in it. Notes keep their names and dates, and notes you've already brought over are skipped, so you can run it again later.")
+                         "Pick the “Notability” folder (in Files, Dropbox shows up under Locations). Each folder becomes a subject, and a folder around it a divider – just like in Notability. Notes keep their names and dates; two notes with the same name in different folders stay two notes.\n\nRun it again whenever you like: notes already here are skipped, a note that changed in Notability is updated (the old version stays in Version History), and when Notability kept older copies of a note, the newest one is used.")
 
                     Button {
                         showFolderPicker = true
@@ -43,7 +43,7 @@ struct NotabilityImportView: View {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { onPickFiles() }
                     } label: {
-                        Text("Or pick individual PDF files…")
+                        Text("Or pick single .note or PDF files…")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
@@ -52,7 +52,7 @@ struct NotabilityImportView: View {
                     if let progress = progress {
                         VStack(spacing: 8) {
                             ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
-                            Text("Importing \(progress.done) of \(progress.total)…")
+                            Text(progress.total == 0 ? "Looking for notes…" : "\(progress.step) \(progress.done) of \(progress.total)…")
                                 .font(.footnote)
                                 .foregroundColor(.secondary)
                         }
@@ -77,10 +77,10 @@ struct NotabilityImportView: View {
         .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { picked in
             guard case .success(let urls) = picked, let url = urls.first else { return }
             result = nil
-            progress = (0, 0)
+            progress = ("Looking in", 0, 0)
             Task { @MainActor in
-                let outcome = await store.importFolder(url) { done, total in
-                    progress = (done, total)
+                let outcome = await store.importFolder(url) { step, done, total in
+                    progress = (step, done, total)
                 }
                 progress = nil
                 result = outcome
@@ -112,14 +112,24 @@ struct NotabilityImportView: View {
                   systemImage: "checkmark.circle.fill")
                 .font(.headline)
                 .foregroundColor(.green)
+            if result.updated > 0 {
+                Text(result.updated == 1 ? "1 note had changed in Notability and was updated." : "\(result.updated) notes had changed in Notability and were updated.")
+            }
             if result.subjects > 0 {
                 Text(result.subjects == 1 ? "1 new subject made." : "\(result.subjects) new subjects made.")
             }
             if result.alreadyHere > 0 {
-                Text("\(result.alreadyHere) were already in Inkwell, so they were skipped.")
+                Text(result.alreadyHere == 1 ? "1 was already up to date in Inkwell." : "\(result.alreadyHere) were already up to date in Inkwell.")
             }
-            if result.notabilityFiles > 0 {
-                Text("\(result.notabilityFiles) Notability .note files were skipped – only Notability can open those. Set the backup format to PDF (step 1) and import again.")
+            if result.olderCopies > 0 {
+                Text(result.olderCopies == 1 ? "1 older backup copy of a note was skipped (the newest copy was used)." : "\(result.olderCopies) older backup copies of notes were skipped (the newest copy of each was used).")
+            }
+            if result.bundlesOnly > 0 {
+                Text(result.bundlesOnly == 1 ? "1 .ntb file had no .note copy next to it, so it was skipped." : "\(result.bundlesOnly) .ntb files had no .note copy next to them, so they were skipped.")
+            }
+            if !result.leftOut.isEmpty {
+                Text("Not brought over (Inkwell doesn't have them): " + result.leftOut.joined(separator: ", ") + ".")
+                    .foregroundColor(.secondary)
             }
             if !result.failed.isEmpty {
                 Text("Couldn't read: " + result.failed.joined(separator: ", "))

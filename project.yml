@@ -57,12 +57,22 @@ targets:
             CFBundleTypeRole: Editor
             LSHandlerRank: Owner
             LSItemContentTypes: [com.inkwellnotes.note]
+          - CFBundleTypeName: Notability Note
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.gingerlabs.notability.note]
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: com.inkwellnotes.note
             UTTypeDescription: Inkwell Note
             UTTypeConformsTo: [public.data, public.content]
             UTTypeTagSpecification:
               public.filename-extension: [inkwell]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.gingerlabs.notability.note
+            UTTypeDescription: Notability Note
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [note]
     settings:
       base:
         PRODUCT_NAME: Inkwell

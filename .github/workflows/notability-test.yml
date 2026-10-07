@@ -1,0 +1,74 @@
+name: Check the Notability importer
+
+# Reads sample Notability .note files with the app's own reader and checks what comes out
+# (pages, ink, pictures, text, the files written for the note), then reads hundreds of damaged
+# copies to make sure a bad file can't crash Inkwell. Runs in the iOS simulator.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'Inkwell.swiftpm/Services/Notability*.swift'
+      - 'Inkwell.swiftpm/Services/PaperRenderer.swift'
+      - 'Inkwell.swiftpm/Ink/InkModel.swift'
+      - 'Inkwell.swiftpm/Model/Models.swift'
+      - 'tools/notability-test/**'
+      - '.github/workflows/notability-test.yml'
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Get the sample notes
+        run: |
+          mkdir -p samples
+          # Synthetic notes from the inkvault project's tests (downloaded, not kept in this repo).
+          base=https://raw.githubusercontent.com/anthonytw/sempere/main/Tests/CLITests/Fixtures
+          for name in synthetic synthetic-gaps synthetic-attachments synthetic-text-audio; do
+            curl -fsSL "$base/$name.note" -o "samples/$name.note" || echo "::warning::couldn't download $name.note"
+          done
+          cp tools/notability-test/fixtures/mixed.note samples/
+          # The same note as an unzipped package folder.
+          mkdir -p samples/mixed-package.note
+          unzip -q samples/mixed.note -d samples/mixed-package.note
+          ls -la samples
+
+      - name: Build the checker
+        run: |
+          xcrun --sdk iphonesimulator swiftc \
+            -target arm64-apple-ios17.0-simulator \
+            -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+            -Onone -g \
+            tools/notability-test/main.swift \
+            Inkwell.swiftpm/Services/NotabilityNote.swift \
+            Inkwell.swiftpm/Services/NotabilityImporter.swift \
+            Inkwell.swiftpm/Services/PaperRenderer.swift \
+            Inkwell.swiftpm/Ink/InkModel.swift \
+            Inkwell.swiftpm/Model/Models.swift \
+            -o nbtest
+
+      - name: Start a simulator
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, items in sorted(devices.items(), reverse=True) if "iOS" in runtime
+                     for d in items if "iPhone" in d["name"]))')
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+
+      - name: Run the checks
+        run: |
+          args=()
+          for pair in synthetic:synthetic gaps:synthetic-gaps attachments:synthetic-attachments \
+                      text-audio:synthetic-text-audio mixed:mixed mixed-package:mixed-package; do
+            name=${pair%%:*}; file=samples/${pair#*:}.note
+            [ -e "$file" ] && args+=("$name=$PWD/$file")
+          done
+          set -o pipefail
+          xcrun simctl spawn "$UDID" "$PWD/nbtest" "${args[@]}" 2>&1 | tee checks.log
+          grep -q "All checks passed" checks.log

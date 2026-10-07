@@ -210,7 +210,7 @@ struct LibraryView: View {
         }
         .fileImporter(
             isPresented: $showImporter,
-            allowedContentTypes: [.pdf, .image, .data],
+            allowedContentTypes: [.pdf, .image, .data, .package] + NoteStore.notabilityTypes,
             allowsMultipleSelection: true
         ) { result in
             switch result {
