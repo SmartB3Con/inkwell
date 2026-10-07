@@ -923,7 +923,7 @@ enum NotabilityReader {
                 func be(_ i: Int) -> Double { Double(UInt32(bytes[i]) << 24 | UInt32(bytes[i + 1]) << 16 | UInt32(bytes[i + 2]) << 8 | UInt32(bytes[i + 3])) }
                 let w = be(16), h = be(20)
                 guard w >= 40, h > 0 else { continue }
-                let standard = [21.0 / 16, 11 / 8.5, 8.5 / 11, 297.0 / 210, 210.0 / 297, 4.0 / 3, 3.0 / 4, 16.0 / 9, 9.0 / 16, 1]
+                let standard: [Double] = [1.3125, 11.0 / 8.5, 8.5 / 11.0, 297.0 / 210.0, 210.0 / 297.0, 4.0 / 3.0, 0.75, 16.0 / 9.0, 9.0 / 16.0, 1.0]
                 if let snapped = standard.first(where: { abs(h - w * $0) <= 2 }) { return snapped }
                 let aspect = (h + 0.5) / w
                 return aspect > 1.0 / 16 && aspect < 16 ? aspect : nil
