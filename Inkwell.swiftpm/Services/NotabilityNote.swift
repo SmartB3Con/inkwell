@@ -1069,15 +1069,17 @@ enum NotabilityReader {
                     }
                 }
                 let transform = plain.array(plain.get(group, "transform")).compactMap { plain.number($0) }
-                if transform.count >= 6 {
+                // A damaged transform is left out rather than throwing the ink off the page.
+                if transform.count >= 6, transform[0..<4].allSatisfy({ $0.isFinite && abs($0) <= 1_000 }),
+                   transform[4..<6].allSatisfy({ $0.isFinite && abs($0) <= 1e8 }) {
                     let t = CGAffineTransform(a: transform[0], b: transform[1], c: transform[2], d: transform[3], tx: transform[4], ty: transform[5])
-                    let widthScale = max(0.01, hypot(transform[0], transform[1]))
+                    let widthScale = min(1_000, max(0.01, hypot(transform[0], transform[1])))
                     for index in members.indices {
                         members[index].points = members[index].points.map { $0.applying(t) }
                         members[index].width *= widthScale
                     }
                 }
-                curves += members
+                curves += members.filter { $0.points.allSatisfy { abs($0.x) < 1e9 && abs($0.y) < 1e9 } }
             }
             return curves
         }
@@ -1241,7 +1243,7 @@ enum NotabilityReader {
                 }
                 let point = CGPoint(x: double(cursor), y: double(cursor + 8))
                 cursor += 16
-                return point.x.isFinite && point.y.isFinite ? point : nil
+                return abs(point.x) < 1e9 && abs(point.y) < 1e9 ? point : nil
             }
             var paths: [[CGPoint]] = []
             var current: [CGPoint] = []
@@ -1295,7 +1297,8 @@ enum NotabilityReader {
                     let f0 = s < curve.fractional.count ? curve.fractional[s] : 1
                     let f1 = s + 1 < curve.fractional.count ? curve.fractional[s + 1] : f0
                     let length = hypot(c1.x - p0.x, c1.y - p0.y) + hypot(c2.x - c1.x, c2.y - c1.y) + hypot(p3.x - c2.x, p3.y - c2.y)
-                    let steps = max(1, min(16, Int((length / 1.5).rounded(.up))))
+                    let wanted = (length / 1.5).rounded(.up)
+                    let steps = wanted.isFinite ? max(1, Int(min(16, wanted))) : 1
                     for step in 1...steps {
                         let t = CGFloat(step) / CGFloat(steps)
                         samples.append((cubic(p0, c1, c2, p3, t), f0 + (f1 - f0) * Float(t)))
@@ -1307,6 +1310,7 @@ enum NotabilityReader {
                 }
             }
 
+            let curveWidth = curve.width.isFinite && curve.width > 0 ? min(curve.width, 2_000) : 1.4
             let highlighter = isHighlighter(curve)
             let kind: InkKind = highlighter ? .highlighter : (curve.style == 5 ? .pencil : .pen)
             let color = UInt32(curve.rgba.0) << 16 | UInt32(curve.rgba.1) << 8 | UInt32(curve.rgba.2)
@@ -1329,7 +1333,7 @@ enum NotabilityReader {
             var result: [(page: Int, stroke: InkStroke)] = []
             for run in runs {
                 let scale = Float(self.scale(onPage: run.page))
-                let base = Float(curve.width) * scale
+                let base = Float(curveWidth) * scale
                 var width: Float
                 var pressures: [Float]
                 switch kind {
@@ -1403,7 +1407,9 @@ enum NotabilityReader {
             var frame = CGRect(origin: topLeft, size: CGSize(width: sizeValue.x * scale, height: sizeValue.y * scale))
             frame.size = limited(frame.size, onPage: page)
 
-            let rotation = CGFloat(archive.number(archive.get(object, "rotationDegrees")) ?? 0)
+            var rotation = CGFloat(archive.number(archive.get(object, "rotationDegrees")) ?? 0)
+            if !rotation.isFinite { rotation = 0 }
+            rotation = rotation.truncatingRemainder(dividingBy: 2 * .pi)
             let flipX = archive.bool(archive.get(object, "isFlippedHorizontal"))
             let flipY = archive.bool(archive.get(object, "isFlippedVertical"))
             var output: Data?
@@ -1535,7 +1541,7 @@ enum NotabilityReader {
 
             for line in lines {
                 let width = max(100, pages[min(pageIndex, pages.count - 1)].size.width - 72)
-                let perLine = max(1, Int(width / (fontSize * 0.5)))
+                let perLine = max(1, Int(min(100_000, width / (fontSize * 0.5))))
                 let height = CGFloat(max(1, (line.count + perLine - 1) / perLine)) * lineHeight
                 let available = pages[min(pageIndex, pages.count - 1)].size.height - 72
                 if used + height > available, !chunk.isEmpty {

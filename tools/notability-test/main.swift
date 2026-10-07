@@ -9,7 +9,10 @@ import Foundation
 import UIKit
 import PDFKit
 
+setvbuf(stdout, nil, _IONBF, 0)   // a crash mustn't swallow what was printed before it
 var failures = 0
+/// Where the damaged file being read is kept (so a crash can be repeated). Set by the workflow.
+let keepFolder = ProcessInfo.processInfo.environment["NBTEST_OUT"].map { URL(fileURLWithPath: $0, isDirectory: true) }
 
 func check(_ ok: Bool, _ what: @autoclosure () -> String) {
     if ok {
@@ -160,12 +163,13 @@ func expectSharedInk(_ note: NotabilityNote, secondPageTop: Double) {
     check(note.paperStyle == .dotted && near(note.paperSpacing ?? 0, 18, 0.01), "dotted paper, 18 pt apart")
 }
 
-func expect(_ name: String, _ note: NotabilityNote) {
+func expect(_ name: String, _ note: NotabilityNote, path: String) {
     switch name {
     case "synthetic":
         expectInfo(note, title: "Synthetic note", uuid: "5A1E0000-0000-4000-8000-000000000001", subject: "Fixtures", modified: 700_000_060)
-        expectPages(note, [(paper, false, 3, 0, 0), (paper, false, 1, 0, 0)])
+        expectPages(note, [(paper, false, 3, 0, 1), (paper, false, 1, 0, 0)])
         expectSharedInk(note, secondPageTop: 940.8)
+        check(note.pages.first?.texts.first?.text == "typed words", "typed text on page 1")
         check(note.leftOut.isEmpty, "nothing left out")
 
     case "gaps":
@@ -175,7 +179,13 @@ func expect(_ name: String, _ note: NotabilityNote) {
 
     case "attachments":
         let letter = CGSize(width: 612, height: 792)
-        expectPages(note, [(letter, true, 3, 1, note.pages.first?.texts.count ?? 0), (letter, true, 1, 0, 0)])
+        let photo = NotabilityPackage(url: URL(fileURLWithPath: path))?.read("Images/5B0A-photo.jpg")
+        let opens = photo.flatMap { UIImage(data: $0) } != nil
+        print("  (the sample photo: \(photo?.count ?? 0) bytes, \(opens ? "iOS opens it" : "iOS can't open it – it has no Huffman tables"))")
+        expectPages(note, [(letter, true, 3, opens ? 1 : 0, note.pages.first?.texts.count ?? 0), (letter, true, 1, 0, 0)])
+        if !opens {
+            check(note.leftOut.contains("some pictures"), "says a picture couldn't be brought over")
+        }
         expectSharedInk(note, secondPageTop: 928)
         if let picture = note.pages.first?.images.first {
             let (x, y) = pt(40, 300)
@@ -193,7 +203,7 @@ func expect(_ name: String, _ note: NotabilityNote) {
     case "mixed", "mixed-package":
         expectInfo(note, title: "Mixed fixture", uuid: "ABCDEF00-0000-5000-8000-000000000042", subject: "Biology", modified: 700_001_000)
         let landscape = CGSize(width: 792, height: 612)
-        expectPages(note, [(landscape, true, 3, 0, 1), (paper, false, 5, 1, 0)])
+        expectPages(note, [(landscape, true, 3, 1, 1), (paper, false, 5, 1, 0)])
         check(note.paperStyle == .lined && near(note.paperSpacing ?? 0, CGFloat(18.8 * s), 0.01), "lined paper, \(f(CGFloat(18.8 * s))) pt apart")
         check(note.leftOut.isEmpty, "nothing left out (\(note.leftOut))")
         guard note.pages.count == 2 else { return }
@@ -215,6 +225,13 @@ func expect(_ name: String, _ note: NotabilityNote) {
         check(two.strokes.contains { $0.color == 0xFF0000 && near($0.points.first, lx, ly) }, "shape-tool line")
         check(two.strokes.contains { $0.color == 0x0000FF && $0.points.count > 40 }, "shape-tool circle")
 
+        if let photo = one.images.first {
+            let (x, y) = pt(400, 100, scale: wide)
+            check(near(photo.frame.minX, x) && near(photo.frame.minY, y)
+                  && near(photo.frame.width, CGFloat(100 * wide)) && near(photo.frame.height, CGFloat(50 * wide)),
+                  "photo at (\(f(x)), \(f(y))), shown at half size")
+            check(photo.data.starts(with: [0xFF, 0xD8]), "photo kept as the original JPEG")
+        }
         if let box = one.texts.first {
             let (tx, ty) = pt(60, 300, scale: wide)
             check(near(box.frame.minX, tx) && near(box.frame.minY, ty), "text box at (\(f(tx)), \(f(ty)))")
@@ -275,6 +292,10 @@ func fuzz(_ path: String, rounds: Int) {
             bytes = Array(bytes.prefix(Int(mixer.next() % UInt64(bytes.count))))
         }
         try? Data(bytes).write(to: folder.appendingPathComponent("Session.plist"))
+        if let keep = keepFolder {
+            try? Data(bytes).write(to: keep.appendingPathComponent("last-damaged-Session.plist"))
+        }
+        if round % 100 == 0 { print("  …round \(round)") }
         if let damaged = NotabilityPackage(url: folder),
            let note = try? NotabilityReader.read(damaged, info: NotabilityInfo(package: damaged), fallbackTitle: "fuzz") {
             readable += 1
@@ -293,6 +314,9 @@ func fuzz(_ path: String, rounds: Int) {
             }
             if round % 5 == 4 { bytes = Array(bytes.prefix(Int(mixer.next() % UInt64(bytes.count)))) }
             try? Data(bytes).write(to: file)
+            if let keep = keepFolder {
+                try? Data(bytes).write(to: keep.appendingPathComponent("last-damaged.note"))
+            }
             if let damaged = NotabilityPackage(url: file) {
                 _ = try? NotabilityReader.read(damaged, info: NotabilityInfo(package: damaged), fallbackTitle: "fuzz")
             }
@@ -321,7 +345,7 @@ for argument in CommandLine.arguments.dropFirst() {
     print("\n== \(name): \((path as NSString).lastPathComponent)")
     guard let note = load(path) else { continue }
     describe(note)
-    expect(name, note)
+    expect(name, note, path: path)
     checkStaging(note)
     if name == "mixed" || name == "attachments" {
         fuzz(path, rounds: 400)

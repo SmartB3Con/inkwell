@@ -69,6 +69,17 @@ jobs:
             name=${pair%%:*}; file=samples/${pair#*:}.note
             [ -e "$file" ] && args+=("$name=$PWD/$file")
           done
+          mkdir -p kept
           set -o pipefail
-          xcrun simctl spawn "$UDID" "$PWD/nbtest" "${args[@]}" 2>&1 | tee checks.log
+          SIMCTL_CHILD_NBTEST_OUT="$PWD/kept" xcrun simctl spawn "$UDID" "$PWD/nbtest" "${args[@]}" 2>&1 | tee checks.log
           grep -q "All checks passed" checks.log
+
+      - name: Keep the file that broke it
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notability-test-failure
+          path: |
+            kept
+            checks.log
+          retention-days: 14

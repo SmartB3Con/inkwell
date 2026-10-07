@@ -113,6 +113,16 @@ def tiny_png(w, h):
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+def tiny_jpeg(w, h):
+    """A real camera-style JPEG (needs Pillow): blue with a white band."""
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (w, h), (30, 90, 200))
+    ImageDraw.Draw(image).rectangle([0, h // 3, w, 2 * h // 3], fill=(255, 255, 255))
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=85)
+    return out.getvalue()
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     a = Archive()
@@ -172,6 +182,14 @@ def main():
                   rotationDegrees=0.5,
                   figure=a.obj("Figure", FigureBackgroundObjectKey=a.obj("ImageObject",
                       kImageObjectSnapshotKey=a.obj("GLSnapshot", relativePath=a.string("Images/Image .png")))))
+    # A JPEG on the PDF page, placed by documentContentOrigin only, shown at half size.
+    photo = a.obj("ImageMediaObject",
+                  documentContentOrigin=a.string("{400.0, 100.0}"),
+                  unscaledContentSize=a.string("{200.0, 100.0}"),
+                  contentScale=0.5,
+                  figure=a.obj("Figure", FigureBackgroundObjectKey=a.obj("ImageObject",
+                      kImageObjectSnapshotKey=a.obj("ImageSnapshot", relativePath=a.string("Images/photo.jpg")),
+                      rect=a.string("{{0, 0}, {0, 0}}"))))
     box_text = a.dict({"stringKey": a.string("Box text\nsecond line"),
                        "subRangesKey": a.array([a.dict({
                            "subRangeRangeKey": a.string("{0, 20}"),
@@ -186,7 +204,7 @@ def main():
                  reflowState=a.obj("NBReflowStateLocked", pageWidthInDocumentCoordsKey=W),
                  pageLayoutArray=layout,
                  pdfFiles=a.array([pdf_file]),
-                 mediaObjects=a.array([image, box]),
+                 mediaObjects=a.array([image, photo, box]),
                  attributedString=a.dict({"stringKey": a.string("\n\n")}),
                  **{"Handwriting Overlay": overlay})
     attrs = a.obj("PaperAttributes", paperIdentifier=a.string("Legacy:13"), paperSize=a.string("letter"),
@@ -212,6 +230,7 @@ def main():
         z.writestr("Mixed fixture/metadata.plist", metadata)
         z.writestr("Mixed fixture/PDFs/" + pdf_name, tiny_pdf(792, 612))
         z.writestr(zipfile.ZipInfo("Mixed fixture/Images/Image .png"), tiny_png(24, 12))
+        z.writestr("Mixed fixture/Images/photo.jpg", tiny_jpeg(200, 100))
     print("wrote", os.path.join(OUT, "mixed.note"), "pdf slot", pdf_slot)
 
 
