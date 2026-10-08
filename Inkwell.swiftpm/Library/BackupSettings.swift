@@ -53,6 +53,13 @@ struct BackupSection: View {
                 Label("Restore from a Backup…", systemImage: "arrow.down.doc")
             }
             .disabled(backup.isWorking)
+            if let progress = backup.progress {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(progress)
+                        .foregroundColor(.secondary)
+                }
+            }
 
             Button {
                 backup.exportArchive { url in
@@ -66,7 +73,7 @@ struct BackupSection: View {
         } header: {
             Text("Keep Your Notes Safe")
         } footer: {
-            Text("Your notes live inside Inkwell on this iPad. Installing an update over the top keeps them – never delete the app to update it. Pick a folder in iCloud Drive and every new or changed note is copied there when you close it and when you leave the app. On a new iPad, install Inkwell and tap Restore from a Backup. Your notes are also in the Files app: On My iPad › Inkwell. Build \(BuildInfo.label).")
+            Text("Your notes live inside Inkwell on this iPad. Installing an update over the top keeps them – never delete the app to update it. Pick a folder in iCloud Drive and every new or changed note is copied there when you close it and when you leave the app. On a new iPad, install Inkwell and tap Restore from a Backup. Restore also brings over Notability notes: pick their backup folder (Dropbox, iCloud Drive…). Your notes are also in the Files app: On My iPad › Inkwell. Build \(BuildInfo.label).")
         }
         .fileImporter(isPresented: $showPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
             guard case .success(let urls) = result, let url = urls.first else { return }

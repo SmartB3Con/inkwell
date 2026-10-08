@@ -328,11 +328,6 @@ struct ToolboxButton: View {
         .popover(isPresented: $showSettings) {
             ToolSettingsView(tools: tools, tool: tool)
         }
-        .onChange(of: tools.settingsRequest) { requested in
-            guard requested else { return }
-            if isSelected && tool.hasSettings { showSettings = true }
-            DispatchQueue.main.async { tools.settingsRequest = false }
-        }
     }
 
     private var indicatorColor: Color {

@@ -739,7 +739,10 @@ final class NoteStore: ObservableObject {
         defer { if scoped { root.stopAccessingSecurityScopedResource() } }
 
         var result = FolderImportResult()
-        let found = await Task.detached(priority: .userInitiated) { Self.findImportableFiles(in: root) }.value
+        let found = await Task.detached(priority: .userInitiated) {
+            // A coordinated read makes Dropbox / iCloud Drive fetch what's in the folder first.
+            Self.readCoordinated(root) { Self.findImportableFiles(in: $0) } ?? Self.findImportableFiles(in: root)
+        }.value
         result.bundlesOnly = found.bundlesOnly
         let rootName = root.lastPathComponent
 
@@ -1084,6 +1087,11 @@ final class NoteStore: ObservableObject {
                 continue
             }
             let real = url.deletingLastPathComponent().appendingPathComponent(name)
+            // An Inkwell note (e.g. an Inkwell backup in the same folder) isn't a Notability note.
+            if FileManager.default.fileExists(atPath: url.appendingPathComponent("note.json").path) {
+                enumerator.skipDescendants()
+                continue
+            }
             let parts = Array(real.deletingLastPathComponent().standardizedFileURL.pathComponents.dropFirst(rootParts.count))
             switch real.pathExtension.lowercased() {
             case "pdf":

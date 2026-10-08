@@ -53,41 +53,9 @@ struct InkPreset: Codable, Equatable {
     var penStyle: PenStyle { PenStyle(rawValue: style) ?? .ballpoint }
 }
 
-enum DoubleTapAction: String, CaseIterable, Identifiable, Codable {
-    case previousTool, eraser, colors, system, off
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .previousTool: return "Switch to Previous Tool"
-        case .eraser: return "Switch to Eraser"
-        case .colors: return "Show Colours"
-        case .system: return "Follow System Setting"
-        case .off: return "Off"
-        }
-    }
-}
-
 /// The parts of a Pencil Pro squeeze UIKit reports.
 enum PencilSqueezePhase {
     case began, ended, cancelled
-}
-
-enum SqueezeAction: String, CaseIterable, Identifiable, Codable {
-    case toggleEraser, holdToErase, previousTool, colors, off
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .toggleEraser: return "Toggle Eraser"
-        case .holdToErase: return "Hold to Erase"
-        case .previousTool: return "Switch to Previous Tool"
-        case .colors: return "Show Colours"
-        case .off: return "Off"
-        }
-    }
 }
 
 /// Current tool, presets and Pencil / ink preferences. Persisted between launches.
@@ -119,14 +87,8 @@ final class ToolState: ObservableObject {
     @Published var fingerDrawing = false { didSet { persist() } }
     @Published var undoGestures = true { didSet { persist() } }
     @Published var autoAddPages = true { didSet { persist() } }
-    @Published var doubleTapAction: DoubleTapAction = .previousTool { didSet { persist() } }
-    @Published var squeezeAction: SqueezeAction = .toggleEraser { didSet { persist() } }
-
-    /// Set by a Pencil gesture to open the colour popover of the current tool.
-    @Published var settingsRequest = false
 
     private(set) var previousTool: EditorTool = .eraser
-    private var toolBeforeSqueeze: EditorTool?
     /// A squeeze has started and we're waiting for you to let go.
     private var squeezeDown = false
     /// The squeeze was acted on before its release arrived (see `handleSqueeze`).
@@ -159,8 +121,6 @@ final class ToolState: ObservableObject {
         var shapeRecognition: Bool
         var fingerDrawing: Bool
         var undoGestures: Bool
-        var doubleTapAction: DoubleTapAction
-        var squeezeAction: SqueezeAction
         var autoAddPages: Bool?   // optional so settings saved by older versions still load
     }
 
@@ -178,8 +138,6 @@ final class ToolState: ObservableObject {
         shapeRecognition = stored.shapeRecognition
         fingerDrawing = stored.fingerDrawing
         undoGestures = stored.undoGestures
-        doubleTapAction = stored.doubleTapAction
-        squeezeAction = stored.squeezeAction
         autoAddPages = stored.autoAddPages ?? true
     }
 
@@ -189,7 +147,7 @@ final class ToolState: ObservableObject {
             partialEraser: partialEraser, eraserSizeIndex: eraserSizeIndex,
             pressureSensitivity: pressureSensitivity, predictiveInk: predictiveInk,
             shapeRecognition: shapeRecognition, fingerDrawing: fingerDrawing,
-            undoGestures: undoGestures, doubleTapAction: doubleTapAction, squeezeAction: squeezeAction,
+            undoGestures: undoGestures,
             autoAddPages: autoAddPages
         )
         if let data = try? JSONEncoder().encode(stored) {
@@ -273,119 +231,45 @@ final class ToolState: ObservableObject {
 
     // MARK: Apple Pencil gestures
 
-    func switchToPrevious() {
-        let target = previousTool == tool ? EditorTool.pen : previousTool
-        tool = target
-    }
-
-    /// Eraser on (remembering your tool) or back to that tool.
-    private func flipEraser() {
-        if tool == .eraser {
-            let back = toolBeforeSqueeze ?? (previousTool == .eraser ? .pen : previousTool)
-            tool = back == .eraser ? .pen : back
-            toolBeforeSqueeze = nil
-        } else {
-            toolBeforeSqueeze = tool
-            tool = .eraser
-        }
+    /// Double-tap: back to the tool you used before this one (and again to come back).
+    func handleDoubleTap() {
+        tool = previousTool == tool ? .pen : previousTool
         announce(tool)
     }
 
+    /// Squeeze: the eraser, or back from the eraser to the tool you had before it. Nothing else.
     func toggleEraser() {
         if tool == .eraser {
             tool = previousTool == .eraser ? .pen : previousTool
         } else {
             tool = .eraser
         }
+        announce(tool)
     }
 
-    func handleDoubleTap() {
-        defer { if doubleTapAction != .colors && doubleTapAction != .off { announce(tool) } }
-        switch doubleTapAction {
-        case .previousTool:
-            switchToPrevious()
-        case .eraser:
-            toggleEraser()
-        case .colors:
-            settingsRequest = true
-        case .off:
-            break
-        case .system:
-            switch UIPencilInteraction.preferredTapAction {
-            case .switchEraser: toggleEraser()
-            case .switchPrevious: switchToPrevious()
-            case .showColorPalette, .showInkAttributes: settingsRequest = true
-            default: break
-            }
-        }
-    }
-
-    /// A squeeze is one gesture, however long it lasts, and – as Apple recommends – it acts when
-    /// you let go:
-    /// - Toggle Eraser: every squeeze flips between the eraser and the tool you were using
-    /// - Hold to Erase: the eraser only while you hold the squeeze
-    /// If the release never arrives (or you keep squeezing), the squeeze still counts after 1 s,
-    /// and the late release is then ignored – so each squeeze always acts exactly once.
+    /// Each squeeze toggles the eraser exactly once, when you let go. iPadOS sometimes reports
+    /// the end of a squeeze as "cancelled", and sometimes not at all: both still count (the
+    /// second after 1 s), and a late "let go" after that is ignored.
     func handleSqueeze(_ phase: PencilSqueezePhase) {
-        switch squeezeAction {
-        case .toggleEraser, .previousTool, .colors:
-            switch phase {
-            case .began:
-                squeezeDown = true
-                squeezeDoneEarly = false
-                squeezeFallback?.cancel()
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self = self, self.squeezeDown else { return }
-                    self.squeezeDown = false
-                    self.squeezeDoneEarly = true
-                    self.performSqueeze()
-                }
-                squeezeFallback = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
-            case .ended:
-                squeezeFallback?.cancel()
-                squeezeDown = false
-                if squeezeDoneEarly {
-                    squeezeDoneEarly = false
-                } else {
-                    performSqueeze()
-                }
-            case .cancelled:
-                squeezeFallback?.cancel()
-                squeezeDown = false
-                squeezeDoneEarly = false
+        switch phase {
+        case .began:
+            squeezeDown = true
+            squeezeDoneEarly = false
+            squeezeFallback?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.squeezeDown else { return }
+                self.squeezeDown = false
+                self.squeezeDoneEarly = true
+                self.toggleEraser()
             }
-        case .holdToErase:
-            switch phase {
-            case .began:
-                if tool != .eraser {
-                    toolBeforeSqueeze = tool
-                    tool = .eraser
-                    announce(.eraser)
-                }
-            case .ended, .cancelled:
-                if let restore = toolBeforeSqueeze {
-                    tool = restore
-                    toolBeforeSqueeze = nil
-                    announce(restore)
-                }
-            }
-        case .off:
-            break
-        }
-    }
-
-    private func performSqueeze() {
-        switch squeezeAction {
-        case .toggleEraser:
-            flipEraser()
-        case .previousTool:
-            switchToPrevious()
-            announce(tool)
-        case .colors:
-            settingsRequest = true
-        case .holdToErase, .off:
-            break
+            squeezeFallback = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+        case .ended, .cancelled:
+            squeezeFallback?.cancel()
+            let acted = squeezeDoneEarly
+            squeezeDown = false
+            squeezeDoneEarly = false
+            if !acted { toggleEraser() }
         }
     }
 }

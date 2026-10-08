@@ -17,6 +17,8 @@ final class BackupManager: ObservableObject {
     @Published private(set) var lastBackup: Date?
     @Published private(set) var isWorking = false
     @Published var message: String?
+    /// What a long restore is doing ("Importing 3 of 40…").
+    @Published private(set) var progress: String?
     @Published var automatic: Bool {
         didSet { UserDefaults.standard.set(automatic, forKey: Keys.automatic) }
     }
@@ -204,48 +206,121 @@ final class BackupManager: ObservableObject {
 
     // MARK: Restoring
 
-    /// Brings notes back from a backup: the "Inkwell Backup" folder (or the folder it's in, or an
-    /// unzipped "Export Everything" archive). Notes you have already are only replaced by newer copies.
+    /// Brings notes back from a folder you pick. It can hold an Inkwell backup (the "Inkwell
+    /// Backup" folder, the folder it's in, or an unzipped "Export Everything" archive),
+    /// Notability notes (a Notability backup from Dropbox, iCloud Drive…), or both. Notes you have
+    /// already are only replaced by newer copies.
     func restore(from picked: URL) {
         isWorking = true
+        progress = "Opening the folder…"
         let destination = Self.libraryRoot
         queue.async {
-            let result = Self.restoreFiles(from: picked, into: destination)
+            let outcome = Self.restoreFiles(from: picked, into: destination)
             DispatchQueue.main.async {
-                self.isWorking = false
-                switch result {
-                case .success(let count):
-                    self.library?.reloadFromDisk()
-                    self.message = count == 0
-                        ? "Everything in that backup is already here."
-                        : (count == 1 ? "Restored 1 note." : "Restored \(count) notes.")
-                case .failure(let error):
-                    self.message = error.localizedDescription
-                }
+                self.finishRestore(outcome, picked: picked)
             }
         }
     }
 
-    private struct RestoreError: LocalizedError {
-        var errorDescription: String? {
-            "That folder doesn't contain an Inkwell backup. Choose the “Inkwell Backup” folder (or the folder it's in)."
+    private struct RestoreOutcome {
+        var found = FolderSurvey()
+        var restored = 0
+        var error: Error?
+    }
+
+    /// What's in a picked folder.
+    private struct FolderSurvey {
+        /// The folder holding Notes/ (an Inkwell backup).
+        var backup: URL?
+        /// Notability .note files and PDFs (outside an Inkwell backup).
+        var notabilityFiles = 0
+        /// Notability .ntb files.
+        var bundles = 0
+        /// What's at the top of the folder, to say what was found when it isn't a backup.
+        var contents: [String] = []
+    }
+
+    private func finishRestore(_ outcome: RestoreOutcome, picked: URL) {
+        if outcome.restored > 0 { library?.reloadFromDisk() }
+        var parts: [String] = []
+        if outcome.found.backup != nil {
+            parts.append(outcome.restored == 0
+                ? "Everything in your Inkwell backup is already here."
+                : (outcome.restored == 1 ? "Restored 1 note from your Inkwell backup." : "Restored \(outcome.restored) notes from your Inkwell backup."))
+        }
+        if let error = outcome.error {
+            parts.append("Something went wrong: \(error.localizedDescription)")
+        }
+
+        guard outcome.found.notabilityFiles > 0, let library = library else {
+            if outcome.found.backup == nil && outcome.error == nil {
+                parts.append(Self.nothingFound(outcome.found, folder: picked.lastPathComponent))
+            }
+            isWorking = false
+            progress = nil
+            message = parts.joined(separator: "\n\n")
+            return
+        }
+
+        progress = "Looking for Notability notes…"
+        let before = parts
+        Task { @MainActor in
+            let result = await library.importFolder(picked) { step, done, total in
+                self.progress = total == 0 ? "Looking for Notability notes…" : "\(step) \(done) of \(total)…"
+            }
+            self.isWorking = false
+            self.progress = nil
+            self.message = (before + [Self.describe(result)]).joined(separator: "\n\n")
         }
     }
 
-    private static func restoreFiles(from picked: URL, into library: URL) -> Result<Int, Error> {
+    private static func nothingFound(_ found: FolderSurvey, folder: String) -> String {
+        var text = "There's no Inkwell backup and no Notability notes in “\(folder)”."
+        if found.bundles > 0 {
+            text += " It has \(found.bundles) Notability .ntb file\(found.bundles == 1 ? "" : "s"), which Inkwell can't read yet: in Notability › Settings › Auto-backup, set the file format to Note, back up again and pick the folder again."
+        } else if found.contents.isEmpty {
+            text += " It looks empty. If it's in Dropbox, open it once in the Files app so it downloads, then try again."
+        } else {
+            text += " It has: " + found.contents.joined(separator: ", ") + "."
+        }
+        return text
+    }
+
+    private static func describe(_ result: NoteStore.FolderImportResult) -> String {
+        var lines: [String] = []
+        lines.append(result.notes == 1 ? "Brought over 1 Notability note." : "Brought over \(result.notes) Notability notes.")
+        if result.updated > 0 {
+            lines.append(result.updated == 1 ? "1 note had changed in Notability and was updated." : "\(result.updated) notes had changed in Notability and were updated.")
+        }
+        if result.alreadyHere > 0 {
+            lines.append(result.alreadyHere == 1 ? "1 was already up to date." : "\(result.alreadyHere) were already up to date.")
+        }
+        if result.bundlesOnly > 0 {
+            lines.append(result.bundlesOnly == 1
+                ? "1 .ntb file was skipped (no .note copy next to it)."
+                : "\(result.bundlesOnly) .ntb files were skipped (no .note copy next to them).")
+        }
+        if !result.leftOut.isEmpty {
+            lines.append("Not brought over: " + result.leftOut.joined(separator: ", ") + ".")
+        }
+        if !result.failed.isEmpty {
+            lines.append("Couldn't read: " + result.failed.prefix(8).joined(separator: ", ") + (result.failed.count > 8 ? "…" : "."))
+        }
+        return lines.joined(separator: " ")
+    }
+
+    private static func restoreFiles(from picked: URL, into library: URL) -> RestoreOutcome {
         let scoped = picked.startAccessingSecurityScopedResource()
         defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
+        var outcome = RestoreOutcome()
 
-        let candidates = [picked, picked.appendingPathComponent(folderName), picked.appendingPathComponent("Inkwell")]
-        guard let backup = candidates.first(where: { fm.fileExists(atPath: $0.appendingPathComponent("Notes").path) }) else {
-            return .failure(RestoreError())
-        }
-
-        var restored = 0
-        var failure: Error?
+        // A coordinated read of the folder makes Dropbox, iCloud Drive and other file providers
+        // download what's in it (listing a folder they haven't fetched yet can come back empty).
         var coordinationError: NSError?
-        NSFileCoordinator().coordinate(readingItemAt: backup, options: [], error: &coordinationError) { backup in
+        NSFileCoordinator().coordinate(readingItemAt: picked, options: [], error: &coordinationError) { folder in
+            outcome.found = survey(folder)
+            guard let backup = outcome.found.backup else { return }
             do {
                 let notesTarget = library.appendingPathComponent("Notes", isDirectory: true)
                 try fm.createDirectory(at: notesTarget, withIntermediateDirectories: true)
@@ -264,16 +339,82 @@ final class BackupManager: ObservableObject {
                     }
                     if fm.fileExists(atPath: local.path) { try fm.removeItem(at: local) }
                     try fm.moveItem(at: staging, to: local)
-                    restored += 1
+                    outcome.restored += 1
                 }
                 merge([Folder].self, file: "folders.json", from: backup, into: library)
                 merge([SubjectDivider].self, file: "dividers.json", from: backup, into: library)
             } catch {
-                failure = error
+                outcome.error = error
             }
         }
-        if let error = failure ?? coordinationError { return .failure(error) }
-        return .success(restored)
+        if outcome.error == nil, let error = coordinationError { outcome.error = error }
+        return outcome
+    }
+
+    /// Looks for an Inkwell backup in the folder or up to two folders down, and counts the
+    /// Notability notes in it.
+    private static func survey(_ folder: URL) -> FolderSurvey {
+        let fm = FileManager.default
+        var found = FolderSurvey()
+        func children(_ url: URL) -> [URL] {
+            ((try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
+                .filter { !$0.lastPathComponent.hasPrefix(".") }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        }
+        func isDirectory(_ url: URL) -> Bool {
+            (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+        }
+        func isBackup(_ url: URL) -> Bool {
+            let notes = url.appendingPathComponent("Notes", isDirectory: true)
+            guard isDirectory(notes) else { return false }
+            if fm.fileExists(atPath: url.appendingPathComponent("folders.json").path) { return true }
+            return children(notes).contains { fm.fileExists(atPath: $0.appendingPathComponent("note.json").path) }
+        }
+
+        let top = children(folder)
+        found.contents = top.prefix(8).map { $0.lastPathComponent } + (top.count > 8 ? ["…"] : [])
+        if isBackup(folder) {
+            found.backup = folder
+        } else {
+            let level1 = top.filter { isDirectory($0) }
+            if let direct = level1.first(where: { isBackup($0) }) {
+                found.backup = direct
+            } else {
+                for child in level1 {
+                    if let nested = children(child).first(where: { isDirectory($0) && isBackup($0) }) {
+                        found.backup = nested
+                        break
+                    }
+                }
+            }
+        }
+
+        // Notability notes anywhere, skipping Inkwell's own note folders.
+        guard let enumerator = fm.enumerator(at: folder, includingPropertiesForKeys: [.isDirectoryKey]) else { return found }
+        for case let url as URL in enumerator {
+            var name = url.lastPathComponent
+            if name.hasPrefix("."), name.hasSuffix(".icloud") {
+                name = String(name.dropFirst().dropLast(".icloud".count))
+            } else if name.hasPrefix(".") {
+                enumerator.skipDescendants()
+                continue
+            }
+            switch (name as NSString).pathExtension.lowercased() {
+            case "note":
+                found.notabilityFiles += 1
+                enumerator.skipDescendants()
+            case "ntb":
+                found.bundles += 1
+                enumerator.skipDescendants()
+            case "pdf":
+                found.notabilityFiles += 1
+            default:
+                if isDirectory(url), fm.fileExists(atPath: url.appendingPathComponent("note.json").path) {
+                    enumerator.skipDescendants()
+                }
+            }
+        }
+        return found
     }
 
     private static func meta(at note: URL) -> NoteMeta? {

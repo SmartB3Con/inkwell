@@ -13,22 +13,14 @@ struct InkSettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Double-Tap", selection: $tools.doubleTapAction) {
-                        ForEach(DoubleTapAction.allCases) { action in
-                            Text(action.title).tag(action)
-                        }
-                    }
-                    Picker("Squeeze (Pencil Pro)", selection: $tools.squeezeAction) {
-                        ForEach(SqueezeAction.allCases) { action in
-                            Text(action.title).tag(action)
-                        }
-                    }
+                    LabeledContent("Squeeze (Pencil Pro)", value: "Toggle Eraser")
+                    LabeledContent("Double-Tap", value: "Switch Tool")
                     PencilTestRow()
                     Toggle("Draw with Finger", isOn: $tools.fingerDrawing)
                 } header: {
                     Text("Apple Pencil")
                 } footer: {
-                    Text("Toggle Eraser: each squeeze switches between the eraser and your pen when you let go. Hold to Erase: the eraser only while you keep squeezing.\n\nWith Draw with Finger off, the Pencil writes and one finger scrolls. With it on, scroll with two fingers.")
+                    Text("Squeeze: the eraser, and squeeze again to go back to the tool you had. Double-tap: switches between your last two tools.\n\nWith Draw with Finger off, the Pencil writes and one finger scrolls. With it on, scroll with two fingers.")
                 }
 
                 Section {
