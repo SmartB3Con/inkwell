@@ -23,7 +23,7 @@ The full list of your instructions, kept up to date as new ones come in.
 5. ✅ Pencil couldn't draw – fixed.
 6. ✅ Ink felt "too smooth / low friction" and **strokes changed after lifting the Pencil**. Researched, then replaced with a **vector ink engine like Notability's**.
 7. ✅ Page brighter (pure white, light ruled lines) and the pen more black.
-8. 🔨 **Double-tap** Pencil to switch tool.
+8. ✅ **Double-tap** Pencil to switch tool (build b1bc380).
    - Your words (8 Oct): "for switch its ddouble tap". Double-tap always switches between your last two tools. There's no setting for it any more.
 9. ✅ **Squeeze (Pencil Pro) toggles the eraser.**
    - Bug: it stayed on eraser permanently.
@@ -33,7 +33,7 @@ The full list of your instructions, kept up to date as new ones come in.
      - Now, as Apple recommends, each squeeze acts once when you let go. If the "let go" signal never arrives, it acts after 1 second anyway.
      - Squeezes are now heard wherever the Pencil is hovering: over a page, the toolbar or a menu. Before, the app only listened on the page stack, and PDFKit's own page views may have been catching the squeeze first.
      - Settings › Apple Pencil has a live test row. Squeeze and it says whether Inkwell heard it. It also warns if the iPad is set to run a Shortcut on squeeze; then apps never get the squeeze.
-   - 🔨 **"Squeeze should only TOGGLE ERASER FFS FIX THIS"** (8 Oct).
+   - ✅ **"Squeeze should only TOGGLE ERASER FFS FIX THIS"** (8 Oct, build b1bc380).
      - Squeeze now only toggles the eraser: eraser on, squeeze again to go back to the tool you had. The squeeze menu (Hold to Erase, Previous Tool, Colours, Off) is gone, so an old setting can't change it.
      - A squeeze iPadOS reports as "cancelled" instead of "let go" now counts too. Before, those squeezes did nothing.
 9a. ✅ **Can't change the pen colour** (6 Oct). The rainbow **+** button next to the colour dots (in the floating toolbox's style tray) opens every colour plus a custom picker.
@@ -160,7 +160,7 @@ The full list of your instructions, kept up to date as new ones come in.
       - Export Everything (.zip).
     - Notes also show in the Files app under On My iPad › Inkwell.
     - The build number (commit) shows in Settings and Note Info, so you can check which build you have.
-    - 🔨 **Restore from Dropbox failed** (8 Oct). Your words: "i cant restore from my dropbox backup idk what the problem is it says that folder doesnt contain an inkwell backup choose the inkwell backup folder or the folder its in?? Its named inkwell backup.. and a notability folder inside that".
+    - ✅ **Restore from Dropbox failed** (8 Oct, fixed in build b1bc380). Your words: "i cant restore from my dropbox backup idk what the problem is it says that folder doesnt contain an inkwell backup choose the inkwell backup folder or the folder its in?? Its named inkwell backup.. and a notability folder inside that".
       - The folder held Notability's backup, and Restore only knew Inkwell's own backup.
       - Restore now also brings over Notability notes found in the folder (same rules as 32c), and finds an Inkwell backup up to two folders down.
       - It reads Dropbox / iCloud Drive folders the way Apple says to, so they download first.
