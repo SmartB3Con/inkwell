@@ -232,10 +232,8 @@ final class BackupManager: ObservableObject {
     private struct FolderSurvey {
         /// The folder holding Notes/ (an Inkwell backup).
         var backup: URL?
-        /// Notability .note files and PDFs (outside an Inkwell backup).
+        /// Notability .note and .ntb files and PDFs (outside an Inkwell backup).
         var notabilityFiles = 0
-        /// Notability .ntb files.
-        var bundles = 0
         /// What's at the top of the folder, to say what was found when it isn't a backup.
         var contents: [String] = []
     }
@@ -276,9 +274,7 @@ final class BackupManager: ObservableObject {
 
     private static func nothingFound(_ found: FolderSurvey, folder: String) -> String {
         var text = "There's no Inkwell backup and no Notability notes in “\(folder)”."
-        if found.bundles > 0 {
-            text += " It has \(found.bundles) Notability .ntb file\(found.bundles == 1 ? "" : "s"), which Inkwell can't read yet: in Notability › Settings › Auto-backup, set the file format to Note, back up again and pick the folder again."
-        } else if found.contents.isEmpty {
+        if found.contents.isEmpty {
             text += " It looks empty. If it's in Dropbox, open it once in the Files app so it downloads, then try again."
         } else {
             text += " It has: " + found.contents.joined(separator: ", ") + "."
@@ -294,11 +290,6 @@ final class BackupManager: ObservableObject {
         }
         if result.alreadyHere > 0 {
             lines.append(result.alreadyHere == 1 ? "1 was already up to date." : "\(result.alreadyHere) were already up to date.")
-        }
-        if result.bundlesOnly > 0 {
-            lines.append(result.bundlesOnly == 1
-                ? "1 .ntb file was skipped (no .note copy next to it)."
-                : "\(result.bundlesOnly) .ntb files were skipped (no .note copy next to them).")
         }
         if !result.leftOut.isEmpty {
             lines.append("Not brought over: " + result.leftOut.joined(separator: ", ") + ".")
@@ -400,11 +391,8 @@ final class BackupManager: ObservableObject {
                 continue
             }
             switch (name as NSString).pathExtension.lowercased() {
-            case "note":
+            case "note", "ntb":
                 found.notabilityFiles += 1
-                enumerator.skipDescendants()
-            case "ntb":
-                found.bundles += 1
                 enumerator.skipDescendants()
             case "pdf":
                 found.notabilityFiles += 1

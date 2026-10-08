@@ -1,6 +1,6 @@
 name: Check the Notability importer
 
-# Reads sample Notability .note files with the app's own reader and checks what comes out
+# Reads sample Notability .note and .ntb files with the app's own readers and checks what comes out
 # (pages, ink, pictures, text, the files written for the note), then reads hundreds of damaged
 # copies to make sure a bad file can't crash Inkwell. Runs in the iOS simulator.
 on:
@@ -28,10 +28,10 @@ jobs:
           mkdir -p samples
           # Synthetic notes from the inkvault project's tests (downloaded, not kept in this repo).
           base=https://raw.githubusercontent.com/anthonytw/sempere/main/Tests/CLITests/Fixtures
-          for name in synthetic synthetic-gaps synthetic-attachments synthetic-text-audio; do
-            curl -fsSL "$base/$name.note" -o "samples/$name.note" || echo "::warning::couldn't download $name.note"
+          for name in synthetic.note synthetic-gaps.note synthetic-attachments.note synthetic-text-audio.note synthetic-gaps.ntb; do
+            curl -fsSL "$base/$name" -o "samples/$name" || echo "::warning::couldn't download $name"
           done
-          cp tools/notability-test/fixtures/mixed.note samples/
+          cp tools/notability-test/fixtures/mixed.note tools/notability-test/fixtures/mixed.ntb samples/
           # The same note as an unzipped package folder.
           mkdir -p samples/mixed-package.note
           unzip -q samples/mixed.note -d samples/mixed-package.note
@@ -45,6 +45,7 @@ jobs:
             -Onone -g \
             tools/notability-test/main.swift \
             Inkwell.swiftpm/Services/NotabilityNote.swift \
+            Inkwell.swiftpm/Services/NotabilityBundle.swift \
             Inkwell.swiftpm/Services/NotabilityImporter.swift \
             Inkwell.swiftpm/Services/PaperRenderer.swift \
             Inkwell.swiftpm/Ink/InkModel.swift \
@@ -64,9 +65,10 @@ jobs:
       - name: Run the checks
         run: |
           args=()
-          for pair in synthetic:synthetic gaps:synthetic-gaps attachments:synthetic-attachments \
-                      text-audio:synthetic-text-audio mixed:mixed mixed-package:mixed-package; do
-            name=${pair%%:*}; file=samples/${pair#*:}.note
+          for pair in synthetic:synthetic.note gaps:synthetic-gaps.note attachments:synthetic-attachments.note \
+                      text-audio:synthetic-text-audio.note mixed:mixed.note mixed-package:mixed-package.note \
+                      bundle:mixed.ntb gaps-ntb:synthetic-gaps.ntb; do
+            name=${pair%%:*}; file=samples/${pair#*:}
             [ -e "$file" ] && args+=("$name=$PWD/$file")
           done
           mkdir -p kept

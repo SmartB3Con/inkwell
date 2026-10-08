@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Library → Import → Import from Notability: its auto-backup folder (Dropbox, iCloud Drive,
-/// Google Drive…) with .note files – or PDFs – folder by folder.
+/// Google Drive…) with .note or .ntb files – or PDFs – folder by folder.
 struct NotabilityImportView: View {
     @ObservedObject var store: NoteStore
     /// Pick single PDF files instead (the normal importer).
@@ -21,7 +21,7 @@ struct NotabilityImportView: View {
                         .foregroundColor(.secondary)
 
                     step(1, "Back up Notability",
-                         "Notability › Settings › Auto-backup › pick Dropbox, iCloud Drive or Google Drive, with the file format Note. It makes a “Notability” folder with a folder for each subject (in its divider). PDF backups work too.\n\nOr: in Notability's library, select notes › Share/Export › Note › Save to Files.")
+                         "Notability › Settings › Auto-backup › pick Dropbox, iCloud Drive or Google Drive, with the file format Note (Notability 16 also writes .ntb files; both work). It makes a “Notability” folder with a folder for each subject (in its divider). PDF backups work too.\n\nOr: in Notability's library, select notes › Share/Export › Note › Save to Files.")
 
                     step(2, "Choose that folder here",
                          "Pick the “Notability” folder (in Files, Dropbox shows up under Locations). Each folder becomes a subject, and a folder around it a divider – just like in Notability. Notes keep their names and dates; two notes with the same name in different folders stay two notes.\n\nRun it again whenever you like: notes already here are skipped, a note that changed in Notability is updated (the old version stays in Version History), and when Notability kept older copies of a note, the newest one is used.")
@@ -43,7 +43,7 @@ struct NotabilityImportView: View {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { onPickFiles() }
                     } label: {
-                        Text("Or pick single .note or PDF files…")
+                        Text("Or pick single .note, .ntb or PDF files…")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
@@ -123,9 +123,6 @@ struct NotabilityImportView: View {
             }
             if result.olderCopies > 0 {
                 Text(result.olderCopies == 1 ? "1 older backup copy of a note was skipped (the newest copy was used)." : "\(result.olderCopies) older backup copies of notes were skipped (the newest copy of each was used).")
-            }
-            if result.bundlesOnly > 0 {
-                Text(result.bundlesOnly == 1 ? "1 .ntb file had no .note copy next to it, so it was skipped." : "\(result.bundlesOnly) .ntb files had no .note copy next to them, so they were skipped.")
             }
             if !result.leftOut.isEmpty {
                 Text("Not brought over (Inkwell doesn't have them): " + result.leftOut.joined(separator: ", ") + ".")

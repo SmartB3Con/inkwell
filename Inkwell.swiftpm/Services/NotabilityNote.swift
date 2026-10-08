@@ -586,42 +586,74 @@ enum NotabilityParse {
 // MARK: - The package
 
 /// A .note file: a ZIP (or an unzipped package folder) with Session.plist somewhere inside.
+/// Or a newer .ntb file, with a noteBundle inside instead (see NotabilityBundle).
 final class NotabilityPackage {
     private let zip: ZipArchive?
     private let folder: URL?
     private let root: String
     private var lowercased: [String: String] = [:]
+    /// An .ntb: the note is in `noteBundle`.
+    let isBundle: Bool
 
     init?(url: URL) {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return nil }
         if isDirectory.boolValue {
             let fm = FileManager.default
-            var found: URL?
-            if fm.fileExists(atPath: url.appendingPathComponent("Session.plist").path) {
-                found = url
-            } else {
-                for child in (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
-                where fm.fileExists(atPath: child.appendingPathComponent("Session.plist").path) {
-                    found = child
-                    break
-                }
+            func holding(_ marker: String) -> URL? {
+                if fm.fileExists(atPath: url.appendingPathComponent(marker).path) { return url }
+                return ((try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? [])
+                    .first { fm.fileExists(atPath: $0.appendingPathComponent(marker).path) }
             }
-            guard let base = found else { return nil }
+            if let base = holding("Session.plist") {
+                folder = base
+                isBundle = false
+            } else if let base = holding("noteBundle") {
+                folder = base
+                isBundle = true
+            } else {
+                return nil
+            }
             zip = nil
-            folder = base
             root = ""
         } else {
             guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), let archive = ZipArchive(data: data) else { return nil }
-            let sessions = archive.names
-                .filter { ($0 == "Session.plist" || $0.hasSuffix("/Session.plist")) && !$0.hasPrefix("__MACOSX") }
-                .sorted { ($0.split(separator: "/").count, $0.count) < ($1.split(separator: "/").count, $1.count) }
-            guard let session = sessions.first else { return nil }
+            func shallowest(_ marker: String) -> String? {
+                archive.names
+                    .filter { ($0 == marker || $0.hasSuffix("/" + marker)) && !$0.hasPrefix("__MACOSX") }
+                    .min { ($0.split(separator: "/").count, $0.count) < ($1.split(separator: "/").count, $1.count) }
+            }
+            if let session = shallowest("Session.plist") {
+                root = String(session.dropLast("Session.plist".count))
+                isBundle = false
+            } else if let bundle = shallowest("noteBundle"), bundle.split(separator: "/").count <= 2 {
+                root = String(bundle.dropLast("noteBundle".count))
+                isBundle = true
+            } else {
+                return nil
+            }
             zip = archive
             folder = nil
-            root = String(session.dropLast("Session.plist".count))
             for name in archive.names { lowercased[name.lowercased()] = name }
         }
+    }
+
+    /// The files in the note (top level and one folder down), relative to it.
+    var fileNames: [String] {
+        if let folder = folder {
+            let fm = FileManager.default
+            var names: [String] = []
+            for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] {
+                var isDirectory: ObjCBool = false
+                if fm.fileExists(atPath: folder.appendingPathComponent(name).path, isDirectory: &isDirectory), isDirectory.boolValue {
+                    names += ((try? fm.contentsOfDirectory(atPath: folder.appendingPathComponent(name).path)) ?? []).map { name + "/" + $0 }
+                } else {
+                    names.append(name)
+                }
+            }
+            return names
+        }
+        return (zip?.names ?? []).filter { $0.hasPrefix(root) && !$0.hasSuffix("/") }.map { String($0.dropFirst(root.count)) }
     }
 
     func read(_ relative: String) -> Data? {
@@ -660,10 +692,17 @@ struct NotabilityInfo {
     var created: Date?
     var modified: Date?
     var hasRecording = false
+    /// Read from an .ntb, which has no Notability id (copies are matched by creation time).
+    var isBundle = false
 
     init() {}
 
     init(package: NotabilityPackage) {
+        if package.isBundle {
+            self = package.read("noteBundle").map { NotabilityBundle.info($0) } ?? NotabilityInfo()
+            isBundle = true
+            return
+        }
         hasRecording = package.hasFile(in: "Recordings", extensions: ["m4a", "caf", "aac", "mp3", "wav", "aiff"])
         guard let data = package.read("metadata.plist"), let archive = KeyedArchive(data: data) else { return }
         let fields = archive.dictionary(archive.root)
@@ -729,6 +768,12 @@ enum NotabilityReader {
     private static let maxPages = 2_000
 
     static func read(_ package: NotabilityPackage, info: NotabilityInfo, fallbackTitle: String) throws -> NotabilityNote {
+        if package.isBundle {
+            guard let data = package.read("noteBundle") else { throw NotabilityNoteError.unreadable }
+            let contents = try NotabilityBundle.parse(data)
+            var reader = Builder(archive: KeyedArchive(plain: .dict([:])), root: .dict([:]), package: package)
+            return reader.build(bundle: contents, info: info, fallbackTitle: fallbackTitle)
+        }
         guard let sessionData = package.read("Session.plist"), let archive = KeyedArchive(data: sessionData),
               let root = archive.root else { throw NotabilityNoteError.unreadable }
         var reader = Builder(archive: archive, root: root, package: package)
@@ -858,6 +903,133 @@ enum NotabilityReader {
 
         mutating func note(_ thing: String) {
             if !leftOut.contains(thing) { leftOut.append(thing) }
+        }
+
+        // MARK: .ntb
+
+        /// An .ntb's records laid out like a .note: the same page sizes, PDF pages and ink.
+        mutating func build(bundle: NotabilityBundle.Contents, info: NotabilityInfo, fallbackTitle: String) -> NotabilityNote {
+            var title = bundle.title ?? info.title ?? ""
+            if title.isEmpty { title = fallbackTitle }
+            if let size = bundle.pageSize, size.width >= 16, size.width <= 100_000 {
+                width = Double(size.width)
+            }
+            let aspect = bundle.pageSize.map { Double($0.height) / width } ?? NotabilityReader.paperAspect
+            paperHeight = width * (aspect.isFinite && aspect > 1.0 / 16 && aspect < 16 ? aspect : NotabilityReader.paperAspect)
+
+            // PDFs, in the order their records name them: one page each, from the first.
+            let files = NotabilityBundle.attachmentFiles(package.fileNames)
+            var pdfNames: [String] = []
+            for item in bundle.pdfs {
+                if let file = NotabilityBundle.file(for: item, pdf: true, in: files) {
+                    if !pdfNames.contains(file) { pdfNames.append(file) }
+                } else {
+                    note("a PDF that was missing from the note")
+                }
+            }
+            if pdfNames.isEmpty { pdfNames = files.filter(NotabilityBundle.isPDF) }
+            var top = 0.0
+            for name in pdfNames {
+                guard let document = pdf(named: name) else { continue }
+                for index in 0..<document.pageCount where slots.count < NotabilityReader.maxPages {
+                    guard let page = document.page(at: index) else { continue }
+                    let box = page.bounds(for: .cropBox)
+                    let size = page.rotation % 180 != 0 ? CGSize(width: box.height, height: box.width) : box.size
+                    guard size.width > 1, size.height > 1 else { continue }
+                    let height = (width * Double(size.height / size.width)).rounded(.up)
+                    slots.append(Slot(top: top, height: height, size: size, pdfPage: page))
+                    top += height
+                }
+            }
+
+            // Ink: page coordinates, so x moves by the inset and y down to the record's page.
+            var pieces: [(page: Int, stroke: InkStroke)] = []
+            var lastPage = slots.count - 1
+            let ordered = bundle.strokes.filter(\.highlighter) + bundle.strokes.filter { !$0.highlighter }
+            for item in ordered where item.page < NotabilityReader.maxPages {
+                let pageTop = slot(item.page).top
+                let curve = Curve(points: item.points.map { CGPoint(x: Double($0.x) - inset, y: Double($0.y) + pageTop) },
+                                  width: item.width, fractional: item.widths, rgba: item.rgba,
+                                  style: item.highlighter ? 4 : 3, bezier: item.bezier)
+                for piece in strokes(from: curve) {
+                    pieces.append(piece)
+                    lastPage = max(lastPage, piece.page)
+                }
+            }
+            if bundle.unreadStrokes > 0 { note("some ink strokes") }
+            if bundle.unreadShapes > 0 { note("some shapes") }
+
+            var pictures: [(page: Int, picture: NotabilityNote.Picture)] = []
+            for item in bundle.pictures {
+                if let placed = bundlePicture(item, files: files) {
+                    pictures.append(placed)
+                    lastPage = max(lastPage, placed.page)
+                } else {
+                    note("some pictures")
+                }
+            }
+
+            let pageCount = min(NotabilityReader.maxPages, max(1, slots.count, lastPage + 1))
+            var pages: [NotabilityNote.Page] = (0..<pageCount).map { index in
+                let slot = self.slot(index)
+                return NotabilityNote.Page(size: slot.size, pdfPage: slot.pdfPage)
+            }
+            var strokeCount = 0
+            for (page, stroke) in pieces where page < pageCount {
+                pages[page].strokes.append(stroke)
+                strokeCount += 1
+            }
+            for (page, picture) in pictures where page < pageCount {
+                pages[page].images.append(picture)
+            }
+
+            let style: PaperStyle
+            switch bundle.pattern {
+            case 0?: style = .lined
+            case 1?: style = .dotted
+            case 2?: style = .grid
+            default: style = .blank
+            }
+            var spacing: CGFloat?
+            if style != .blank, let pitch = bundle.spacing, pitch.isFinite, pitch > 0, pitch < width {
+                spacing = CGFloat(max(6, min(120, pitch * 612 / width)))
+            }
+
+            var result = NotabilityNote(info: info, title: title, paperStyle: style, paperSpacing: spacing, pages: pages)
+            result.strokeCount = strokeCount
+            result.leftOut = leftOut
+            result.documents = Array(pdfs.values)
+            return result
+        }
+
+        /// A picture from an .ntb: placed by its record's rectangle, else its origin and size,
+        /// else its origin at the picture's own size (no wider than the page).
+        mutating func bundlePicture(_ item: NotabilityBundle.Attachment, files: [String]) -> (page: Int, picture: NotabilityNote.Picture)? {
+            guard let file = NotabilityBundle.file(for: item, pdf: false, in: files),
+                  let data = package.read(file), var image = UIImage(data: data) else { return nil }
+            let pixels = image.size.width * image.scale * image.size.height * image.scale
+            guard pixels.isFinite, pixels <= 80_000_000 else { return nil }
+            let rect: CGRect
+            if let r = item.rect, r.width >= 1, r.height >= 1 {
+                rect = r
+            } else if item.pairs.count >= 2, item.pairs[1].x >= 1, item.pairs[1].y >= 1 {
+                rect = CGRect(origin: item.pairs[0], size: CGSize(width: item.pairs[1].x, height: item.pairs[1].y))
+            } else if let origin = item.pairs.first {
+                let fit = max(0.05, min(1, (CGFloat(width) - origin.x) / max(image.size.width, 1)))
+                rect = CGRect(origin: origin, size: CGSize(width: image.size.width * fit, height: image.size.height * fit))
+            } else {
+                return nil
+            }
+            let page = min(item.page ?? 0, NotabilityReader.maxPages - 1)
+            let topLeft = toPage(CGPoint(x: Double(rect.minX) - inset, y: Double(rect.minY) + slot(page).top), page: page)
+            let scale = CGFloat(self.scale(onPage: page))
+            let frame = CGRect(origin: topLeft, size: limited(CGSize(width: rect.width * scale, height: rect.height * scale), onPage: page))
+            var output = data
+            if image.imageOrientation != .up {
+                image = upright(image)
+                output = encode(image) ?? data
+            }
+            return (page, NotabilityNote.Picture(frame: frame, data: output))
         }
 
         // MARK: Page geometry

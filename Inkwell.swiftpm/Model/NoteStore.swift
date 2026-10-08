@@ -406,7 +406,8 @@ final class NoteStore: ObservableObject {
     // MARK: Import – files
 
     /// Imports PDFs, images and `.inkwell` backups. Returns the notes that were created.
-    /// Notability .note files are read in the background (they open when they're in).
+    /// Notability .note and .ntb files and Word documents are read in the background (they open
+    /// when they're in).
     @discardableResult
     func importFiles(_ urls: [URL], folderID: UUID?) -> [NoteMeta] {
         var created: [NoteMeta] = []
@@ -414,9 +415,10 @@ final class NoteStore: ObservableObject {
         var imageTitle = "Imported Images"
         var failures: [String] = []
         var notability: [URL] = []
+        var documents: [(url: URL, title: String)] = []
 
         for url in urls {
-            if url.pathExtension.lowercased() == "note" {
+            if Self.isNotabilityFile(url) {
                 notability.append(url)
                 continue
             }
@@ -436,8 +438,13 @@ final class NoteStore: ObservableObject {
                 } else {
                     failures.append(url.lastPathComponent)
                 }
-            case "ntb":
-                errorMessage = "“\(url.lastPathComponent)” is Notability's newer backup file. Pick the .note file with the same name next to it."
+            case let ext where DocumentConverter.fileExtensions.contains(ext):
+                // Copied while the file can be read; it's turned into pages in the background.
+                if let copy = Self.copyForConverting(url) {
+                    documents.append((copy, url.deletingPathExtension().lastPathComponent))
+                } else {
+                    failures.append(url.lastPathComponent)
+                }
             case "png", "jpg", "jpeg", "heic", "heif", "gif", "tif", "tiff", "bmp", "webp":
                 if let image = UIImage(contentsOfFile: url.path) {
                     images.append(image)
@@ -465,12 +472,61 @@ final class NoteStore: ObservableObject {
                 await self.importNotabilityFiles(notability, folderID: folderID)
             }
         }
+        if !documents.isEmpty {
+            Task { @MainActor in
+                await self.importDocuments(documents, folderID: folderID)
+            }
+        }
         return created
+    }
+
+    private static func copyForConverting(_ url: URL) -> URL? {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("convert-\(UUID().uuidString)", isDirectory: true)
+        let copy = folder.appendingPathComponent(url.lastPathComponent)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            var copied = false
+            var error: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { readable in
+                copied = (try? fm.copyItem(at: readable, to: copy)) != nil
+            }
+            guard copied else { throw error ?? CocoaError(.fileReadUnknown) }
+            return copy
+        } catch {
+            try? fm.removeItem(at: folder)
+            return nil
+        }
+    }
+
+    /// Word documents become notes of PDF pages to write on, like in Notability.
+    @MainActor
+    func importDocuments(_ documents: [(url: URL, title: String)], folderID: UUID?) async {
+        var created: [NoteMeta] = []
+        var failed: [String] = []
+        for document in documents {
+            defer { try? FileManager.default.removeItem(at: document.url.deletingLastPathComponent()) }
+            if let data = await DocumentConverter.pdf(from: document.url), let pdf = PDFDocument(data: data),
+               let note = importPDFDocument(pdf, title: document.title, folderID: folderID, sourceURL: nil) {
+                created.append(note)
+            } else {
+                failed.append(document.url.lastPathComponent)
+            }
+        }
+        if !failed.isEmpty {
+            errorMessage = "Couldn't open: " + failed.joined(separator: ", ")
+        }
+        if created.count == 1, let note = created.first {
+            pendingOpenNoteID = note.id
+            banner = "Imported “\(note.title)”"
+        } else if created.count > 1 {
+            banner = "Imported \(created.count) documents"
+        }
     }
 
     /// A file sent from another app ("Open in Inkwell"). Only works in the standalone build.
     func handleOpenURL(_ url: URL) {
-        if url.pathExtension.lowercased() == "note" {
+        if Self.isNotabilityFile(url) {
             let inbox = url.path.contains("/Inbox/")
             Task { @MainActor in
                 await self.importNotabilityFiles([url], folderID: nil, removeAfter: inbox)
@@ -664,12 +720,17 @@ final class NoteStore: ObservableObject {
         return meta
     }
 
-    /// Notability's .note files in the file picker (they're ZIP files, or folders on a Mac).
+    /// Notability's .note and .ntb files in the file picker (ZIP files, or folders on a Mac).
     static let notabilityTypes: [UTType] = [
         UTType(filenameExtension: "note", conformingTo: .data),
         UTType(filenameExtension: "note", conformingTo: .package),
-        UTType("com.gingerlabs.notability.note")
+        UTType("com.gingerlabs.notability.note"),
+        UTType(filenameExtension: "ntb", conformingTo: .data)
     ].compactMap { $0 }
+
+    static func isNotabilityFile(_ url: URL) -> Bool {
+        ["note", "ntb"].contains(url.pathExtension.lowercased())
+    }
 
     // MARK: Import – a whole folder (Notability backups)
 
@@ -681,8 +742,6 @@ final class NoteStore: ObservableObject {
         var alreadyHere = 0
         /// Older backup copies of notes that were imported from their newest copy.
         var olderCopies = 0
-        /// Notability .ntb files with no .note copy next to them.
-        var bundlesOnly = 0
         /// What Notability notes had that Inkwell doesn't show (recordings, sticky notes…).
         var leftOut: [String] = []
         var failed: [String] = []
@@ -696,8 +755,8 @@ final class NoteStore: ObservableObject {
 
     private struct FoundFiles {
         var pdfs: [FoundFile] = []
+        /// .note files, and .ntb files with no .note next to them.
         var notes: [FoundFile] = []
-        var bundlesOnly = 0
     }
 
     /// One copy of a Notability note, read far enough to tell copies of the same note apart.
@@ -706,13 +765,23 @@ final class NoteStore: ObservableObject {
         let info: NotabilityInfo
         let fileDate: Date
 
+        /// For an .ntb: the id of the .note made at the same moment (the same note).
+        var sameNote: String?
+
         var date: Date { info.modified ?? fileDate }
 
         /// Notability's own id for the note, so the same note in two folders (or renamed) is
-        /// one note, while two notes with the same name stay two.
+        /// one note, while two notes with the same name stay two. An .ntb has no id; it's known
+        /// by when the note was made.
         var sourceID: String {
+            if let same = sameNote { return same }
             if let uuid = info.uuid, !uuid.isEmpty { return "notability:" + uuid }
+            if info.isBundle, let ms = createdMilliseconds { return "notability-ntb:\(ms)" }
             return "notability-file:" + (file.parts + [file.url.lastPathComponent]).joined(separator: "/")
+        }
+
+        var createdMilliseconds: Int64? {
+            info.created.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
         }
     }
 
@@ -726,7 +795,7 @@ final class NoteStore: ObservableObject {
         case bySubject
     }
 
-    /// Imports every PDF and Notability .note file in a folder and the folders inside it.
+    /// Imports every PDF and Notability .note (or lone .ntb) file in a folder and the folders inside it.
     /// Folder names become subjects (a folder inside a folder: the outer one becomes a divider).
     /// Notes keep their names and dates; files still in iCloud or Dropbox are downloaded first.
     /// Notability keeps old copies of a note when it moves, so only the newest copy of each
@@ -743,7 +812,6 @@ final class NoteStore: ObservableObject {
             // A coordinated read makes Dropbox / iCloud Drive fetch what's in the folder first.
             Self.readCoordinated(root) { Self.findImportableFiles(in: $0) } ?? Self.findImportableFiles(in: root)
         }.value
-        result.bundlesOnly = found.bundlesOnly
         let rootName = root.lastPathComponent
 
         // 1. Read each .note's id and date (this downloads it, if it's in the cloud).
@@ -757,14 +825,22 @@ final class NoteStore: ObservableObject {
             }
         }
 
-        // 2. Group the copies of each note, newest first.
+        // 2. Group the copies of each note, newest first. An .ntb whose .note is elsewhere in
+        // the backup (made at the same millisecond) joins it; the .note is read first (it holds
+        // more), the .ntb only when the .note is empty.
+        var madeAt: [Int64: String] = [:]
+        for copy in copies where !copy.info.isBundle {
+            if let ms = copy.createdMilliseconds { madeAt[ms] = copy.sourceID }
+        }
         var groups: [String: [NoteCopy]] = [:]
-        for copy in copies {
+        for var copy in copies {
+            if copy.info.isBundle, let ms = copy.createdMilliseconds, let same = madeAt[ms] { copy.sameNote = same }
             groups[copy.sourceID, default: []].append(copy)
         }
         let ordered = groups.values
             .map { list in
                 list.sorted { a, b in
+                    if a.info.isBundle != b.info.isBundle { return !a.info.isBundle }
                     if a.date != b.date { return a.date > b.date }
                     if a.fileDate != b.fileDate { return a.fileDate > b.fileDate }
                     return a.file.url.path < b.file.url.path
@@ -777,7 +853,7 @@ final class NoteStore: ObservableObject {
         for list in ordered {
             done += 1
             progress("Importing", done, total)
-            result.olderCopies += list.count - 1
+            result.olderCopies += max(0, list.filter { !$0.info.isBundle }.count - 1)
             _ = await importNotability(list, placement: .byPath(rootName: rootName), result: &result)
             await Task.yield()
         }
@@ -793,7 +869,7 @@ final class NoteStore: ObservableObject {
         return result
     }
 
-    /// Notability .note files picked one by one (or sent from another app). Each goes into
+    /// Notability .note / .ntb files picked one by one (or sent from another app). Each goes into
     /// `folderID`, or into its Notability subject when imported at the top of the library.
     @MainActor
     func importNotabilityFiles(_ urls: [URL], folderID: UUID?, removeAfter: Bool = false) async {
@@ -834,7 +910,7 @@ final class NoteStore: ObservableObject {
         }
     }
 
-    /// Reads a .note's id, name and dates.
+    /// Reads a .note's (or .ntb's) id, name and dates.
     private static func readCopy(_ file: FoundFile) async -> NoteCopy? {
         await Task.detached(priority: .userInitiated) { () -> NoteCopy? in
             readCoordinated(file.url) { url in
@@ -1074,7 +1150,7 @@ final class NoteStore: ObservableObject {
 
     private static func findImportableFiles(in root: URL) -> FoundFiles {
         var found = FoundFiles()
-        var bundles: [URL] = []
+        var bundles: [FoundFile] = []
         let rootParts = root.standardizedFileURL.pathComponents
         guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { return found }
         for case let url as URL in enumerator {
@@ -1100,16 +1176,21 @@ final class NoteStore: ObservableObject {
                 found.notes.append(FoundFile(url: real, parts: parts))
                 enumerator.skipDescendants()   // an unzipped .note package is one note
             case "ntb":
-                bundles.append(real)
+                bundles.append(FoundFile(url: real, parts: parts))
                 enumerator.skipDescendants()
             default:
                 break
             }
         }
-        // Notability's own PDF of a note sits next to its .note, which has more in it.
+        // Notability's own PDF of a note sits next to its .note, which has more in it; so does
+        // its .ntb (Notability 16), which is only read when there's no .note.
         let noteNames = Set(found.notes.map { $0.url.deletingPathExtension().path.lowercased() })
-        found.pdfs.removeAll { noteNames.contains($0.url.deletingPathExtension().path.lowercased()) }
-        found.bundlesOnly = bundles.filter { !noteNames.contains($0.deletingPathExtension().path.lowercased()) }.count
+        let bundleNames = Set(bundles.map { $0.url.deletingPathExtension().path.lowercased() })
+        found.pdfs.removeAll { pdf in
+            let name = pdf.url.deletingPathExtension().path.lowercased()
+            return noteNames.contains(name) || bundleNames.contains(name)
+        }
+        found.notes += bundles.filter { !noteNames.contains($0.url.deletingPathExtension().path.lowercased()) }
         found.pdfs.sort { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
         found.notes.sort { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
         return found

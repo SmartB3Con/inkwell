@@ -1,9 +1,11 @@
-// Checks the Notability .note reader (Services/NotabilityNote.swift) and the step that writes
-// the result as Inkwell files (Services/NotabilityImporter.swift). Built and run in the iOS
-// simulator by .github/workflows/notability-test.yml.
+// Checks the Notability .note and .ntb readers (Services/NotabilityNote.swift,
+// Services/NotabilityBundle.swift) and the step that writes the result as Inkwell files
+// (Services/NotabilityImporter.swift). Built and run in the iOS simulator by
+// .github/workflows/notability-test.yml.
 //
-//   nbtest <name>=<path to .note> ...    names with expectations: synthetic, gaps, attachments,
-//                                        text-audio, mixed, mixed-package; others are only read
+//   nbtest <name>=<path to .note or .ntb> ...    names with expectations: synthetic, gaps,
+//                                        attachments, text-audio, mixed, mixed-package, bundle,
+//                                        gaps-ntb; others are only read
 
 import Foundation
 import UIKit
@@ -245,6 +247,51 @@ func expect(_ name: String, _ note: NotabilityNote, path: String) {
             check(UIImage(data: picture.data) != nil, "picture opens")
         }
 
+    case "bundle":
+        check(note.title == "Bundle fixture", "title \u{201C}Bundle fixture\u{201D} (\u{201C}\(note.title)\u{201D})")
+        check(note.info.isBundle && note.info.uuid == nil, "read as an .ntb")
+        check(note.info.created.map { abs($0.timeIntervalSince1970 - 1_700_000_000) < 0.001 } ?? false, "created date")
+        check(note.info.modified.map { abs($0.timeIntervalSince1970 - 1_700_000_900) < 0.001 } ?? false, "modified: the newest edit")
+        let landscape = CGSize(width: 792, height: 612)
+        expectPages(note, [(landscape, true, 2, 0, 0), (paper, false, 2, 1, 0)])
+        check(note.paperStyle == .lined && near(note.paperSpacing ?? 0, CGFloat(18.8 * s), 0.01), "lined paper, \(f(CGFloat(18.8 * s))) pt apart")
+        check(note.leftOut == ["some shapes"], "says a shape couldn't be brought over (\(note.leftOut))")
+        guard note.pages.count == 2, note.pages[0].strokes.count == 2, note.pages[1].strokes.count == 2 else { return }
+        let wide = 792 / 716.8
+        let one = note.pages[0].strokes, two = note.pages[1].strokes
+        check(one.allSatisfy { $0.kind == .pen && $0.color == 0 }, "black pen on the PDF page")
+        check(near(one[0].points.first, CGFloat(118.67 * wide), CGFloat(100 * wide)), "pen starts at its origin")
+        check(near(one[1].points.first, CGFloat(218.67 * wide), CGFloat(100 * wide)), "the eraser's gap starts a second piece")
+        check(near(one[0].points.last, CGFloat(158.67 * wide), CGFloat(100 * wide)), "first piece ends before the gap")
+        let pressures = one[0].points.map(\.pressure)
+        check((pressures.max() ?? 0) - (pressures.min() ?? 0) > 0.1, "pen pressure follows the widths")
+        check(two[0].kind == .highlighter && two[0].color == 0xFFFF00, "highlighter first, yellow")
+        check(near(two[0].points.first, CGFloat(200 * s), CGFloat(50 * s)) && near(two[0].points.last, CGFloat(260.125 * s), CGFloat(50 * s)),
+              "full-precision highlighter from (\(f(CGFloat(200 * s))), \(f(CGFloat(50 * s))))")
+        check(two[1].kind == .pen && two[1].color == 0xFF0000 && near(two[1].points.first, CGFloat(50 * s), CGFloat(500 * s))
+              && near(two[1].points.last, CGFloat(150 * s), CGFloat(500 * s)), "shape-tool line")
+        check(!note.pages.flatMap(\.strokes).contains { $0.color == 0xED3624 }, "the erased stroke stays erased")
+        if let picture = note.pages[1].images.first {
+            check(near(picture.frame.minX, CGFloat(100 * s)) && near(picture.frame.minY, CGFloat(600 * s))
+                  && near(picture.frame.width, CGFloat(120 * s)) && near(picture.frame.height, CGFloat(80 * s)),
+                  "picture from assets/ where its record puts it")
+            check(UIImage(data: picture.data) != nil, "picture opens")
+        }
+
+    case "gaps-ntb":
+        let letter = CGSize(width: 612, height: 792)
+        check(note.title == "Synthetic PDF bundle", "title \u{201C}Synthetic PDF bundle\u{201D} (\u{201C}\(note.title)\u{201D})")
+        check(note.info.created.map { abs($0.timeIntervalSince1970 - 1_700_000_500) < 0.001 } ?? false, "created date")
+        expectPages(note, [(letter, true, 1, 1, 0), (letter, true, 1, 0, 0)])
+        check(note.paperStyle == .dotted && near(note.paperSpacing ?? 0, CGFloat(16.6 * s), 0.01), "dotted paper")
+        guard note.pages.count == 2, let black = note.pages[0].strokes.first, let blue = note.pages[1].strokes.first else { return }
+        check(black.color == 0 && near(black.points.first, CGFloat(118.67 * s), CGFloat(100 * s)), "black pen on page 1")
+        check(blue.color == 0x006FFF && near(blue.points.first, CGFloat(118.67 * s), CGFloat(150 * s)), "blue pen at the top of PDF page 2")
+        if let picture = note.pages[0].images.first {
+            check(near(picture.frame.minX, CGFloat(100 * s)) && near(picture.frame.minY, CGFloat(400 * s))
+                  && near(picture.frame.width, CGFloat(200 * s)) && near(picture.frame.height, CGFloat(100 * s)), "picture where its record puts it")
+        }
+
     default:
         check(note.pages.count > 0, "has pages")
     }
@@ -263,8 +310,9 @@ struct Mixer {
 
 func fuzz(_ path: String, rounds: Int) {
     let url = URL(fileURLWithPath: path)
-    guard let package = NotabilityPackage(url: url), let session = package.read("Session.plist"),
-          let metadata = package.read("metadata.plist") else {
+    // A .note's Session.plist, or an .ntb's noteBundle.
+    let inner = url.pathExtension == "ntb" ? "noteBundle" : "Session.plist"
+    guard let package = NotabilityPackage(url: url), let session = package.read(inner) else {
         check(false, "fuzz: reads \(url.lastPathComponent)")
         return
     }
@@ -272,7 +320,11 @@ func fuzz(_ path: String, rounds: Int) {
     let folder = fm.temporaryDirectory.appendingPathComponent("nbfuzz-\(UUID().uuidString)", isDirectory: true)
     try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: folder) }
-    try? metadata.write(to: folder.appendingPathComponent("metadata.plist"))
+    for name in package.fileNames where name != inner {
+        let target = folder.appendingPathComponent(name)
+        try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? package.read(name)?.write(to: target)
+    }
 
     var mixer = Mixer(state: 0x1234_5678)
     var readable = 0
@@ -291,9 +343,9 @@ func fuzz(_ path: String, rounds: Int) {
         if round % 10 == 9 {
             bytes = Array(bytes.prefix(Int(mixer.next() % UInt64(bytes.count))))
         }
-        try? Data(bytes).write(to: folder.appendingPathComponent("Session.plist"))
+        try? Data(bytes).write(to: folder.appendingPathComponent(inner))
         if let keep = keepFolder {
-            try? Data(bytes).write(to: keep.appendingPathComponent("last-damaged-Session.plist"))
+            try? Data(bytes).write(to: keep.appendingPathComponent("last-damaged-" + inner))
         }
         if round % 100 == 0 { print("  …round \(round)") }
         if let damaged = NotabilityPackage(url: folder),
@@ -306,7 +358,7 @@ func fuzz(_ path: String, rounds: Int) {
 
     // Damaged ZIPs.
     if let whole = try? Data(contentsOf: url), whole.count > 64 {
-        let file = folder.appendingPathComponent("damaged.note")
+        let file = folder.appendingPathComponent("damaged." + url.pathExtension)
         for round in 0..<rounds / 4 {
             var bytes = [UInt8](whole)
             for _ in 0..<(1 + Int(mixer.next() % 6)) {
@@ -315,7 +367,7 @@ func fuzz(_ path: String, rounds: Int) {
             if round % 5 == 4 { bytes = Array(bytes.prefix(Int(mixer.next() % UInt64(bytes.count)))) }
             try? Data(bytes).write(to: file)
             if let keep = keepFolder {
-                try? Data(bytes).write(to: keep.appendingPathComponent("last-damaged.note"))
+                try? Data(bytes).write(to: keep.appendingPathComponent("last-damaged." + url.pathExtension))
             }
             if let damaged = NotabilityPackage(url: file) {
                 _ = try? NotabilityReader.read(damaged, info: NotabilityInfo(package: damaged), fallbackTitle: "fuzz")
@@ -347,7 +399,7 @@ for argument in CommandLine.arguments.dropFirst() {
     describe(note)
     expect(name, note, path: path)
     checkStaging(note)
-    if name == "mixed" || name == "attachments" {
+    if name == "mixed" || name == "attachments" || name == "bundle" || name == "gaps-ntb" {
         fuzz(path, rounds: 400)
     }
 }

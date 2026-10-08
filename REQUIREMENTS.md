@@ -141,9 +141,21 @@ The full list of your instructions, kept up to date as new ones come in.
     - Folders become subjects and dividers with the same nesting rules as 32b.
     - Handwriting comes over as real ink you can erase, move and keep writing with. Paper, PDF pages, pictures and text boxes come over too.
     - Not brought over (Inkwell doesn't have them): typed maths, sticky notes, audio recordings.
-    - A lone .ntb file (with no .note copy next to it) is skipped for now.
+    - .ntb files are read too now (32d).
     - Checked automatically on GitHub: sample notes are read in the iOS simulator, and hundreds of damaged copies are read to make sure a bad file can't crash Inkwell.
     - If you move a note to another subject in Notability, importing again updates its pages but leaves it where it is in Inkwell.
+32d. 🔨 **Read Notability's .ntb files too** (8 Oct). Your words: "and why werent we able to read ntb files?? why cant we iddnt you use an opensource library and shit".
+    - Why it wasn't there: .ntb is Notability 16's newer format. In its backups it usually sits next to a .note of the same note, which Inkwell already read, so .note came first.
+    - The open-source project that decoded the format (sempere, GPL) is written for its own app, so its code can't be dropped in. Inkwell has its own reader of the layout they documented, in Services/NotabilityBundle.swift.
+    - Now: folder import, Restore and single files read .ntb.
+      - A .note next to it is still preferred (it holds more).
+      - An .ntb whose .note is in another folder is matched by the moment the note was made.
+    - What comes over: ink (pen, highlighter, pieces split by the eraser), erased strokes stay erased, shape-tool lines, paper style, PDF pages, pictures.
+    - Not yet: shapes other than lines, typed text in an .ntb.
+    - Checked on GitHub with a made-up .ntb (tools/notability-test/make_bundle.py) and sempere's sample, plus hundreds of damaged copies.
+32e. 🔨 **Import Word documents** (8 Oct). Your words: "add support for docx".
+    - .docx and .doc become notes of PDF pages to write on, like in Notability. Library › Import, or "Open in Inkwell" from Files, Dropbox or Mail.
+    - Free and offline: iOS's own document viewer lays the document out, and it's printed onto US Letter pages.
 33. ✅ **Share to Inkwell from other apps**, in the installed app.
 34. ℹ️ **Inkwell in the main share-sheet row, "first", not just under More.**
     - iOS doesn't let apps choose their position.
@@ -172,6 +184,9 @@ The full list of your instructions, kept up to date as new ones come in.
 38. ✅ **Export Inkwell.ipa from inside Swift Playgrounds** (Riley Testut's method) – in Settings.
 39. ✅ **SideStore setup** guide (`SIDESTORE-SETUP.md`). It keeps the app alive with no PC after setup.
 40. ℹ️ Free sideloading means Developer Mode stays on and SideStore refreshes every 7 days.
+40b. 🔨 **Updating without the cable** (8 Oct). Your words: "is there a way to seamlessly push updates from my laptop only instead of me having to delete the file in my ipad while connected with a cable using apple devices app and then addd the updated file".
+    - Works now: the new Inkwell.ipa lands in Desktop\Inkwell, which OneDrive syncs. On the iPad: SideStore › My Apps › + › Browse › OneDrive › Desktop › Inkwell › Inkwell.ipa. It installs over the old one and keeps your notes. No cable, nothing to delete.
+    - One-tap updates in SideStore (an "Update" button) need a SideStore source: a public link to a small list and the .ipa. Waiting for your OK, because the app file would be downloadable by anyone with the link (the code stays private).
 40a. ℹ️ **Selling it on the App Store for about $5/year** (asked, not started).
     - Blockers:
       - The ChatGPT web-view pane (OpenAI's terms and App Review rule 5.2.2).

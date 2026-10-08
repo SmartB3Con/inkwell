@@ -88,7 +88,13 @@ enum AppExporter {
                 "CFBundleTypeName": "Notability Note",
                 "CFBundleTypeRole": "Viewer",
                 "LSHandlerRank": "Alternate",
-                "LSItemContentTypes": ["com.gingerlabs.notability.note"]
+                "LSItemContentTypes": ["com.gingerlabs.notability.note", "com.gingerlabs.notability.ntb"]
+            ],
+            [
+                "CFBundleTypeName": "Word Document",
+                "CFBundleTypeRole": "Viewer",
+                "LSHandlerRank": "Alternate",
+                "LSItemContentTypes": ["org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc"]
             ]
         ]
         info["UTExportedTypeDeclarations"] = [
@@ -105,6 +111,12 @@ enum AppExporter {
                 "UTTypeDescription": "Notability Note",
                 "UTTypeConformsTo": ["public.data", "public.content"],
                 "UTTypeTagSpecification": ["public.filename-extension": ["note"]]
+            ],
+            [
+                "UTTypeIdentifier": "com.gingerlabs.notability.ntb",
+                "UTTypeDescription": "Notability Note (.ntb)",
+                "UTTypeConformsTo": ["public.data", "public.content"],
+                "UTTypeTagSpecification": ["public.filename-extension": ["ntb"]]
             ]
         ]
 
