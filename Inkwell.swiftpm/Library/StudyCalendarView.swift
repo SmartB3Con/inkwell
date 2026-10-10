@@ -341,7 +341,8 @@ struct StudyCalendarView: View {
 
     private func dividerName(_ folderID: UUID?) -> String? {
         guard let id = folderID, let dividerID = store.folders.first(where: { $0.id == id })?.dividerID else { return nil }
-        return store.dividers.first { $0.id == dividerID }?.name
+        let path = store.dividerPath(dividerID).map(\.name)
+        return path.isEmpty ? nil : path.joined(separator: " \u{203A} ")
     }
 
     private func subjectColor(_ folderID: UUID?) -> Color {

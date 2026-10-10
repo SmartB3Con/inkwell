@@ -13,6 +13,8 @@ final class NoteStore: ObservableObject {
     @Published var errorMessage: String?
     /// Set when a file arrives from another app; the library opens it.
     @Published var pendingOpenNoteID: UUID?
+    /// Notes you just brought in one at a time; the library asks where they go (with Open Note).
+    @Published var importReview: [ImportedNote] = []
     /// A short confirmation shown at the top of the screen ("Imported …").
     @Published var banner: String? {
         didSet {
@@ -52,6 +54,7 @@ final class NoteStore: ObservableObject {
         try? FileManager.default.createDirectory(at: notesURL, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: NoteExporter.exportRoot)
         loadAll()
+        tidyLibrary()
         refreshStudyStats()
         BackupManager.shared.library = self
 
@@ -71,6 +74,7 @@ final class NoteStore: ObservableObject {
     /// Re-reads the whole library (after restoring a backup).
     func reloadFromDisk() {
         loadAll()
+        tidyLibrary()
         corpusCache = [:]
         thumbCache.removeAllObjects()
         refreshStudyStats()
@@ -346,13 +350,67 @@ final class NoteStore: ObservableObject {
     // MARK: Dividers
 
     @discardableResult
-    func addDivider(named name: String) -> SubjectDivider? {
+    func addDivider(named name: String, parentID: UUID? = nil) -> SubjectDivider? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let divider = SubjectDivider(id: UUID(), name: trimmed, isCollapsed: false)
+        let parent = parentID.flatMap { id in dividers.contains { $0.id == id } ? id : nil }
+        let divider = SubjectDivider(id: UUID(), name: trimmed, isCollapsed: false, parentID: parent)
         dividers.append(divider)
+        if let parent = parent, let index = dividers.firstIndex(where: { $0.id == parent }) {
+            dividers[index].isCollapsed = false
+        }
         persistDividers()
         return divider
+    }
+
+    /// The dividers directly inside `parentID` (nil: the top level, which also takes dividers
+    /// whose divider was deleted).
+    func dividers(in parentID: UUID?) -> [SubjectDivider] {
+        dividers.filter { divider in
+            if let parentID = parentID { return divider.parentID == parentID }
+            guard let own = divider.parentID else { return true }
+            return !dividers.contains { $0.id == own }
+        }
+    }
+
+    /// A divider and the dividers it's in, outermost first.
+    func dividerPath(_ id: UUID?) -> [SubjectDivider] {
+        var path: [SubjectDivider] = []
+        var seen = Set<UUID>()
+        var next = id
+        while let current = next, seen.insert(current).inserted,
+              let divider = dividers.first(where: { $0.id == current }) {
+            path.insert(divider, at: 0)
+            next = divider.parentID
+        }
+        return path
+    }
+
+    /// "Chemistry › AS › U1 PP": where a subject is.
+    func subjectPath(_ folderID: UUID?) -> String {
+        guard let id = folderID, let folder = folders.first(where: { $0.id == id }) else { return "Unfiled" }
+        return (dividerPath(folder.dividerID).map(\.name) + [folder.name]).joined(separator: " \u{203A} ")
+    }
+
+    /// Whether divider `id` is `ancestor` or somewhere inside it.
+    func divider(_ id: UUID, isInside ancestor: UUID) -> Bool {
+        dividerPath(id).contains { $0.id == ancestor }
+    }
+
+    /// Puts a divider inside another one (nil: the top level). Never inside itself.
+    func moveDivider(_ id: UUID, into parentID: UUID?) {
+        guard let index = dividers.firstIndex(where: { $0.id == id }) else { return }
+        if let parentID = parentID, divider(parentID, isInside: id) { return }
+        dividers[index].parentID = parentID
+        if let parentID = parentID, let parent = dividers.firstIndex(where: { $0.id == parentID }) {
+            dividers[parent].isCollapsed = false
+        }
+        persistDividers()
+    }
+
+    /// How many subjects are in a divider, at any depth.
+    func subjectCount(inDivider id: UUID) -> Int {
+        folders(in: id).count + dividers(in: id).reduce(0) { $0 + subjectCount(inDivider: $1.id) }
     }
 
     func renameDivider(_ id: UUID, to name: String) {
@@ -368,14 +426,109 @@ final class NoteStore: ObservableObject {
         persistDividers()
     }
 
-    /// Deleting a divider keeps its subjects; they just become ungrouped.
+    /// Deleting a divider keeps what's in it: its subjects and dividers move out one level.
     func deleteDivider(_ id: UUID) {
+        let parent = dividers.first { $0.id == id }?.parentID
         for index in folders.indices where folders[index].dividerID == id {
-            folders[index].dividerID = nil
+            folders[index].dividerID = parent
+        }
+        for index in dividers.indices where dividers[index].parentID == id {
+            dividers[index].parentID = parent
         }
         dividers.removeAll { $0.id == id }
         persistFolders()
         persistDividers()
+    }
+
+    // MARK: Tidying (on launch and after a restore)
+
+    private func tidyLibrary() {
+        breakDividerLoops()
+        nestJoinedSubjectNames()
+        repairImportedDates()
+    }
+
+    /// A divider can't end up inside itself (e.g. from two backups merged together).
+    private func breakDividerLoops() {
+        var changed = false
+        for index in dividers.indices {
+            var seen: Set<UUID> = [dividers[index].id]
+            var next = dividers[index].parentID
+            while let current = next {
+                if !seen.insert(current).inserted {
+                    dividers[index].parentID = nil
+                    changed = true
+                    break
+                }
+                next = dividers.first { $0.id == current }?.parentID
+            }
+        }
+        if changed { persistDividers() }
+    }
+
+    /// Before dividers could go inside dividers, a backup's folders in between were joined into
+    /// the subject's name ("AS – U1 PP" in Chemistry). They become dividers now: Chemistry › AS ›
+    /// U1 PP. Only subjects holding imported notes are touched.
+    private func nestJoinedSubjectNames() {
+        let separator = " \u{2013} "
+        func same(_ a: String, _ b: String) -> Bool { a.compare(b, options: .caseInsensitive) == .orderedSame }
+        var changed = false
+        for folder in folders where folder.name.contains(separator) {
+            guard let start = folder.dividerID, dividers.contains(where: { $0.id == start }),
+                  notes.contains(where: { $0.folderID == folder.id && $0.source != nil }) else { continue }
+            let parts = folder.name.components(separatedBy: separator)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            guard parts.count >= 2, let name = parts.last else { continue }
+            var parent = start
+            for part in parts.dropLast() {
+                if let found = dividers(in: parent).first(where: { same($0.name, part) }) {
+                    parent = found.id
+                } else {
+                    let divider = SubjectDivider(id: UUID(), name: part, isCollapsed: false, parentID: parent)
+                    dividers.append(divider)
+                    parent = divider.id
+                }
+            }
+            if let twin = folders.first(where: { $0.id != folder.id && $0.dividerID == parent && same($0.name, name) }) {
+                // Already there under its new name: one subject.
+                for note in notes where note.folderID == folder.id { move(note.id, to: twin.id) }
+                folders.removeAll { $0.id == folder.id }
+            } else if let index = folders.firstIndex(where: { $0.id == folder.id }) {
+                folders[index].name = name
+                folders[index].dividerID = parent
+            }
+            changed = true
+        }
+        if changed {
+            persistFolders()
+            persistDividers()
+        }
+    }
+
+    /// Imported notes whose date Notability stamped on lots of notes at once (see `stamped`),
+    /// or that are dated before the day in their title, get a better date. Only notes you
+    /// haven't changed in Inkwell. Importing the backup again does better still: it reads when
+    /// the ink itself was written.
+    private func repairImportedDates() {
+        let untouched = notes.filter { Self.isUntouchedImport($0) }
+        let flags = Self.stamped(untouched.map { DatedNote(modified: $0.modifiedAt, created: $0.createdAt) })
+        for (index, note) in untouched.enumerated() {
+            let date = Self.lastWritten(notabilityDate: flags[index] ? nil : note.modifiedAt, ink: nil,
+                                        created: note.createdAt, title: note.title, fallback: note.modifiedAt)
+            guard abs(date.timeIntervalSince(note.modifiedAt)) >= 1, var source = note.source else { continue }
+            var meta = note
+            meta.modifiedAt = date
+            source.dated = date
+            meta.source = source
+            update(meta)
+        }
+    }
+
+    /// Imported and not changed in Inkwell since.
+    private static func isUntouchedImport(_ note: NoteMeta) -> Bool {
+        guard let source = note.source else { return false }
+        return abs(note.modifiedAt.timeIntervalSince(source.dated ?? source.modified)) < 1
     }
 
     // MARK: Thumbnails
@@ -467,6 +620,7 @@ final class NoteStore: ObservableObject {
         if !failures.isEmpty {
             errorMessage = "Couldn't import: " + failures.joined(separator: ", ")
         }
+        reviewImported(created)
         if !notability.isEmpty {
             Task { @MainActor in
                 await self.importNotabilityFiles(notability, folderID: folderID)
@@ -516,12 +670,7 @@ final class NoteStore: ObservableObject {
         if !failed.isEmpty {
             errorMessage = "Couldn't open: " + failed.joined(separator: ", ")
         }
-        if created.count == 1, let note = created.first {
-            pendingOpenNoteID = note.id
-            banner = "Imported “\(note.title)”"
-        } else if created.count > 1 {
-            banner = "Imported \(created.count) documents"
-        }
+        reviewImported(created)
     }
 
     /// A file sent from another app ("Open in Inkwell"). Only works in the standalone build.
@@ -533,14 +682,57 @@ final class NoteStore: ObservableObject {
             }
             return
         }
-        let created = importFiles([url], folderID: nil)
+        // The library asks where it goes, with Open Note (see `reviewImported`).
+        importFiles([url], folderID: nil)
         if url.path.contains("/Inbox/") {
             try? FileManager.default.removeItem(at: url)
         }
-        if let first = created.first {
-            pendingOpenNoteID = first.id
-            banner = "Imported “\(first.title)” into Inkwell"
+    }
+
+    // MARK: Import – where it goes
+
+    /// Each note brought in one at a time: a past paper goes to its unit's past papers (see
+    /// PastPaperSorter), then the library asks where the notes go, with Open Note. With a note
+    /// open, the newest one opens instead and a banner says where it went.
+    func reviewImported(_ notes: [NoteMeta], findPastPapers: Bool = true) {
+        guard !notes.isEmpty else { return }
+        Task { @MainActor in
+            var reviewed: [ImportedNote] = []
+            for note in notes {
+                var item = ImportedNote(id: note.id)
+                if findPastPapers, let module = await PastPaperSorter.module(inPDFAt: self.paths(for: note.id).pdf) {
+                    if let folder = self.subject(for: module) {
+                        self.move(note.id, to: folder)
+                    }
+                    item.reason = "\(module.code) on the first page"
+                }
+                reviewed.append(item)
+            }
+            if self.openNoteID != nil {
+                guard let last = reviewed.last, let meta = self.notes.first(where: { $0.id == last.id }) else { return }
+                self.pendingOpenNoteID = last.id
+                self.banner = "Imported “\(meta.title)” into \(self.subjectPath(meta.folderID))"
+                return
+            }
+            self.importReview = reviewed
         }
+    }
+
+    /// The subject for a past paper's unit: one you have (e.g. "U1 PP" in a Chemistry divider),
+    /// or a new one (Chemistry › AS U1 PP).
+    func subject(for module: PastPaperSorter.Module) -> UUID? {
+        let subjects = folders.map { folder in
+            PastPaperSorter.Subject(id: folder.id, name: folder.name,
+                                    dividers: dividerPath(folder.dividerID).map(\.name))
+        }
+        if let found = PastPaperSorter.bestSubject(for: module, among: subjects) { return found }
+        // Your divider for the course ("Chem"), top level first; else a new one ("Chemistry").
+        let ordered = dividers(in: nil) + dividers.filter { divider in !dividers(in: nil).contains { $0.id == divider.id } }
+        if let divider = PastPaperSorter.courseDivider(for: module, among: ordered.map { (id: $0.id, name: $0.name) }) {
+            return addFolder(named: module.subjectName, dividerID: divider)?.id
+        }
+        var created = 0
+        return makeSubject(for: ImportDestination(subject: module.subjectName, dividers: [module.course]), created: &created)
     }
 
     // MARK: Import – clipboard & drag and drop (work inside Swift Playgrounds)
@@ -557,7 +749,9 @@ final class NoteStore: ObservableObject {
             return importFiles([url], folderID: folderID).first
         }
         if let images = pasteboard.images, !images.isEmpty {
-            return importImages(images, title: "Pasted Image", folderID: folderID)
+            let note = importImages(images, title: "Pasted Image", folderID: folderID)
+            reviewImported(note.map { [$0] } ?? [])
+            return note
         }
         errorMessage = "Nothing to paste. In another app, use Share → Copy on a PDF or image first."
         return nil
@@ -616,6 +810,7 @@ final class NoteStore: ObservableObject {
             var created = self.importFiles(results.pdfURLs, folderID: folderID)
             if !results.images.isEmpty, let note = self.importImages(results.images, title: "Dropped Images", folderID: folderID) {
                 created.append(note)
+                self.reviewImported([note])
             }
             completion(created)
         }
@@ -742,6 +937,8 @@ final class NoteStore: ObservableObject {
         var alreadyHere = 0
         /// Older backup copies of notes that were imported from their newest copy.
         var olderCopies = 0
+        /// Notes imported before whose date was wrong and has been put right.
+        var redated = 0
         /// What Notability notes had that Inkwell doesn't show (recordings, sticky notes…).
         var leftOut: [String] = []
         var failed: [String] = []
@@ -808,6 +1005,7 @@ final class NoteStore: ObservableObject {
         defer { if scoped { root.stopAccessingSecurityScopedResource() } }
 
         var result = FolderImportResult()
+        let started = Date()
         let found = await Task.detached(priority: .userInitiated) {
             // A coordinated read makes Dropbox / iCloud Drive fetch what's in the folder first.
             Self.readCoordinated(root) { Self.findImportableFiles(in: $0) } ?? Self.findImportableFiles(in: root)
@@ -848,21 +1046,37 @@ final class NoteStore: ObservableObject {
             }
             .sorted { $0[0].file.url.path.localizedStandardCompare($1[0].file.url.path) == .orderedAscending }
 
+        // 3. When each note was last written in. Notability's own date, unless it stamped one date
+        // on lots of notes at once; then the time of the newest ink in the note's .ntb.
+        let primaries = ordered.map { $0[0] }
+        let stampedNotes = Self.stamped(primaries.map { DatedNote(modified: $0.date, created: $0.info.created) })
+        let inks: [(index: Int, date: Date)] = ordered.indices.compactMap { index in
+            ordered[index].first(where: { $0.info.isBundle })?.info.modified.map { (index, $0) }
+        }
+        let stampedInkFlags = Self.stamped(inks.map { DatedNote(modified: $0.date, created: primaries[$0.index].info.created) })
+        var inkDates: [Int: Date] = [:]
+        for (number, ink) in inks.enumerated() where !stampedInkFlags[number] {
+            inkDates[ink.index] = ink.date
+        }
+
         let total = ordered.count + found.pdfs.count
         var done = 0
-        for list in ordered {
+        for (index, list) in ordered.enumerated() {
             done += 1
             progress("Importing", done, total)
             result.olderCopies += max(0, list.filter { !$0.info.isBundle }.count - 1)
-            _ = await importNotability(list, placement: .byPath(rootName: rootName), result: &result)
+            let primary = list[0]
+            let dated = Self.lastWritten(notabilityDate: stampedNotes[index] ? nil : primary.date, ink: inkDates[index],
+                                         created: primary.info.created, title: primary.info.title, fallback: primary.date)
+            _ = await importNotability(list, placement: .byPath(rootName: rootName), dated: dated, result: &result)
             await Task.yield()
         }
 
-        // 3. PDFs (Notability's PDF backups and exports).
+        // 4. PDFs (Notability's PDF backups and exports).
         for file in found.pdfs {
             done += 1
             progress("Importing", done, total)
-            await importBackupPDF(file, rootName: rootName, result: &result)
+            await importBackupPDF(file, rootName: rootName, importStarted: started, result: &result)
             await Task.yield()
         }
         refreshStudyStats()
@@ -875,6 +1089,7 @@ final class NoteStore: ObservableObject {
     func importNotabilityFiles(_ urls: [URL], folderID: UUID?, removeAfter: Bool = false) async {
         var result = FolderImportResult()
         var last: NoteMeta?
+        var brought: [NoteMeta] = []
         var lastWasUpToDate = false
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
@@ -882,8 +1097,10 @@ final class NoteStore: ObservableObject {
             if let copy = copy {
                 let before = result.alreadyHere
                 let placement: NotePlacement = folderID.map { .folder($0) } ?? .bySubject
-                last = await importNotability([copy], placement: placement, result: &result) ?? last
+                let imported = await importNotability([copy], placement: placement, dated: nil, result: &result)
+                last = imported ?? last
                 lastWasUpToDate = result.alreadyHere > before
+                if let imported = imported, !lastWasUpToDate { brought.append(imported) }
             } else {
                 result.failed.append(url.lastPathComponent)
             }
@@ -896,18 +1113,69 @@ final class NoteStore: ObservableObject {
             errorMessage = "Couldn't read: " + result.failed.joined(separator: ", ")
         }
         guard let note = last else { return }
-        if result.notes + result.updated == 1 {
-            pendingOpenNoteID = note.id
-        }
         if lastWasUpToDate && urls.count == 1 {
             banner = "“\(note.title)” is already up to date"
-        } else if result.updated > 0 && result.notes == 0 {
-            banner = result.updated == 1 ? "Updated “\(note.title)” from Notability" : "Updated \(result.updated) notes from Notability"
-        } else if result.notes + result.updated > 1 {
-            banner = "Imported \(result.notes + result.updated) Notability notes"
-        } else {
-            banner = "Imported “\(note.title)” from Notability"
         }
+        // The library asks where they go, with Open Note.
+        reviewImported(brought, findPastPapers: false)
+    }
+
+    /// One note's date for working out when it was written in (`stamped`).
+    struct DatedNote {
+        let modified: Date
+        let created: Date?
+    }
+
+    /// Which of these dates an app stamped on lots of notes at once rather than you writing in
+    /// them: six or more notes "changed" within seconds of each other (most under half a minute
+    /// apart, faster than anyone edits notes) although they were made at least a week apart.
+    static func stamped(_ notes: [DatedNote]) -> [Bool] {
+        var flags = [Bool](repeating: false, count: notes.count)
+        let order = notes.indices.sorted { notes[$0].modified < notes[$1].modified }
+        var start = 0
+        while start < order.count {
+            var end = start
+            while end + 1 < order.count,
+                  notes[order[end + 1]].modified.timeIntervalSince(notes[order[end]].modified) <= 120 {
+                end += 1
+            }
+            let run = Array(order[start...end])
+            if run.count >= 6 {
+                let gaps = zip(run, run.dropFirst()).map { notes[$1].modified.timeIntervalSince(notes[$0].modified) }.sorted()
+                let made = run.compactMap { notes[$0].created }
+                if gaps[gaps.count / 2] <= 30, let first = made.min(), let last = made.max(),
+                   last.timeIntervalSince(first) >= 7 * 86_400 {
+                    for index in run { flags[index] = true }
+                }
+            }
+            start = end + 1
+        }
+        return flags
+    }
+
+    /// When a note was last written in: the later of Notability's date (nil when it was stamped)
+    /// and its newest ink; else when it was made; else `fallback`. Never before it was made, before
+    /// the day in a title like "Note 2 October 2026", or in the future.
+    static func lastWritten(notabilityDate: Date?, ink: Date?, created: Date?, title: String?, fallback: Date) -> Date {
+        var date = [notabilityDate, ink].compactMap { $0 }.max() ?? created ?? fallback
+        if let created = created { date = max(date, created) }
+        if let day = title.flatMap(titleDate) { date = max(date, day) }
+        return min(date, Date())
+    }
+
+    /// Notability names a new note after the day it was made: "Note 2 October 2026",
+    /// "Note 2 Oct 2026 at 14:05", "Note Oct 2, 2026".
+    static func titleDate(_ title: String) -> Date? {
+        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        guard trimmed.lowercased().hasPrefix("note "),
+              trimmed.range(of: #"\b(19|20)\d\d\b"#, options: .regularExpression) != nil,
+              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue) else { return nil }
+        let rest = String(trimmed.dropFirst(5))
+        let length = (rest as NSString).length
+        guard let match = detector.firstMatch(in: rest, options: [], range: NSRange(location: 0, length: length)),
+              let date = match.date, match.range.length * 3 >= length * 2 else { return nil }
+        // Without a time in the title, only the day is known.
+        return rest.contains(":") ? date : Calendar.current.startOfDay(for: date)
     }
 
     /// Reads a .note's (or .ntb's) id, name and dates.
@@ -924,13 +1192,16 @@ final class NoteStore: ObservableObject {
     /// Brings over the newest copy of one Notability note (an older one only when the newest
     /// has nothing in it). Returns the note in the library afterwards.
     @MainActor
-    private func importNotability(_ copies: [NoteCopy], placement: NotePlacement, result: inout FolderImportResult) async -> NoteMeta? {
+    private func importNotability(_ copies: [NoteCopy], placement: NotePlacement, dated: Date?,
+                                  result: inout FolderImportResult) async -> NoteMeta? {
         guard let newest = copies.first else { return nil }
         let sourceID = newest.sourceID
+        let when = dated ?? Self.lastWritten(notabilityDate: newest.date, ink: nil, created: newest.info.created,
+                                             title: newest.info.title, fallback: newest.date)
         let existing = notes.first { $0.source?.id == sourceID }
         if let existing = existing, let known = existing.source?.modified, newest.date.timeIntervalSince(known) < 1 {
             result.alreadyHere += 1
-            return existing
+            return redate(existing, to: when, result: &result)
         }
         if let existing = existing, existing.id == openNoteID {
             result.failed.append("“\(existing.title)” (close it, then import again)")
@@ -966,16 +1237,16 @@ final class NoteStore: ObservableObject {
         if let existing = existing, let known = existing.source?.modified, picked.copy.date.timeIntervalSince(known) < 1 {
             picked.staged.discard()
             result.alreadyHere += 1
-            return existing
+            return redate(existing, to: when, result: &result)
         }
         for thing in picked.note.leftOut where !result.leftOut.contains(thing) {
             result.leftOut.append(thing)
         }
 
-        let source = ImportSource(id: sourceID, modified: picked.copy.date)
+        let source = ImportSource(id: sourceID, modified: picked.copy.date, dated: when)
         if let existing = existing {
             guard let meta = replaceContents(of: existing, with: picked.staged, title: picked.note.title,
-                                             modified: picked.copy.date, paperStyle: picked.note.paperStyle, source: source) else {
+                                             modified: when, paperStyle: picked.note.paperStyle, source: source) else {
                 result.failed.append(picked.copy.file.url.lastPathComponent)
                 return nil
             }
@@ -990,10 +1261,10 @@ final class NoteStore: ObservableObject {
         case .byPath(let rootName):
             folderID = makeSubject(for: importDestination(parts: picked.copy.file.parts, rootName: rootName), created: &result.subjects)
         case .bySubject:
-            folderID = makeSubject(for: picked.copy.info.subject.map { ImportDestination(subject: $0, divider: nil) }, created: &result.subjects)
+            folderID = makeSubject(for: picked.copy.info.subject.map { ImportDestination(subject: $0, dividers: []) }, created: &result.subjects)
         }
         guard let meta = addStagedNote(picked.staged, title: picked.note.title,
-                                       created: picked.copy.info.created ?? picked.copy.date, modified: picked.copy.date,
+                                       created: picked.copy.info.created ?? when, modified: when,
                                        folderID: folderID, paperStyle: picked.note.paperStyle, source: source) else {
             result.failed.append(picked.copy.file.url.lastPathComponent)
             return nil
@@ -1002,14 +1273,30 @@ final class NoteStore: ObservableObject {
         return meta
     }
 
+    /// A note imported before that hasn't changed since: put its date right if Inkwell got it
+    /// wrong then (only while you haven't changed the note in Inkwell).
+    private func redate(_ note: NoteMeta, to date: Date, result: inout FolderImportResult) -> NoteMeta {
+        guard Self.isUntouchedImport(note), var source = note.source,
+              abs(note.modifiedAt.timeIntervalSince(date)) >= 1 else { return note }
+        var meta = note
+        meta.modifiedAt = date
+        source.dated = date
+        meta.source = source
+        update(meta)
+        result.redated += 1
+        return meta
+    }
+
     /// One PDF from a backup: new, already here, or a newer copy of a PDF imported before.
     @MainActor
-    private func importBackupPDF(_ file: FoundFile, rootName: String, result: inout FolderImportResult) async {
+    private func importBackupPDF(_ file: FoundFile, rootName: String, importStarted: Date, result: inout FolderImportResult) async {
         let title = file.url.deletingPathExtension().lastPathComponent
         let destination = importDestination(parts: file.parts, rootName: rootName)
         let folderID = existingSubject(for: destination)
         let fileDate = try? file.url.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
         let modified = fileDate?.contentModificationDate ?? Date()
+        // A file the cloud app downloaded just now carries the download time, not when it changed.
+        let fresh = modified > importStarted.addingTimeInterval(-120)
         let sourceID = "pdf:" + title
 
         // Same name in the same subject; a subject that doesn't exist yet holds nothing.
@@ -1021,6 +1308,10 @@ final class NoteStore: ObservableObject {
             let known = existing.source?.modified ?? existing.modifiedAt
             guard modified.timeIntervalSince(known) >= 1 else {
                 result.alreadyHere += 1
+                if !fresh {
+                    _ = redate(existing, to: Self.lastWritten(notabilityDate: modified, ink: nil, created: nil, title: title,
+                                                              fallback: modified), result: &result)
+                }
                 return
             }
             guard existing.id != openNoteID else {
@@ -1030,16 +1321,20 @@ final class NoteStore: ObservableObject {
         }
 
         let pageIDs = existing?.pages.map(\.id) ?? []
-        let staged = await Task.detached(priority: .userInitiated) { () -> StagedNote? in
+        let stagedPDF = await Task.detached(priority: .userInitiated) { () -> (note: StagedNote, written: Date?)? in
             Self.readCoordinated(file.url) { url in Self.stagePDF(at: url, reusing: pageIDs) }
         }.value
-        guard let staged = staged else {
+        guard let staged = stagedPDF?.note else {
             result.failed.append(file.url.lastPathComponent)
             return
         }
-        let source = ImportSource(id: sourceID, modified: modified)
+        // Notability writes a backup PDF each time the note changes, and stamps it inside.
+        let written = fresh ? (stagedPDF?.written ?? modified) : modified
+        let created = fileDate?.creationDate.flatMap { fresh ? nil : $0 }
+        let when = Self.lastWritten(notabilityDate: written, ink: nil, created: created, title: title, fallback: written)
+        let source = ImportSource(id: sourceID, modified: modified, dated: when)
         if let existing = existing {
-            if replaceContents(of: existing, with: staged, title: existing.title, modified: modified, paperStyle: nil, source: source) != nil {
+            if replaceContents(of: existing, with: staged, title: existing.title, modified: when, paperStyle: nil, source: source) != nil {
                 result.updated += 1
             } else {
                 result.failed.append(file.url.lastPathComponent)
@@ -1047,7 +1342,7 @@ final class NoteStore: ObservableObject {
             return
         }
         let folder = makeSubject(for: destination, created: &result.subjects)
-        if addStagedNote(staged, title: title, created: fileDate?.creationDate ?? modified, modified: modified,
+        if addStagedNote(staged, title: title, created: min(created ?? when, when), modified: when,
                          folderID: folder, paperStyle: .lined, source: source) != nil {
             result.notes += 1
         } else {
@@ -1055,8 +1350,12 @@ final class NoteStore: ObservableObject {
         }
     }
 
-    private static func stagePDF(at url: URL, reusing pageIDs: [UUID]) -> StagedNote? {
+    /// The PDF staged as a note, and the date inside it (when it was last written).
+    private static func stagePDF(at url: URL, reusing pageIDs: [UUID]) -> (note: StagedNote, written: Date?)? {
         guard let document = PDFDocument(url: url) else { return nil }
+        let attributes = document.documentAttributes
+        let written = (attributes?[PDFDocumentAttribute.modificationDateAttribute] as? Date)
+            ?? (attributes?[PDFDocumentAttribute.creationDateAttribute] as? Date)
         if document.isLocked && !document.unlock(withPassword: "") { return nil }
         guard document.pageCount > 0 else { return nil }
         let fm = FileManager.default
@@ -1070,7 +1369,7 @@ final class NoteStore: ObservableObject {
             }
         }
         let pages = (0..<document.pageCount).map { PageInfo(id: $0 < pageIDs.count ? pageIDs[$0] : UUID(), kind: .imported) }
-        return StagedNote(paths: paths, pages: pages, objects: [])
+        return (StagedNote(paths: paths, pages: pages, objects: []), written)
     }
 
     /// Moves a staged note into the library as a new note.
@@ -1207,10 +1506,11 @@ final class NoteStore: ObservableObject {
     }
 
     /// The subject a file belongs in, from the folders it's in: the last folder is the subject,
-    /// a folder around it the divider. nil: Unfiled.
+    /// the folders around it dividers (inside each other). nil: Unfiled.
     private struct ImportDestination {
         let subject: String
-        let divider: String?
+        /// Outermost first.
+        let dividers: [String]
     }
 
     private func importDestination(parts rawParts: [String], rootName: String) -> ImportDestination? {
@@ -1219,20 +1519,38 @@ final class NoteStore: ObservableObject {
         // The "Notability" backup folder itself is neither a divider nor a subject.
         while let first = parts.first, isBackupFolder(first) { parts.removeFirst() }
         let subject: String
-        var divider: String?
-        switch parts.count {
-        case 0:
+        var outer: [String] = []
+        if let last = parts.last {
+            // Each folder is named for itself: Chemistry › AS › U1 PP, not "AS – U1 PP".
+            subject = last
+            outer = Array(parts.dropLast())
+        } else {
             // Files straight inside the chosen folder: that folder is the subject.
             guard rawParts.isEmpty, !isBackupFolder(rootName) else { return nil }
             subject = rootName
-        case 1:
-            subject = parts[0]
-        default:
-            divider = parts[0]
-            subject = parts.dropFirst().joined(separator: " – ")
         }
         if subject.compare("Unfiled", options: .caseInsensitive) == .orderedSame { return nil }
-        return ImportDestination(subject: subject, divider: divider)
+        return ImportDestination(subject: subject, dividers: outer)
+    }
+
+    /// The divider for each name in `names`, each inside the one before (the first one anywhere,
+    /// preferring the top level). nil if one is missing, unless `create` makes it.
+    private func dividerChain(_ names: [String], create: Bool) -> (id: UUID?, found: Bool) {
+        func same(_ a: String, _ b: String) -> Bool { a.compare(b, options: .caseInsensitive) == .orderedSame }
+        var parent: UUID?
+        for (index, name) in names.enumerated() {
+            let found = index == 0
+                ? (dividers(in: nil).first { same($0.name, name) } ?? dividers.first { same($0.name, name) })
+                : dividers(in: parent).first { same($0.name, name) }
+            if let found = found {
+                parent = found.id
+            } else if create, let made = addDivider(named: name, parentID: parent) {
+                parent = made.id
+            } else {
+                return (nil, false)
+            }
+        }
+        return (parent, true)
     }
 
     /// The subject for a destination if it's already here. A subject of the same name in
@@ -1240,27 +1558,17 @@ final class NoteStore: ObservableObject {
     private func existingSubject(for destination: ImportDestination?) -> UUID? {
         guard let destination = destination else { return nil }
         func same(_ a: String, _ b: String) -> Bool { a.compare(b, options: .caseInsensitive) == .orderedSame }
-        if let dividerName = destination.divider {
-            let dividerIDs = Set(dividers.filter { same($0.name, dividerName) }.map(\.id))
-            return folders.first { folder in
-                same(folder.name, destination.subject) && folder.dividerID.map { dividerIDs.contains($0) } == true
-            }?.id
-        }
-        return folders.first { folder in
-            same(folder.name, destination.subject) && (folder.dividerID == nil || !dividers.contains { $0.id == folder.dividerID })
-        }?.id
+        let chain = dividerChain(destination.dividers, create: false)
+        guard chain.found else { return nil }
+        return folders(in: chain.id).first { same($0.name, destination.subject) }?.id
     }
 
-    /// The subject for a destination, made (with its divider) if it doesn't exist yet.
+    /// The subject for a destination, made (with its dividers) if it doesn't exist yet.
     private func makeSubject(for destination: ImportDestination?, created: inout Int) -> UUID? {
         guard let destination = destination else { return nil }
         if let existing = existingSubject(for: destination) { return existing }
-        var dividerID: UUID?
-        if let name = destination.divider {
-            dividerID = dividers.first { $0.name.compare(name, options: .caseInsensitive) == .orderedSame }?.id
-                ?? addDivider(named: name)?.id
-        }
-        guard let folder = addFolder(named: destination.subject, dividerID: dividerID) else { return nil }
+        let chain = dividerChain(destination.dividers, create: true)
+        guard let folder = addFolder(named: destination.subject, dividerID: chain.id) else { return nil }
         created += 1
         return folder.id
     }
@@ -1289,7 +1597,9 @@ final class NoteStore: ObservableObject {
     }
 
     func lastTouched(dividerID: UUID) -> Date? {
-        folders(in: dividerID).compactMap { lastTouched(folderID: $0.id) }.max()
+        let subjects = folders(in: dividerID).compactMap { lastTouched(folderID: $0.id) }
+        let inner = dividers(in: dividerID).compactMap { lastTouched(dividerID: $0.id) }
+        return (subjects + inner).max()
     }
 
     // MARK: Search

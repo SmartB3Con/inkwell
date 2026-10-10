@@ -291,6 +291,9 @@ final class BackupManager: ObservableObject {
         if result.alreadyHere > 0 {
             lines.append(result.alreadyHere == 1 ? "1 was already up to date." : "\(result.alreadyHere) were already up to date.")
         }
+        if result.redated > 0 {
+            lines.append(result.redated == 1 ? "Put right the date of 1 note." : "Put right the dates of \(result.redated) notes.")
+        }
         if !result.leftOut.isEmpty {
             lines.append("Not brought over: " + result.leftOut.joined(separator: ", ") + ".")
         }

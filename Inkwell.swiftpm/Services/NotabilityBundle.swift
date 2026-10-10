@@ -36,7 +36,7 @@ enum NotabilityBundle {
     struct Contents {
         var title: String?
         var created: Date?
-        /// The newest edit.
+        /// The newest writing (ink, shapes, attachments, erasing), else the newest change.
         var modified: Date?
         var pageSize: CGSize?
         /// 0 lines, 1 dots, 2 grid; nil blank.
@@ -52,6 +52,9 @@ enum NotabilityBundle {
     private enum Record: UInt8 {
         case document = 1, pdf = 2, stroke = 15, shape = 18, media = 22, erase = 25
     }
+
+    /// Records that are you writing in the note.
+    private static let writing = Set([Record.pdf, .stroke, .shape, .media, .erase].map(\.rawValue))
 
     /// Geometry decoded per byte of bundle at most: records can share one payload, so a small
     /// damaged file could otherwise decode into gigabytes of points.
@@ -99,12 +102,18 @@ enum NotabilityBundle {
             for i in 0..<count { erased.insert(try fb.recordID(start + 8 * i)) }
         }
 
+        // The newest record is the last change; the newest ink, shape, attachment or erase is the
+        // last time the note was written in (other records can change just from opening it).
         var newest: Int64?
+        var newestWriting: Int64?
         for record in records {
             if !erased.isEmpty, let id = try fb.field(record, 0), erased.contains(try fb.recordID(id)) { continue }
             if let time = try fb.field(record, 1) {
                 let ms = try fb.i64(time)
                 newest = max(newest ?? ms, ms)
+                if let kind = try fb.field(record, 4), Self.writing.contains(try fb.u8(kind)), Self.date(ms) != nil {
+                    newestWriting = max(newestWriting ?? ms, ms)
+                }
             }
             guard let typeField = try fb.field(record, 4), let type = Record(rawValue: try fb.u8(typeField)),
                   let payloadField = try fb.field(record, 5) else { continue }
@@ -170,7 +179,7 @@ enum NotabilityBundle {
                 break
             }
         }
-        contents.modified = newest.flatMap { Self.date($0) } ?? contents.created
+        contents.modified = newestWriting.flatMap { Self.date($0) } ?? newest.flatMap { Self.date($0) } ?? contents.created
         return contents
     }
 

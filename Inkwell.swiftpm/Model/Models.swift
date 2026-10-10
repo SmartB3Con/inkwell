@@ -269,6 +269,9 @@ struct ImportSource: Codable, Equatable {
     var id: String
     /// When that copy was last changed; only a newer copy replaces the note.
     var modified: Date
+    /// The date Inkwell gave the note when it came in (see `NoteStore.lastWritten`). While the
+    /// note's date is still this, you haven't changed it in Inkwell.
+    var dated: Date? = nil
 }
 
 /// A subject (Notability calls folders "subjects"). It can live inside a divider.
@@ -279,11 +282,13 @@ struct Folder: Codable, Identifiable, Equatable {
     var dividerID: UUID?
 }
 
-/// A Notability-style divider: a collapsible group of subjects.
+/// A Notability-style divider: a collapsible group of subjects (and other dividers).
 struct SubjectDivider: Codable, Identifiable, Equatable {
     var id: UUID
     var name: String
     var isCollapsed: Bool
+    /// The divider it's inside (nil: the top level).
+    var parentID: UUID? = nil
 }
 
 // MARK: - On-disk layout
@@ -344,4 +349,11 @@ extension UIColor {
         func byte(_ value: CGFloat) -> Int { Int((max(0, min(1, value)) * 255).rounded()) }
         return String(format: "%02X%02X%02X", byte(r), byte(g), byte(b))
     }
+}
+
+/// A note just brought in, for the "where does it go?" sheet after importing.
+struct ImportedNote: Identifiable, Equatable {
+    let id: UUID
+    /// Why it went where it did ("WCH11 on the first page").
+    var reason: String?
 }
