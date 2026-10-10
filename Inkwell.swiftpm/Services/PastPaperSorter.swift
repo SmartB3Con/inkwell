@@ -56,6 +56,7 @@ enum PastPaperSorter {
             guard let letters = Range(match.range(at: 1), in: text),
                   let tens = Range(match.range(at: 2), in: text),
                   let ones = Range(match.range(at: 3), in: text),
+                  text[tens].first?.isNumber == true || text[ones].first?.isNumber == true,   // not a word like "WMAIL"
                   let first = digit(text[tens]), let second = digit(text[ones]),
                   let found = module(letters: text[letters].uppercased(), number: first * 10 + second) else { continue }
             return found

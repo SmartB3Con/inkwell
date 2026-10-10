@@ -29,7 +29,7 @@ jobs:
         run: |
           mkdir -p samples
           # Synthetic notes from the inkvault project's tests (downloaded, not kept in this repo).
-          base=https://raw.githubusercontent.com/anthonytw/sempere/main/Tests/CLITests/Fixtures
+          base=https://raw.githubusercontent.com/anthonytw/sempere/main/Tests/SempereNotabilityTests/Fixtures
           for name in synthetic.note synthetic-gaps.note synthetic-attachments.note synthetic-text-audio.note synthetic-gaps.ntb; do
             curl -fsSL "$base/$name" -o "samples/$name" || echo "::warning::couldn't download $name"
           done
