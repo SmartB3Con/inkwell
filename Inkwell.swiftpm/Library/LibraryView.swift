@@ -29,14 +29,15 @@ struct OpenNote: Identifiable {
     var query: String? = nil
 }
 
-/// Dragged subjects carry this prefix; dragged notes are just their UUID.
+/// Dragged subjects and dividers carry these prefixes; dragged notes are just their UUID.
 private let subjectDragPrefix = "subject:"
+private let dividerDragPrefix = "divider:"
 
 private enum TextPrompt {
     case newFolder(UUID?)
     case renameFolder(UUID)
     case renameNote(UUID)
-    case newDivider
+    case newDivider(UUID?)
     case renameDivider(UUID)
 }
 
@@ -65,6 +66,8 @@ struct LibraryView: View {
     @State private var showCalendar = false
     @State private var showNotability = false
     @State private var infoNote: NoteMeta?
+    /// "Open Note" in the import sheet: opens once the sheet has gone.
+    @State private var openAfterReview: UUID?
 
     // MARK: Derived
 
@@ -110,7 +113,7 @@ struct LibraryView: View {
             list = list.filter { store.searchHit(for: $0, query: query) != nil }
         }
         switch sort {
-        case .modified: list.sort { $0.modifiedAt > $1.modifiedAt }
+        case .modified: list.sort { $0.modifiedAt != $1.modifiedAt ? $0.modifiedAt > $1.modifiedAt : $0.createdAt > $1.createdAt }
         case .created: list.sort { $0.createdAt > $1.createdAt }
         case .title: list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         }
@@ -190,6 +193,18 @@ struct LibraryView: View {
         .sheet(isPresented: $showNotability) {
             NotabilityImportView(store: store) { showImporter = true }
         }
+        .sheet(isPresented: Binding(get: { !store.importReview.isEmpty }, set: { if !$0 { store.importReview = [] } }),
+               onDismiss: {
+                   if let id = openAfterReview {
+                       openAfterReview = nil
+                       openNote = OpenNote(id: id)
+                   }
+               }) {
+            ImportReviewView(store: store, items: store.importReview) { id in
+                openAfterReview = id
+                store.importReview = []
+            }
+        }
         .sheet(item: $infoNote) { note in
             LibraryNoteInfo(note: note, store: store)
         }
@@ -215,7 +230,8 @@ struct LibraryView: View {
         ) { result in
             switch result {
             case .success(let urls):
-                open(store.importFiles(urls, folderID: currentFolderID))
+                // Then the import sheet asks where they go (see NoteStore.reviewImported).
+                store.importFiles(urls, folderID: currentFolderID)
             case .failure(let error):
                 store.errorMessage = error.localizedDescription
             }
@@ -234,7 +250,7 @@ struct LibraryView: View {
                 }
                 photoSelection = []
                 if let note = store.importImages(images, title: "Photos", folderID: currentFolderID) {
-                    openNote = OpenNote(id: note.id)
+                    store.reviewImported([note])
                 }
                 busyMessage = nil
             }
@@ -315,7 +331,7 @@ struct LibraryView: View {
                     looseSubjects
                         .padding(.top, 18)
 
-                    ForEach(store.dividers) { divider in
+                    ForEach(store.dividers(in: nil)) { divider in
                         dividerBlock(divider)
                             .padding(.top, 14)
                     }
@@ -361,7 +377,7 @@ struct LibraryView: View {
                 }
                 Button {
                     promptText = ""
-                    prompt = .newDivider
+                    prompt = .newDivider(nil)
                 } label: {
                     Label("New Divider", systemImage: "rectangle.split.3x1")
                 }
@@ -518,11 +534,7 @@ struct LibraryView: View {
         return VStack(alignment: .leading, spacing: 3) {
             sectionLabel("Subjects", targeted: dropTarget == key)
                 .dropDestination(for: String.self) { items, _ in
-                    let ids = subjectIDs(items)
-                    guard !ids.isEmpty else { return false }
-                    ids.forEach { store.moveFolder($0, toDivider: nil) }
-                    haptic()
-                    return true
+                    drop(items, into: nil)
                 } isTargeted: { setDropTarget(key, $0) }
 
             ForEach(subjects) { folder in
@@ -534,7 +546,7 @@ struct LibraryView: View {
                     promptText = ""
                     prompt = .newFolder(nil)
                 } label: {
-                    hintRow(store.dividers.isEmpty ? "Create your first subject" : "Drag a subject here to take it out of a divider",
+                    hintRow(store.dividers.isEmpty ? "Create your first subject" : "Drag a subject or divider here to take it out of a divider",
                             symbol: "plus")
                 }
                 .buttonStyle(.plain)
@@ -564,12 +576,14 @@ struct LibraryView: View {
         )
     }
 
-    /// A divider looks like a tab sticking out of a binder. Drop subjects on it to file them.
-    private func dividerBlock(_ divider: SubjectDivider) -> some View {
+    /// A divider looks like a tab sticking out of a binder. Drop subjects, or other dividers, on it
+    /// to put them inside; drag it by its tab into another divider.
+    private func dividerBlock(_ divider: SubjectDivider) -> AnyView {
         let subjects = store.folders(in: divider.id)
+        let inner = store.dividers(in: divider.id)
         let key = "divider:\(divider.id.uuidString)"
         let targeted = dropTarget == key
-        return VStack(alignment: .leading, spacing: 3) {
+        return AnyView(VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) { store.toggleDivider(divider.id) }
@@ -585,7 +599,7 @@ struct LibraryView: View {
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         touchedCaption(store.lastTouched(dividerID: divider.id))
-                        Text("\(subjects.count)")
+                        Text("\(store.subjectCount(inDivider: divider.id))")
                             .font(.system(size: 11, weight: .bold, design: .rounded))
                             .foregroundColor(.white.opacity(0.5))
                     }
@@ -603,6 +617,24 @@ struct LibraryView: View {
                         Label("New Subject in Divider", systemImage: "book.closed")
                     }
                     Button {
+                        promptText = ""
+                        prompt = .newDivider(divider.id)
+                    } label: {
+                        Label("New Divider Inside", systemImage: "rectangle.split.3x1")
+                    }
+                    Menu {
+                        if divider.parentID != nil {
+                            Button("Top Level") { store.moveDivider(divider.id, into: nil) }
+                        }
+                        ForEach(dividerChoices(excluding: divider.id)) { other in
+                            Button(store.dividerPath(other.id).map(\.name).joined(separator: " \u{203A} ")) {
+                                store.moveDivider(divider.id, into: other.id)
+                            }
+                        }
+                    } label: {
+                        Label("Move Into…", systemImage: "arrow.turn.down.right")
+                    }
+                    Button {
                         promptText = divider.name
                         prompt = .renameDivider(divider.id)
                     } label: {
@@ -611,7 +643,7 @@ struct LibraryView: View {
                     Button(role: .destructive) {
                         store.deleteDivider(divider.id)
                     } label: {
-                        Label("Delete Divider (keeps subjects)", systemImage: "trash")
+                        Label("Delete Divider (keeps what's in it)", systemImage: "trash")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -634,28 +666,34 @@ struct LibraryView: View {
             )
             .scaleEffect(targeted ? 1.02 : 1)
             .animation(.easeInOut(duration: 0.18), value: targeted)
+            .draggable(dividerDragPrefix + divider.id.uuidString) {
+                HStack(spacing: 8) {
+                    Image(systemName: "rectangle.split.3x1")
+                    Text(divider.name.uppercased())
+                        .font(.system(size: 13, weight: .heavy, design: .rounded))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .background(Capsule().fill(Theme.ink))
+            }
             .dropDestination(for: String.self) { items, _ in
-                let ids = subjectIDs(items)
-                guard !ids.isEmpty else { return false }
-                ids.forEach { store.moveFolder($0, toDivider: divider.id) }
-                if divider.isCollapsed { store.toggleDivider(divider.id) }
-                haptic()
-                return true
+                drop(items, into: divider.id)
             } isTargeted: { setDropTarget(key, $0) }
 
             if !divider.isCollapsed {
                 VStack(alignment: .leading, spacing: 3) {
+                    ForEach(inner) { child in
+                        dividerBlock(child)
+                            .padding(.top, 4)
+                    }
                     ForEach(subjects) { folder in
                         subjectRow(folder)
                     }
-                    if subjects.isEmpty {
-                        hintRow("Drag subjects here", symbol: "arrow.down.to.line")
+                    if subjects.isEmpty && inner.isEmpty {
+                        hintRow("Drag subjects or dividers here", symbol: "arrow.down.to.line")
                             .dropDestination(for: String.self) { items, _ in
-                                let ids = subjectIDs(items)
-                                guard !ids.isEmpty else { return false }
-                                ids.forEach { store.moveFolder($0, toDivider: divider.id) }
-                                haptic()
-                                return true
+                                drop(items, into: divider.id)
                             } isTargeted: { setDropTarget(key, $0) }
                     }
                 }
@@ -669,7 +707,35 @@ struct LibraryView: View {
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
+        })
+    }
+
+    /// Subjects and dividers dropped on a divider (nil: the top level) go inside it. A divider
+    /// never goes inside itself.
+    private func drop(_ items: [String], into dividerID: UUID?) -> Bool {
+        let subjects = subjectIDs(items)
+        let inner = dividerIDs(items).filter { dragged in
+            guard let target = dividerID else { return true }
+            return !store.divider(target, isInside: dragged)
         }
+        guard !subjects.isEmpty || !inner.isEmpty else { return false }
+        subjects.forEach { store.moveFolder($0, toDivider: dividerID) }
+        inner.forEach { store.moveDivider($0, into: dividerID) }
+        if let id = dividerID, store.dividers.first(where: { $0.id == id })?.isCollapsed == true {
+            store.toggleDivider(id)
+        }
+        haptic()
+        return true
+    }
+
+    /// Every divider by where it is, except `excluded` and what's inside it.
+    private func dividerChoices(excluding excluded: UUID? = nil) -> [SubjectDivider] {
+        store.dividers
+            .filter { divider in excluded.map { !store.divider(divider.id, isInside: $0) } ?? true }
+            .sorted {
+                store.dividerPath($0.id).map(\.name).joined(separator: "/")
+                    .localizedStandardCompare(store.dividerPath($1.id).map(\.name).joined(separator: "/")) == .orderedAscending
+            }
     }
 
     private func subjectRow(_ folder: Folder) -> some View {
@@ -763,8 +829,10 @@ struct LibraryView: View {
             }
             Menu {
                 Button("No Divider") { store.moveFolder(folder.id, toDivider: nil) }
-                ForEach(store.dividers) { divider in
-                    Button(divider.name) { store.moveFolder(folder.id, toDivider: divider.id) }
+                ForEach(dividerChoices()) { divider in
+                    Button(store.dividerPath(divider.id).map(\.name).joined(separator: " \u{203A} ")) {
+                        store.moveFolder(folder.id, toDivider: divider.id)
+                    }
                 }
             } label: {
                 Label("Move to Divider", systemImage: "rectangle.split.3x1")
@@ -820,6 +888,13 @@ struct LibraryView: View {
         }
     }
 
+    private func dividerIDs(_ items: [String]) -> [UUID] {
+        items.compactMap { item in
+            guard item.hasPrefix(dividerDragPrefix) else { return nil }
+            return UUID(uuidString: String(item.dropFirst(dividerDragPrefix.count)))
+        }
+    }
+
     private func setDropTarget(_ key: String, _ targeted: Bool) {
         if targeted {
             dropTarget = key
@@ -857,9 +932,8 @@ struct LibraryView: View {
         // Drag PDFs or images in from Files, Safari or Photos (Split View / Slide Over).
         .onDrop(of: [UTType.pdf, UTType.image], isTargeted: nil) { providers in
             busyMessage = "Importing…"
-            store.importDropped(providers, folderID: currentFolderID) { created in
+            store.importDropped(providers, folderID: currentFolderID) { _ in
                 busyMessage = nil
-                open(created)
             }
             return true
         }
@@ -959,9 +1033,7 @@ struct LibraryView: View {
                 Label("Import Photos…", systemImage: "photo.on.rectangle")
             }
             Button {
-                if let note = store.importFromPasteboard(folderID: currentFolderID) {
-                    openNote = OpenNote(id: note.id)
-                }
+                store.importFromPasteboard(folderID: currentFolderID)
             } label: {
                 Label("Paste PDF or Image", systemImage: "doc.on.clipboard")
             }
@@ -1154,12 +1226,6 @@ struct LibraryView: View {
 
     // MARK: Actions
 
-    private func open(_ created: [NoteMeta]) {
-        if created.count == 1, let first = created.first {
-            openNote = OpenNote(id: first.id)
-        }
-    }
-
     private func createNote() {
         if let note = store.createNote(folderID: currentFolderID, style: .lined) {
             openNote = OpenNote(id: note.id)
@@ -1183,7 +1249,7 @@ struct LibraryView: View {
         case .newFolder: return "New Subject"
         case .renameFolder: return "Rename Subject"
         case .renameNote: return "Rename Note"
-        case .newDivider: return "New Divider"
+        case .newDivider(let parent): return parent == nil ? "New Divider" : "New Divider Inside"
         case .renameDivider: return "Rename Divider"
         case nil: return ""
         }
@@ -1199,8 +1265,8 @@ struct LibraryView: View {
             store.renameFolder(id, to: promptText)
         case .renameNote(let id):
             store.rename(id, to: promptText)
-        case .newDivider:
-            store.addDivider(named: promptText)
+        case .newDivider(let parent):
+            store.addDivider(named: promptText, parentID: parent)
         case .renameDivider(let id):
             store.renameDivider(id, to: promptText)
         case nil:

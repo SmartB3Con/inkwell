@@ -387,6 +387,120 @@ func checkGarbage() {
     check(NotabilityPackage(url: file) == nil, "an empty file is refused")
 }
 
+// MARK: - Dates of imported notes (Services/ImportDates.swift)
+
+func checkDates() {
+    let calendar = Calendar.current
+    let day = calendar.date(from: DateComponents(year: 2026, month: 10, day: 2))!
+    check(ImportDates.titleDate("Note 2 October 2026") == day, "“Note 2 October 2026” was made on 2 Oct 2026")
+    check(ImportDates.titleDate("Note 2 Oct 2026") == day, "“Note 2 Oct 2026”")
+    check(ImportDates.titleDate("Note Oct 2, 2026") == day, "“Note Oct 2, 2026”")
+    check(ImportDates.titleDate("Note 2 Oct 2026 at 14:05").map { calendar.component(.hour, from: $0) } == 14, "a title with a time keeps it")
+    check(ImportDates.titleDate("Lecture 3 – Organic") == nil, "an ordinary title has no date")
+    check(ImportDates.titleDate("Notes on the 2026 syllabus") == nil, "a title that only mentions a year has no date")
+
+    let base = Date(timeIntervalSince1970: 1_790_000_000)
+    let made = (0..<8).map { base.addingTimeInterval(-Double($0) * 9 * 86_400) }
+    let stamped = (0..<8).map { ImportDates.DatedNote(modified: base.addingTimeInterval(Double($0) * 3), created: made[$0]) }
+    check(ImportDates.stamped(stamped).allSatisfy { $0 }, "8 old notes \u{201C}changed\u{201D} 3 s apart were stamped")
+    let edited = (0..<8).map { ImportDates.DatedNote(modified: base.addingTimeInterval(Double($0) * 300), created: made[$0]) }
+    check(!ImportDates.stamped(edited).contains(true), "notes edited 5 minutes apart are real edits")
+    let few = (0..<4).map { ImportDates.DatedNote(modified: base.addingTimeInterval(Double($0)), created: made[$0]) }
+    check(!ImportDates.stamped(few).contains(true), "4 notes changed together aren't enough to call it stamping")
+    let sameWeek = (0..<8).map { ImportDates.DatedNote(modified: base.addingTimeInterval(Double($0) * 3), created: base.addingTimeInterval(-3_600)) }
+    check(!ImportDates.stamped(sameWeek).contains(true), "notes all made the same day can change together")
+
+    let created = base.addingTimeInterval(-90 * 86_400)
+    check(ImportDates.lastWritten(notabilityDate: nil, ink: nil, created: created, title: "Organic", fallback: base) == created,
+          "a stamped note with no ink times: the day it was made")
+    let ink = base.addingTimeInterval(-10 * 86_400)
+    check(ImportDates.lastWritten(notabilityDate: nil, ink: ink, created: created, title: "Organic", fallback: base) == ink,
+          "a stamped note: its newest ink")
+    check(ImportDates.lastWritten(notabilityDate: created, ink: nil, created: created, title: "Note 2 October 2026", fallback: base) >= day,
+          "never before the day in its title")
+    check(ImportDates.lastWritten(notabilityDate: Date().addingTimeInterval(86_400), ink: nil, created: nil, title: nil, fallback: base) <= Date(),
+          "never in the future")
+}
+
+// MARK: - Past papers (Services/PastPaperSorter.swift)
+
+/// Runs an async check from this (synchronous) test runner.
+final class Box<T>: @unchecked Sendable {
+    var value: T?
+}
+
+func wait<T>(_ work: @escaping () async -> T) -> T {
+    let box = Box<T>()
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+        box.value = await work()
+        done.signal()
+    }
+    done.wait()
+    return box.value!
+}
+
+func pdf(_ draw: @escaping (CGRect) -> Void) -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("paper-\(UUID().uuidString).pdf")
+    let page = CGRect(x: 0, y: 0, width: 595, height: 842)
+    let data = UIGraphicsPDFRenderer(bounds: page).pdfData { context in
+        context.beginPage()
+        draw(page)
+    }
+    try? data.write(to: url)
+    return url
+}
+
+func checkPastPapers() {
+    let chem = PastPaperSorter.module(in: "Pearson Edexcel International Advanced Level\nPaper Reference WCH11/01")
+    check(chem?.code == "WCH11" && chem?.course == "Chemistry" && chem?.subjectName == "AS U1 PP", "WCH11/01: Chemistry AS U1 PP (\(chem?.subjectName ?? "-"))")
+    check(PastPaperSorter.module(in: "wma 11")?.unit == "P1", "handwritten “wma 11”: Pure 1")
+    check(PastPaperSorter.module(in: "(WPH14)").map { $0.unit + " " + $0.level } == "U4 A2", "WPH14: physics unit 4, A2")
+    check(PastPaperSorter.module(in: "WFM01/01")?.course == "Further Maths", "WFM01: further maths FP1")
+    check(PastPaperSorter.module(in: "WME02")?.unit == "M2", "WME02: mechanics 2")
+    check(PastPaperSorter.module(in: "WCHI1/0I")?.code == "WCH11", "read as WCHI1 (an I for a 1): still WCH11")
+    check(PastPaperSorter.module(in: "WCH07") == nil && PastPaperSorter.module(in: "WCH17") == nil, "no unit 7")
+    check(PastPaperSorter.module(in: "Send me an EMAIL with WMAIL") == nil, "words aren't codes")
+
+    let ids = (0..<6).map { _ in UUID() }
+    let subjects = [
+        PastPaperSorter.Subject(id: ids[0], name: "U1 Notes", dividers: ["Chemistry"]),
+        PastPaperSorter.Subject(id: ids[1], name: "AS U1 PP", dividers: ["Chemistry"]),
+        PastPaperSorter.Subject(id: ids[2], name: "U1 PP", dividers: ["Physics"]),
+        PastPaperSorter.Subject(id: ids[3], name: "Past Papers", dividers: ["Maths", "P1"]),
+        PastPaperSorter.Subject(id: ids[4], name: "P1 PP", dividers: ["Chem"]),
+        PastPaperSorter.Subject(id: ids[5], name: "Unit 2 past papers", dividers: ["Chem", "AS"])
+    ]
+    func best(_ code: String) -> UUID? {
+        PastPaperSorter.module(in: code).flatMap { PastPaperSorter.bestSubject(for: $0, among: subjects) }
+    }
+    check(best("WCH11") == ids[1], "WCH11 goes in Chemistry › AS U1 PP, not U1 Notes or Physics › U1 PP")
+    check(best("WPH11") == ids[2], "WPH11 goes in Physics › U1 PP")
+    check(best("WMA11") == ids[3], "WMA11 goes in Maths › P1 › Past Papers (not Chem › P1 PP)")
+    check(best("WCH12") == ids[5], "WCH12 goes in Chem › AS › Unit 2 past papers")
+    check(best("WCH14") == nil, "WCH14 has no subject yet (one is made)")
+    check(PastPaperSorter.courseDivider(for: PastPaperSorter.module(in: "WCH14")!, among: [(id: ids[0], name: "Physics"), (id: ids[1], name: "Chem")]) == ids[1],
+          "a new chemistry subject goes in your Chem divider")
+
+    let printed = pdf { _ in
+        ("Pearson Edexcel International Advanced Level\nChemistry\nPaper Reference WCH13/01" as NSString)
+            .draw(at: CGPoint(x: 60, y: 80), withAttributes: [.font: UIFont.systemFont(ofSize: 16)])
+    }
+    defer { try? FileManager.default.removeItem(at: printed) }
+    check(wait { await PastPaperSorter.module(inPDFAt: printed) }?.code == "WCH13", "a printed paper's code is read from its text")
+
+    // A scan: the code is only in a picture of the page.
+    let picture = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 300)).image { context in
+        UIColor.white.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 900, height: 300))
+        ("WPH12/01" as NSString).draw(at: CGPoint(x: 60, y: 90), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 90)])
+    }
+    let scanned = pdf { page in picture.draw(in: CGRect(x: 40, y: 60, width: page.width - 80, height: (page.width - 80) / 3)) }
+    defer { try? FileManager.default.removeItem(at: scanned) }
+    let read = wait { await PastPaperSorter.module(inPDFAt: scanned) }
+    check(read?.code == "WPH12", "a scanned paper's code is read off the page (\(read?.code ?? "nothing read"))")
+}
+
 // MARK: - Run
 
 let started = Date()
@@ -405,6 +519,10 @@ for argument in CommandLine.arguments.dropFirst() {
 }
 print("\n== other")
 checkGarbage()
+print("\n== dates")
+checkDates()
+print("\n== past papers")
+checkPastPapers()
 
 print("\n\(failures == 0 ? "All checks passed" : "\(failures) checks FAILED") in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
 exit(failures == 0 ? 0 : 1)

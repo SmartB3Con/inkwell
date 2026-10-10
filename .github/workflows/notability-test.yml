@@ -9,6 +9,8 @@ on:
     branches: [main, master]
     paths:
       - 'Inkwell.swiftpm/Services/Notability*.swift'
+      - 'Inkwell.swiftpm/Services/ImportDates.swift'
+      - 'Inkwell.swiftpm/Services/PastPaperSorter.swift'
       - 'Inkwell.swiftpm/Services/PaperRenderer.swift'
       - 'Inkwell.swiftpm/Ink/InkModel.swift'
       - 'Inkwell.swiftpm/Model/Models.swift'
@@ -47,6 +49,8 @@ jobs:
             Inkwell.swiftpm/Services/NotabilityNote.swift \
             Inkwell.swiftpm/Services/NotabilityBundle.swift \
             Inkwell.swiftpm/Services/NotabilityImporter.swift \
+            Inkwell.swiftpm/Services/ImportDates.swift \
+            Inkwell.swiftpm/Services/PastPaperSorter.swift \
             Inkwell.swiftpm/Services/PaperRenderer.swift \
             Inkwell.swiftpm/Ink/InkModel.swift \
             Inkwell.swiftpm/Model/Models.swift \

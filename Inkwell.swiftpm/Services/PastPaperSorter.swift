@@ -66,7 +66,7 @@ enum PastPaperSorter {
     private static func digit(_ text: Substring) -> Int? {
         switch text {
         case "O", "o": return 0
-        case "I", "l", "|": return 1
+        case "I", "i", "l", "L", "|": return 1
         default: return Int(text)
         }
     }
