@@ -18,16 +18,16 @@ struct NoteCardView: View {
         folder.map { Theme.folderColor($0.colorIndex) } ?? Color(white: 0.7)
     }
 
-    private let pageShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    private let pageShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ZStack {
                 if note.pages.count > 1 {
                     pageShape
-                        .fill(Color(white: 0.95))
+                        .fill(Theme.surface)
                         .overlay(pageShape.stroke(Color.black.opacity(0.06), lineWidth: 1))
-                        .rotationEffect(.degrees(3.5))
+                        .rotationEffect(.degrees(2))
                         .offset(x: 5, y: 3)
                         .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
                 }
@@ -37,15 +37,15 @@ struct NoteCardView: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(note.title)
-                    .font(.system(size: 16, weight: .semibold, design: .serif))
+                    .font(Theme.TypeScale.noteTitle)
                     .foregroundColor(.primary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 HStack(spacing: 6) {
                     if let folder = folder {
                         Text(folder.name.uppercased())
-                            .font(.system(size: 9.5, weight: .heavy, design: .rounded))
-                            .tracking(0.8)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .tracking(0.5)
                             .foregroundColor(spine)
                             .lineLimit(1)
                         Circle()
@@ -53,7 +53,7 @@ struct NoteCardView: View {
                             .frame(width: 3, height: 3)
                     }
                     Text(note.modifiedAt.formatted(.relative(presentation: .named)))
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(Theme.TypeScale.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
@@ -92,7 +92,7 @@ struct NoteCardView: View {
                 if note.isFavorite {
                     Image(systemName: "bookmark.fill")
                         .font(.system(size: 22))
-                        .foregroundColor(.orange)
+                        .foregroundColor(Theme.warmAccent)
                         .shadow(color: .black.opacity(0.2), radius: 1, y: 1)
                         .offset(y: -3)
                         .padding(.trailing, 12)
@@ -109,7 +109,7 @@ struct NoteCardView: View {
                         .padding(8)
                 }
             }
-            .shadow(color: .black.opacity(0.13), radius: 10, y: 5)
+            .shadow(color: Theme.shadow, radius: 10, y: 4)
             .contentShape(pageShape)
     }
 }
@@ -146,15 +146,16 @@ struct NoteRowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(note.title)
-                        .font(.system(size: 16, weight: .semibold, design: .serif))
+                        .font(Theme.TypeScale.noteTitle)
                         .foregroundColor(.primary)
                         .lineLimit(1)
                     if note.isFavorite {
-                        Image(systemName: "bookmark.fill").font(.caption).foregroundColor(.orange)
+                        Image(systemName: "bookmark.fill").font(.caption).foregroundColor(Theme.warmAccent)
                     }
                 }
                 Text("\(note.modifiedAt.formatted(.relative(presentation: .named))) · \(note.pages.count == 1 ? "1 page" : "\(note.pages.count) pages")")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Theme.TypeScale.caption)
+                    .lineLimit(1)
                     .foregroundColor(.secondary)
                 if let hit = hit, hit.snippet != nil, let query = query {
                     SearchSnippetView(hit: hit, query: query, lineLimit: 1)
@@ -165,7 +166,8 @@ struct NoteRowView: View {
 
             if let folder = folder {
                 Text(folder.name)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(Theme.TypeScale.caption)
+                    .lineLimit(1)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .foregroundColor(spine)
@@ -180,15 +182,16 @@ struct NoteRowView: View {
         .padding(.leading, 18)
         .padding(.trailing, 16)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(LibraryPalette.card)
         )
         .overlay(alignment: .leading) {
             UnevenSpine(color: spine)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .shadow(color: Theme.shadow, radius: 8, y: 3)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
@@ -212,7 +215,7 @@ struct SearchSnippetView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.accent.opacity(0.08)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent.opacity(0.08)))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(hit.source.label) on page \(hit.page + 1): \(hit.snippet ?? "")")
     }

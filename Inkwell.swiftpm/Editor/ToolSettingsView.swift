@@ -7,7 +7,7 @@ struct ToolSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(tool.title).font(.headline)
+            Text(tool.title).font(Theme.TypeScale.heading)
 
             if tool == .eraser {
                 eraserSection
@@ -29,11 +29,14 @@ struct ToolSettingsView: View {
                 ColourGrid(tools: tools, tool: tool)
 
                 Toggle("Pressure sensitivity", isOn: $tools.pressureSensitivity)
-                    .font(.subheadline)
+                    .font(Theme.TypeScale.body)
+                    .frame(minHeight: 44)
             }
         }
         .padding(20)
-        .frame(width: 340)
+        .frame(maxWidth: 340)
+        .background(Theme.surface)
+        .tint(Theme.accent)
     }
 
     private var inkKind: InkKind {
@@ -53,12 +56,12 @@ struct ToolSettingsView: View {
                     tools.updatePreset(.pen) { $0.style = style.rawValue }
                 } label: {
                     Text(style.title)
-                        .font(.subheadline)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
+                        .font(Theme.TypeScale.label)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
                         .foregroundColor(preset.penStyle == style ? Theme.accent : Color.primary)
                         .background(
-                            Capsule().fill(preset.penStyle == style ? Theme.accent.opacity(0.15) : Color(.secondarySystemFill))
+                            Capsule().fill(preset.penStyle == style ? Theme.accent.opacity(0.15) : Theme.inset)
                         )
                 }
                 .buttonStyle(.plain)
@@ -125,7 +128,7 @@ struct ThicknessControl: View {
                     )
                     stepButton("plus", to: preset.width + step)
                 }
-                HStack(spacing: 6) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
                     ForEach(quickSizes, id: \.self) { width in
                         quickSize(width, selected: abs(preset.width - width) < 0.05)
                     }
@@ -142,10 +145,10 @@ struct ThicknessControl: View {
             Circle()
                 .fill(Color.primary.opacity(0.85))
                 .frame(width: size, height: size)
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(selected ? Theme.accent.opacity(0.18) : Color(.secondarySystemFill))
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                        .fill(selected ? Theme.accent.opacity(0.18) : Theme.inset)
                 )
         }
         .buttonStyle(.plain)
@@ -158,8 +161,8 @@ struct ThicknessControl: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .bold))
-                .frame(width: 32, height: 32)
-                .background(Circle().fill(Color(.secondarySystemFill)))
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Theme.inset))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(symbol == "plus" ? "Thicker" : "Thinner")
@@ -181,14 +184,14 @@ struct ColourGrid: View {
                 Text("Colour — replaces the selected favourite")
                     .font(.caption)
                     .foregroundColor(.secondary)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 10) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 6), spacing: 8) {
                     ForEach(palette, id: \.self) { hex in
                         Button {
                             tools.setColor(hex: hex, for: tool)
                         } label: {
                             Circle()
                                 .fill(Color(UIColor(hex: hex)))
-                                .frame(height: 32)
+                                .frame(width: 28, height: 28)
                                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
                                 .overlay(
                                     Circle()
@@ -196,6 +199,8 @@ struct ColourGrid: View {
                                         .padding(-4)
                                         .opacity(hex.uppercased() == preset.colorHex.uppercased() ? 1 : 0)
                                 )
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -208,7 +213,8 @@ struct ColourGrid: View {
                     ),
                     supportsOpacity: false
                 )
-                .font(.subheadline)
+                .font(Theme.TypeScale.body)
+                    .frame(minHeight: 44)
             }
         }
     }

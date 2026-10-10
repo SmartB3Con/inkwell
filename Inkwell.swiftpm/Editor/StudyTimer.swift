@@ -222,11 +222,11 @@ struct PencilToastView: View {
                     .foregroundColor(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9)
-                    .background(Capsule().fill(Color.black.opacity(0.78)))
-                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    .background(Capsule().fill(Theme.ink.opacity(0.94)))
+                    .transition(.scale(scale: 0.96).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: tools.pencilToast)
+        .animation(.easeInOut(duration: 0.18), value: tools.pencilToast)
     }
 }
 
@@ -257,7 +257,7 @@ struct TimerPill: View {
                 }
             }
             .padding(.horizontal, timer.hasStarted ? 10 : 8)
-            .frame(height: 32)
+            .frame(minWidth: 44, minHeight: 44)
             .background(Capsule().fill(timer.isRunning ? Theme.accent.opacity(0.12) : Color.clear))
         }
         .accessibilityLabel("Timer")
@@ -294,7 +294,7 @@ struct TimerPanel: View {
                 Circle()
                     .trim(from: 0, to: timer.mode == .countdown ? 1 - timer.progress : (timer.isRunning ? 1 : 0))
                     .stroke(
-                        AngularGradient(colors: [Theme.accent, Color(red: 0.55, green: 0.36, blue: 0.96), Theme.accent], center: .center),
+                        AngularGradient(colors: [Theme.accent, Theme.success, Theme.accent], center: .center),
                         style: StrokeStyle(lineWidth: 12, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
@@ -311,14 +311,14 @@ struct TimerPanel: View {
             .frame(width: 190, height: 190)
 
             if timer.mode == .countdown && !timer.hasStarted {
-                HStack(spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                     ForEach(presets, id: \.self) { minutes in
                         Button("\(minutes)") { timer.setMinutes(minutes) }
                             .font(.subheadline.weight(.semibold))
-                            .frame(width: 40, height: 34)
+                            .frame(minWidth: 44, minHeight: 44)
                             .background(
                                 RoundedRectangle(cornerRadius: 10)
-                                    .fill(Int(timer.duration / 60) == minutes ? Theme.accent.opacity(0.18) : Color(.secondarySystemFill))
+                                    .fill(Int(timer.duration / 60) == minutes ? Theme.accent.opacity(0.18) : Theme.inset)
                             )
                             .buttonStyle(.plain)
                     }
@@ -338,7 +338,7 @@ struct TimerPanel: View {
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(Capsule().fill(Theme.accent))
+                        .background(Capsule().fill(Theme.action))
                         .foregroundColor(.white)
                 }
                 .buttonStyle(.plain)
@@ -350,7 +350,7 @@ struct TimerPanel: View {
                         Image(systemName: "flag.fill")
                             .font(.headline)
                             .frame(width: 46, height: 46)
-                            .background(Circle().fill(Color(.secondarySystemFill)))
+                            .background(Circle().fill(Theme.inset))
                     }
                     .buttonStyle(.plain)
                     .disabled(!timer.isRunning)
@@ -364,7 +364,7 @@ struct TimerPanel: View {
                         Image(systemName: "arrow.counterclockwise")
                             .font(.headline)
                             .frame(width: 46, height: 46)
-                            .background(Circle().fill(Color(.secondarySystemFill)))
+                            .background(Circle().fill(Theme.inset))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Reset")
@@ -384,7 +384,9 @@ struct TimerPanel: View {
                 .font(.footnote)
         }
         .padding(22)
-        .frame(width: 340)
+        .frame(maxWidth: 340)
+        .background(Theme.surface)
+        .tint(Theme.accent)
     }
 
 }
@@ -457,6 +459,7 @@ struct TimerStats: View {
 /// The running timer in the library, so it never disappears when you leave a note.
 struct LibraryTimerChip: View {
     @ObservedObject var timer: StudyTimer
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showPanel = false
 
     var body: some View {
@@ -467,13 +470,15 @@ struct LibraryTimerChip: View {
                 HStack(spacing: 7) {
                     Image(systemName: timer.isRunning ? "timer" : "pause.fill")
                         .font(.system(size: 13, weight: .bold))
-                    Text(timer.display)
-                        .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                    if sizeClass != .compact {
+                        Text(timer.display)
+                            .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                    }
                 }
                 .foregroundColor(timer.isRunning ? .white : Theme.accent)
-                .padding(.horizontal, 14)
-                .frame(height: 42)
-                .background(Capsule().fill(timer.isRunning ? Theme.accent : Theme.accent.opacity(0.14)))
+                .padding(.horizontal, sizeClass == .compact ? 10 : 14)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Capsule().fill(timer.isRunning ? Theme.action : Theme.accent.opacity(0.14)))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Study timer \(timer.display)")

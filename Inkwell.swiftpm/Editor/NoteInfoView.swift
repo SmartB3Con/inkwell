@@ -105,7 +105,7 @@ struct PageTimeBadge: View {
         } label: {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(tracker.isLive ? Color.green : Color.secondary.opacity(0.45))
+                    .fill(tracker.isLive ? Theme.success : Color.secondary.opacity(0.45))
                     .frame(width: 7, height: 7)
                 Text("P\(number)")
                     .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
@@ -115,8 +115,8 @@ struct PageTimeBadge: View {
             }
             .foregroundColor(.primary)
             .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(Capsule().fill(Color.primary.opacity(0.06)))
+            .frame(minWidth: 44, minHeight: 44)
+            .background(Capsule().fill(Theme.inset.opacity(0.6)))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Time on page \(number): \(ActivityStore.format(seconds))")

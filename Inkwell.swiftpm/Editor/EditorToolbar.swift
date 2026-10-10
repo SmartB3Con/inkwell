@@ -24,6 +24,18 @@ struct EditorNavBar: View {
     let onAskChatGPT: () -> Void
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            navigationRow
+            ScrollView(.horizontal, showsIndicators: false) {
+                navigationRow.fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .frame(height: 56)
+        .background(Theme.surface)
+        .tint(Theme.accent)
+    }
+
+    private var navigationRow: some View {
         HStack(spacing: 0) {
             Button(action: close) {
                 HStack(spacing: 3) {
@@ -35,7 +47,7 @@ struct EditorNavBar: View {
                     }
                 }
                 .padding(.horizontal, 6)
-                .frame(height: 40)
+                .frame(minWidth: 44, minHeight: 44)
             }
             .accessibilityLabel("Back to library")
 
@@ -88,8 +100,7 @@ struct EditorNavBar: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 50)
-        .background(Color(.systemBackground))
+        .frame(height: 56)
     }
 
     /// The note's name: tap for info (created, last modified, rename).
@@ -99,14 +110,14 @@ struct EditorNavBar: View {
         } label: {
             HStack(spacing: 5) {
                 Text(session.meta.title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(Theme.TypeScale.noteTitle)
                     .lineLimit(1)
                 Image(systemName: "info.circle")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.secondary)
             }
             .foregroundColor(.primary)
-            .frame(height: 40)
+            .frame(minWidth: 44, maxWidth: 220, minHeight: 44)
         }
         .accessibilityLabel("Note info")
         .popover(isPresented: $showInfo) {
@@ -127,10 +138,10 @@ struct EditorNavBar: View {
     private func barButton(_ symbol: String, active: Bool = false, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 18))
-                .frame(width: 38, height: 40)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 44)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                         .fill(active ? Theme.accent.opacity(0.14) : Color.clear)
                 )
         }
@@ -145,10 +156,10 @@ struct EditorNavBar: View {
         var body: some View {
             Button(action: action) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 18))
-                    .frame(width: 38, height: 40)
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 44, height: 44)
                     .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                             .fill(search.isActive ? Theme.accent.opacity(0.14) : Color.clear)
                     )
             }
@@ -168,9 +179,9 @@ struct EditorNavBar: View {
         } label: {
             Image(systemName: "bubble.left.and.text.bubble.right")
                 .font(.system(size: 17))
-                .frame(width: 38, height: 40)
+                .frame(width: 44, height: 44)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                         .fill(session.showChatGPT ? Theme.accent.opacity(0.14) : Color.clear)
                 )
         }
@@ -184,8 +195,8 @@ struct EditorNavBar: View {
             Button { onShare(.inkwell) } label: { Label("Export Inkwell Note", systemImage: "square.and.arrow.up.on.square") }
         } label: {
             Image(systemName: "square.and.arrow.up")
-                .font(.system(size: 18))
-                .frame(width: 38, height: 40)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 44)
         }
         .accessibilityLabel("Share")
     }
@@ -232,8 +243,8 @@ struct EditorNavBar: View {
             }
         } label: {
             Image(systemName: "ellipsis.circle")
-                .font(.system(size: 18))
-                .frame(width: 38, height: 40)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 44)
         }
         .accessibilityLabel("More")
     }
@@ -246,15 +257,7 @@ struct FloatingToolbox: View {
     let onPhoto: () -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            toolbox
-                .padding(.horizontal, 12)
-            ScrollView(.horizontal, showsIndicators: false) {
-                toolbox
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 14)
-            }
-        }
+        ChromeStrip { toolbox }
     }
 
     private var toolbox: some View {
@@ -265,8 +268,8 @@ struct FloatingToolbox: View {
 
             Button(action: onPhoto) {
                 Image(systemName: "photo.on.rectangle")
-                    .font(.system(size: 18))
-                    .frame(width: 42, height: 42)
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 44, height: 44)
                     .foregroundColor(Color.primary.opacity(0.75))
             }
             .buttonStyle(.plain)
@@ -280,15 +283,7 @@ struct FloatingToolbox: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(.systemBackground))
-                .shadow(color: .black.opacity(0.14), radius: 12, x: 0, y: 4)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .inkwellSurface()
     }
 }
 
@@ -315,13 +310,14 @@ struct ToolboxButton: View {
                     .fill(indicatorColor)
                     .frame(width: 16, height: 3.5)
             }
-            .frame(width: 42, height: 42)
+            .frame(width: 44, height: 44)
             .foregroundColor(isSelected ? Theme.accent : Color.primary.opacity(0.75))
             .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                     .fill(isSelected ? Theme.accent.opacity(0.13) : Color.clear)
             )
             .contentShape(Rectangle())
+            .animation(Theme.quickAnimation, value: isSelected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tool.title)
@@ -386,12 +382,14 @@ struct StyleTray: View {
                         .fill(Color(UIColor(hex: preset.colors[index])))
                         .frame(width: 24, height: 24)
                         .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
-                        .padding(3)
+                        .padding(5)
                         .overlay(
                             Circle()
                                 .strokeBorder(Theme.accent, lineWidth: 2)
                                 .opacity(index == preset.colorIndex ? 1 : 0)
                         )
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Colour \(index + 1)")
@@ -418,7 +416,7 @@ struct StyleTray: View {
                             .foregroundColor(.white)
                             .shadow(radius: 1)
                     )
-                    .padding(3)
+                    .padding(10)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("More colours")
@@ -444,7 +442,7 @@ struct StyleTray: View {
                         .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
                         .frame(width: Self.dotSize(preset.widths[index], range: range),
                                height: Self.dotSize(preset.widths[index], range: range))
-                        .frame(width: 30, height: 30)
+                        .frame(width: 44, height: 44)
                         .background(
                             Circle().fill(index == preset.widthIndex ? Theme.accent.opacity(0.16) : Color.clear)
                         )
@@ -497,7 +495,7 @@ struct StyleTray: View {
                     Circle()
                         .strokeBorder(Color.primary.opacity(0.7), lineWidth: 1.5)
                         .frame(width: CGFloat(8 + index * 6), height: CGFloat(8 + index * 6))
-                        .frame(width: 30, height: 30)
+                        .frame(width: 44, height: 44)
                         .background(
                             Circle().fill(index == tools.eraserSizeIndex ? Theme.accent.opacity(0.16) : Color.clear)
                         )
@@ -520,9 +518,9 @@ struct StyleTray: View {
             tools.partialEraser = partial
         } label: {
             Text(title)
-                .font(.footnote.weight(selected ? .semibold : .regular))
+                .font(Theme.TypeScale.label)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .frame(minHeight: 44)
                 .foregroundColor(selected ? Theme.accent : Color.primary)
                 .background(Capsule().fill(selected ? Theme.accent.opacity(0.14) : Color.clear))
         }

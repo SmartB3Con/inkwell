@@ -322,8 +322,8 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 28)
-                .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.folders)
-                .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.dividers)
+                .animation(.easeInOut(duration: 0.2), value: store.folders)
+                .animation(.easeInOut(duration: 0.2), value: store.dividers)
             }
 
             sidebarFooter
@@ -342,7 +342,7 @@ struct LibraryView: View {
                     .foregroundColor(.white)
             }
             .frame(width: 34, height: 34)
-            .shadow(color: Theme.accent.opacity(0.5), radius: 8, y: 3)
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
 
             Text("Inkwell")
                 .font(.system(size: 27, weight: .bold, design: .serif))
@@ -374,7 +374,7 @@ struct LibraryView: View {
                 }
                 .foregroundColor(.white)
                 .padding(.horizontal, 13)
-                .frame(height: 34)
+                .frame(height: 44)
                 .background(Capsule().fill(Color.white.opacity(0.12)))
                 .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
             }
@@ -397,7 +397,7 @@ struct LibraryView: View {
                 }
                 .foregroundColor(.white.opacity(0.7))
                 .padding(.horizontal, 12)
-                .frame(height: 34)
+                .frame(height: 44)
                 .background(Capsule().fill(Color.white.opacity(0.07)))
             }
             .buttonStyle(.plain)
@@ -406,7 +406,7 @@ struct LibraryView: View {
 
             Text(store.notes.count == 1 ? "1 note" : "\(store.notes.count) notes")
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundColor(.white.opacity(0.35))
+                .foregroundColor(.white.opacity(0.55))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -474,11 +474,11 @@ struct LibraryView: View {
             HStack(spacing: 12) {
                 Image(systemName: "calendar")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(.green)
+                    .foregroundColor(Theme.success)
                     .frame(width: 30, height: 30)
                     .background(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.green.opacity(0.17))
+                            .fill(Theme.success.opacity(0.17))
                     )
                 Text("Study Calendar")
                     .font(.system(size: 15, weight: .medium))
@@ -487,7 +487,7 @@ struct LibraryView: View {
                 if seconds >= 60 {
                     Text(ActivityStore.short(seconds) + " today")
                         .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundColor(.white.opacity(0.42))
+                        .foregroundColor(.white.opacity(0.62))
                 }
             }
             .padding(.horizontal, 8)
@@ -503,7 +503,7 @@ struct LibraryView: View {
             if let date = date {
                 Text(TouchedCaption.text(date))
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white.opacity(0.38))
+                    .foregroundColor(.white.opacity(0.58))
                     .lineLimit(1)
                     .fixedSize()
                     .accessibilityLabel("Last touched \(date.formatted(date: .abbreviated, time: .omitted))")
@@ -546,7 +546,7 @@ struct LibraryView: View {
         HStack(spacing: 8) {
             Text(title.uppercased())
                 .font(.system(size: 11.5, weight: .heavy, design: .rounded))
-                .tracking(1.5)
+                .tracking(1.2)
                 .foregroundColor(.white.opacity(0.45))
             Rectangle()
                 .fill(Color.white.opacity(0.08))
@@ -572,7 +572,7 @@ struct LibraryView: View {
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Button {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { store.toggleDivider(divider.id) }
+                    withAnimation(.easeInOut(duration: 0.2)) { store.toggleDivider(divider.id) }
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: "chevron.right")
@@ -581,7 +581,7 @@ struct LibraryView: View {
                             .frame(width: 12)
                         Text(divider.name.uppercased())
                             .font(.system(size: 12, weight: .heavy, design: .rounded))
-                            .tracking(1.3)
+                            .tracking(1)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         touchedCaption(store.lastTouched(dividerID: divider.id))
@@ -590,6 +590,7 @@ struct LibraryView: View {
                             .foregroundColor(.white.opacity(0.5))
                     }
                     .foregroundColor(.white.opacity(0.78))
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -616,12 +617,12 @@ struct LibraryView: View {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(.white.opacity(0.55))
-                        .frame(width: 28, height: 28)
+                        .frame(width: 44, height: 44)
                 }
             }
             .padding(.leading, 10)
             .padding(.trailing, 4)
-            .frame(height: 38)
+            .frame(height: 44)
             .background(
                 DividerTabShape()
                     .fill(targeted ? Theme.accent.opacity(0.35) : Color.white.opacity(0.07))
@@ -632,7 +633,7 @@ struct LibraryView: View {
                             style: StrokeStyle(lineWidth: targeted ? 1.5 : 1, dash: targeted ? [5, 3] : []))
             )
             .scaleEffect(targeted ? 1.02 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: targeted)
+            .animation(.easeInOut(duration: 0.18), value: targeted)
             .dropDestination(for: String.self) { items, _ in
                 let ids = subjectIDs(items)
                 guard !ids.isEmpty else { return false }
@@ -682,7 +683,7 @@ struct LibraryView: View {
             HStack(spacing: 12) {
                 NotebookCover(color: color)
                     .frame(width: 19, height: 24)
-                    .shadow(color: color.opacity(0.55), radius: selected ? 6 : 3, y: 1)
+                    .shadow(color: .black.opacity(0.16), radius: selected ? 4 : 2, y: 1)
                 Text(folder.name)
                     .font(.system(size: 15, weight: selected ? .semibold : .regular))
                     .foregroundColor(.white.opacity(selected ? 1 : 0.84))
@@ -692,7 +693,7 @@ struct LibraryView: View {
                 countBadge(count(in: folder.id), highlighted: selected)
             }
             .padding(.horizontal, 10)
-            .frame(height: 42)
+            .frame(height: 44)
             .background(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(selected ? color.opacity(0.26) : Color.white.opacity(targeted ? 0.1 : 0))
@@ -783,7 +784,7 @@ struct LibraryView: View {
     private func countBadge(_ count: Int, highlighted: Bool) -> some View {
         Text("\(count)")
             .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
-            .foregroundColor(.white.opacity(highlighted ? 0.9 : 0.42))
+            .foregroundColor(.white.opacity(highlighted ? 1 : 0.62))
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Capsule().fill(Color.white.opacity(highlighted ? 0.14 : 0)))
@@ -797,10 +798,10 @@ struct LibraryView: View {
                 .font(.system(size: 13))
                 .multilineTextAlignment(.leading)
         }
-        .foregroundColor(.white.opacity(0.38))
+        .foregroundColor(.white.opacity(0.58))
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
@@ -837,7 +838,7 @@ struct LibraryView: View {
     }
 
     private func toggleSidebar() {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { showSidebar.toggle() }
+        withAnimation(.easeInOut(duration: 0.22)) { showSidebar.toggle() }
     }
 
     // MARK: Desk – the notes
@@ -866,7 +867,7 @@ struct LibraryView: View {
 
     private func deskHeader(_ notes: [NoteMeta]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: sizeClass == .compact ? 0 : 10) {
                 Button(action: toggleSidebar) {
                     headerChip("sidebar.left")
                 }
@@ -875,7 +876,8 @@ struct LibraryView: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(screenTitle)
-                        .font(.system(size: 32, weight: .bold, design: .serif))
+                        .font(.system(size: sizeClass == .compact ? 22 : 32, weight: .bold, design: .serif))
+                        .minimumScaleFactor(0.7)
                         .lineLimit(1)
                     HStack(spacing: 8) {
                         Capsule()
@@ -888,7 +890,7 @@ struct LibraryView: View {
                     }
                 }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 0)
 
                 LibraryTimerChip(timer: StudyTimer.shared)
                 importMenu
@@ -898,7 +900,7 @@ struct LibraryView: View {
 
             searchField
         }
-        .padding(.horizontal, 26)
+        .padding(.horizontal, sizeClass == .compact ? 8 : 24)
         .padding(.top, 16)
         .padding(.bottom, 12)
     }
@@ -907,8 +909,9 @@ struct LibraryView: View {
         Image(systemName: symbol)
             .font(.system(size: 16, weight: .semibold))
             .foregroundColor(.primary)
-            .frame(width: 42, height: 42)
-            .background(Circle().fill(LibraryPalette.chip))
+            .frame(width: 44, height: 44)
+            .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(LibraryPalette.card))
+            .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
     }
 
     private var searchField: some View {
@@ -932,14 +935,16 @@ struct LibraryView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundColor(.secondary)
+                        .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 42)
+        .frame(height: 44)
         .frame(maxWidth: 440)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(LibraryPalette.chip))
+        .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(LibraryPalette.card))
+        .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
     }
 
     private var importMenu: some View {
@@ -980,12 +985,11 @@ struct LibraryView: View {
     }
 
     private var layoutToggle: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             layoutButton("grid", symbol: "square.grid.2x2")
             layoutButton("list", symbol: "list.bullet")
         }
-        .padding(3)
-        .background(Capsule().fill(LibraryPalette.chip))
+        .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(LibraryPalette.chip))
     }
 
     private func layoutButton(_ value: String, symbol: String) -> some View {
@@ -995,8 +999,8 @@ struct LibraryView: View {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(layout == value ? .white : .secondary)
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(layout == value ? Theme.accent : Color.clear))
+                .frame(width: 44, height: 44)
+                .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(layout == value ? Theme.action : Color.clear))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(value == "grid" ? "Grid" : "List")
@@ -1015,7 +1019,7 @@ struct LibraryView: View {
             .frame(height: 58)
             .background(Capsule().fill(LibraryPalette.ink))
             .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 1))
-            .shadow(color: Theme.accent.opacity(0.45), radius: 18, y: 8)
+            .shadow(color: Theme.shadow, radius: 14, y: 6)
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel("New note")
@@ -1039,13 +1043,13 @@ struct LibraryView: View {
                         .contextMenu { noteMenu(note) }
                     }
                 }
-                .padding(.horizontal, 26)
+                .padding(.horizontal, sizeClass == .compact ? 12 : 24)
                 .padding(.top, 6)
                 .padding(.bottom, 110)
             }
         } else {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 168, maximum: 230), spacing: 30)], spacing: 34) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 220), spacing: 24)], spacing: 28) {
                     ForEach(notes) { note in
                         Button {
                             openFromLibrary(note)
@@ -1057,7 +1061,7 @@ struct LibraryView: View {
                         .contextMenu { noteMenu(note) }
                     }
                 }
-                .padding(.horizontal, 26)
+                .padding(.horizontal, sizeClass == .compact ? 12 : 24)
                 .padding(.top, 10)
                 .padding(.bottom, 110)
             }
@@ -1136,7 +1140,7 @@ struct LibraryView: View {
                     Label("Import a File", systemImage: "square.and.arrow.down")
                         .font(.system(size: 15, weight: .semibold))
                         .padding(.horizontal, 18)
-                        .frame(height: 42)
+                        .frame(height: 44)
                         .background(Capsule().fill(LibraryPalette.chip))
                 }
                 .buttonStyle(PressableStyle())
