@@ -36,13 +36,13 @@ The full list of your instructions, kept up to date as new ones come in.
    - ✅ **"Squeeze should only TOGGLE ERASER FFS FIX THIS"** (8 Oct, build b1bc380).
      - Squeeze now only toggles the eraser: eraser on, squeeze again to go back to the tool you had. The squeeze menu (Hold to Erase, Previous Tool, Colours, Off) is gone, so an old setting can't change it.
      - A squeeze iPadOS reports as "cancelled" instead of "let go" now counts too. Before, those squeezes did nothing.
-   - 🔨 **Eraser only while you're squeezing** (10 Oct). Your words: "also for fucks sake the pencil still switches to eraser forever when i squeeze pencil when it is supposed to temporarily TOGGLE when i am squeezing pencil".
+   - ✅ **Eraser only while you're squeezing** (10 Oct, build d0c6231). Your words: "also for fucks sake the pencil still switches to eraser forever when i squeeze pencil when it is supposed to temporarily TOGGLE when i am squeezing pencil".
      - Squeeze and hold: eraser. Let go: back to the tool you had. Squeezing while on the eraser borrows your last tool the same way.
      - If iPadOS ever loses a "let go", the next squeeze puts it right; leaving the note or the app also ends it.
      - Double-tap still swaps your own last two tools (a squeeze doesn't count as one).
 9a. ✅ **Can't change the pen colour** (6 Oct). The rainbow **+** button next to the colour dots (in the floating toolbox's style tray) opens every colour plus a custom picker.
-    - 🔨 **Tap the colour you've already picked to change it** (10 Oct), like Notability. Your words: "also when i click a colour i should be able to change it not click the other button while having it selected".
-    - 🔨 **Better thickness picking** (10 Oct). Your words: "also improve the thickness slection and shit".
+    - ✅ **Tap the colour you've already picked to change it** (10 Oct, build d0c6231), like Notability. Your words: "also when i click a colour i should be able to change it not click the other button while having it selected".
+    - ✅ **Better thickness picking** (10 Oct, build d0c6231). Your words: "also improve the thickness slection and shit".
       - The three size dots show their real thickness, in the pen's colour.
       - Tap the size you already have: a live preview, a slider, −/+ in 0.1 pt steps and 8 quick sizes.
 10. ✅ Ink can't go **outside the page border**. Strokes are clipped at the edge.
@@ -55,9 +55,9 @@ The full list of your instructions, kept up to date as new ones come in.
       - A Pencil tap that only lets go leaves no dot. Writing straight away still writes.
 13. ✅ If the page is still scrolling, the **first Pencil touch only stops the scroll** (no ink); the next touch writes.
 14. ✅ **Smoother, better performance, cut the bloat, efficient.**
-14a. 🔨 **The lasso picks up a whole stroke even if it only catches part of it** (10 Oct). Your words: "allow me to select a whole object even if i selected just a small part of it".
+14a. ✅ **The lasso picks up a whole stroke even if it only catches part of it** (10 Oct, build d0c6231). Your words: "allow me to select a whole object even if i selected just a small part of it".
     - Catching any part of a stroke or shape selects all of it, like Notability (it used to need half of it inside).
-14b. 🔨 **Text boxes: less basic** (10 Oct). Your words: "Improve the textbox  thing make it less basic".
+14b. ✅ **Text boxes: less basic** (10 Oct, build d0c6231). Your words: "Improve the textbox  thing make it less basic".
     - The bar under a selected text box: font (System, Serif, Rounded, Monospaced, Marker, Handwriting, Chalkboard), size (−/+ or a list), bold, italic, underline, strikethrough, alignment, bullets, colour (12 + custom), and a background fill and border.
     - Boxes grow as you type. Return on a bullet starts the next one; return on an empty bullet ends the list.
     - A new text box starts with the font, size and colour you used last.
@@ -138,10 +138,10 @@ The full list of your instructions, kept up to date as new ones come in.
 30. ✅ **The "create subject / divider" button goes at the top right**, above the subjects and dividers ("+ New" next to the Inkwell logo).
 31. ✅ **Not the default Apple UI – be creative.** Library redesigned: dark ink sidebar with notebook-style subjects and binder-tab dividers, a warm paper desk, notebook cards with subject-coloured spines, serif titles, floating New Note button.
 
-31b. 🔨 **Subjects inside dividers keep their own folder name** (10 Oct). Your words: "Also like the folders after nesting the subjects in the divider and shit shouldnt have the name of the host folder as the name."
+31b. ✅ **Subjects inside dividers keep their own folder name** (10 Oct, build d0c6231). Your words: "Also like the folders after nesting the subjects in the divider and shit shouldnt have the name of the host folder as the name."
     - A backup's folders now come in as Chemistry › AS › U1 PP. It used to make a subject called "AS – U1 PP" inside Chemistry.
     - Subjects already imported that way are split up automatically into nested dividers (only ones holding imported notes).
-31c. 🔨 **Dividers inside dividers** (10 Oct). Your words: "Also dividers should be able to be inside dividers."
+31c. ✅ **Dividers inside dividers** (10 Oct, build d0c6231). Your words: "Also dividers should be able to be inside dividers."
     - Drag a divider by its tab onto another divider. Or use its ••• menu: New Divider Inside, Move Into…
     - Drop it on "Subjects" to take it back to the top level.
     - Deleting a divider keeps what's in it; its subjects and dividers move up one level.
@@ -179,7 +179,7 @@ The full list of your instructions, kept up to date as new ones come in.
 32e. ✅ **Import Word documents** (8 Oct, build 59e2c7e; not tried on the iPad yet). Your words: "add support for docx".
     - .docx and .doc become notes of PDF pages to write on, like in Notability. Library › Import, or "Open in Inkwell" from Files, Dropbox or Mail.
     - Free and offline: iOS's own document viewer lays the document out, and it's printed onto US Letter pages.
-32f. 🔨 **Dates of imported notes are wrong** (10 Oct). Your words: "Thing is the like last date modified is all fucked up now after importing.. what can be done about that? Also i mean the ones that say note 2 october 2026 you can ddef bring to the front".
+32f. ✅ **Dates of imported notes are wrong** (10 Oct, build d0c6231). Your words: "Thing is the like last date modified is all fucked up now after importing.. what can be done about that? Also i mean the ones that say note 2 october 2026 you can ddef bring to the front".
     - Why: Notability's own "modified" date can be stamped onto lots of old notes at once (an update or a sync rewrites them). In a backup, a file's date can also be when it was downloaded.
     - Now:
       - Six or more notes "changed" seconds apart, although they were made weeks apart, are spotted. For those, the time of the newest ink in the note's .ntb is used (Notability records when every stroke was written), or else the day the note was made.
@@ -188,12 +188,13 @@ The full list of your instructions, kept up to date as new ones come in.
       - Sorting by Date Modified breaks ties by Date Created.
     - Notes already imported are fixed when the app opens, if you haven't changed them in Inkwell.
     - For the best dates, run Restore or Import from Notability on the same backup again. It reads the ink times and puts the dates right ("Put right the dates of N notes").
-32g. 🔨 **Past papers file themselves by module code** (10 Oct). Your words: "also if a past paper says  say WMA11/01 like ok basically for all math further math chemistry and physics modules i want it to be able to recognise the module and then put it into that unit Past papers so like for chem if i have wch11 written on the first page it should put it on chemistry AS u1 PP Like automatically" and "file names will not have that no".
+32g. ✅ **Past papers file themselves by module code** (10 Oct, build d0c6231). Your words: "also if a past paper says  say WMA11/01 like ok basically for all math further math chemistry and physics modules i want it to be able to recognise the module and then put it into that unit Past papers so like for chem if i have wch11 written on the first page it should put it on chemistry AS u1 PP Like automatically" and "file names will not have that no".
     - Pearson Edexcel IAL codes: maths (WMA11–14 P1–P4, WMA01/02 C12/C34, WME01–03, WST01–03, WDM11), further maths (WFM01–03), chemistry (WCH11–16 and WCH01–06), physics (WPH…) and biology (WBI…).
     - It goes in your subject for that unit's past papers if you have one (e.g. "U1 PP" in Chemistry, or Chem › AS › "Unit 1 past papers"). Otherwise it makes one: Chemistry › AS U1 PP.
     - The import sheet says what it found ("Filed by the WCH11 on the first page"), and you can change it there.
+    - Checked on GitHub in the iOS simulator: codes in text, handwritten-style "wma 11", misread letters (WCHI1), a printed PDF and a scanned page; the right subject among look-alikes.
     - The code is read from the first page itself (printed text, or handwriting/scans read on the iPad), not the file name.
-32h. 🔨 **After importing a file: ask which subject it goes in, with an Open Note button** (10 Oct). Your words: "Also when i import a file into inkwell it should give me the prompt of which subject and shit to put it into and be able to click open note".
+32h. ✅ **After importing a file: ask which subject it goes in, with an Open Note button** (10 Oct, build d0c6231). Your words: "Also when i import a file into inkwell it should give me the prompt of which subject and shit to put it into and be able to click open note".
     - After Import, Open in Inkwell, share, paste, drag-and-drop or photos: a sheet lists what came in. Each has a subject menu (every subject by where it is, or New Subject…) and Open Note.
     - With a note open, the new one opens straight away and a banner says where it went.
 33. ✅ **Share to Inkwell from other apps**, in the installed app.
@@ -239,6 +240,6 @@ The full list of your instructions, kept up to date as new ones come in.
 
 ## How to work with me
 41. ✅ **Keep all your instructions in this document, always**, and update it before every context compaction.
-42. 🔨 **Codex improves the design in parallel** (10 Oct). Your words: "also ask codex on 6.1 sol high effort to improve the design and shit in parallel+". Codex (gpt-6.1-sol, high effort) works on its own copy of the code (branch codex-design); its changes are checked and merged in.
+42. ✅ **Codex improves the design in parallel** (10 Oct, build d0c6231). Your words: "also ask codex on 6.1 sol high effort to improve the design and shit in parallel+". Codex (gpt-6.1-sol, high effort) works on its own copy of the code (branch codex-design); its changes are checked and merged in.
     - Codex's design pass: one indigo / warm-paper theme with proper dark mode, softer cards and shadows, larger touch targets (44 pt), calmer animations, and roomier toolbars, panels, timer, calendar and settings. Behaviour unchanged.
     - It built cleanly on GitHub and was merged into main.
