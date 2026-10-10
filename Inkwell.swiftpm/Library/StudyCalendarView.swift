@@ -70,7 +70,7 @@ struct StudyCalendarView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
-                .padding(22)
+                .padding(16)
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
             }
@@ -93,11 +93,11 @@ struct StudyCalendarView: View {
         let week = total(totals, in: calendar.dateInterval(of: .weekOfYear, for: Date()))
         let thisMonth = total(totals, in: calendar.dateInterval(of: .month, for: Date()))
         let allTime = totals.values.reduce(0, +)
-        return HStack(spacing: 12) {
-            statCard("Today", today, symbol: "sun.max.fill", tint: .orange)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 12)], spacing: 12) {
+            statCard("Today", today, symbol: "sun.max.fill", tint: Theme.warmAccent)
             statCard("This Week", week, symbol: "calendar", tint: Theme.accent)
-            statCard("This Month", thisMonth, symbol: "calendar.circle.fill", tint: .purple)
-            statCard("All Time", allTime, symbol: "books.vertical.fill", tint: .green)
+            statCard("This Month", thisMonth, symbol: "calendar.circle.fill", tint: Theme.folderColor(4))
+            statCard("All Time", allTime, symbol: "books.vertical.fill", tint: Theme.success)
         }
     }
 
@@ -107,7 +107,7 @@ struct StudyCalendarView: View {
                 .font(.system(size: 15, weight: .bold))
                 .foregroundColor(tint)
             Text(ActivityStore.format(seconds))
-                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .font(Theme.TypeScale.metric)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(title)
@@ -121,8 +121,9 @@ struct StudyCalendarView: View {
 
     private var card: some View {
         RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(Color(.systemBackground))
-            .shadow(color: .black.opacity(0.06), radius: 8, y: 3)
+            .fill(Theme.surface)
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+            .shadow(color: Theme.shadow, radius: 10, y: 3)
     }
 
     // MARK: Month
@@ -143,11 +144,15 @@ struct StudyCalendarView: View {
                     shiftMonth(-1)
                 } label: {
                     Image(systemName: "chevron.left").font(.headline)
+                        .frame(width: 44, height: 44)
+                        .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(Theme.inset))
                 }
                 Spacer()
                 VStack(spacing: 2) {
                     Text(month.formatted(.dateTime.month(.wide).year()))
-                        .font(.system(size: 20, weight: .bold, design: .serif))
+                        .font(Theme.TypeScale.heading)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Text(ActivityStore.format(total(totals, in: interval)) + " this month")
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -157,27 +162,40 @@ struct StudyCalendarView: View {
                     shiftMonth(1)
                 } label: {
                     Image(systemName: "chevron.right").font(.headline)
+                        .frame(width: 44, height: 44)
+                        .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(Theme.inset))
                 }
                 .disabled(isCurrentMonth)
             }
 
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
-            LazyVGrid(columns: columns, spacing: 6) {
-                ForEach(0..<7, id: \.self) { index in
-                    Text(ordered[index])
-                        .font(.caption2.weight(.bold))
-                        .foregroundColor(.secondary)
+            ViewThatFits(in: .horizontal) {
+                monthGrid(monthKeys, offset: offset, weekdays: ordered, totals: totals, busiest: busiest)
+                ScrollView(.horizontal, showsIndicators: true) {
+                    monthGrid(monthKeys, offset: offset, weekdays: ordered, totals: totals, busiest: busiest)
+                        .frame(width: 344)
                 }
-                ForEach(0..<offset, id: \.self) { _ in
-                    Color.clear.frame(height: 50)
-                }
-                ForEach(monthKeys, id: \.self) { day in
-                    dayCell(day, seconds: totals[ActivityStore.dayKey(day)] ?? 0, busiest: busiest)
-                }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(18)
         .background(card)
+    }
+
+    private func monthGrid(_ days: [Date], offset: Int, weekdays: [String], totals: [String: Double], busiest: Double) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
+            ForEach(0..<7, id: \.self) { index in
+                Text(weekdays[index])
+                    .font(Theme.TypeScale.caption)
+                    .foregroundColor(.secondary)
+            }
+            ForEach(0..<offset, id: \.self) { _ in
+                Color.clear.frame(height: 50)
+            }
+            ForEach(days, id: \.self) { day in
+                dayCell(day, seconds: totals[ActivityStore.dayKey(day)] ?? 0, busiest: busiest)
+            }
+        }
+        .frame(minWidth: 344)
     }
 
     private func shiftMonth(_ step: Int) {
@@ -202,18 +220,18 @@ struct StudyCalendarView: View {
                     .opacity(0.85)
             }
             .foregroundColor(strength > 0.5 ? .white : .primary)
-            .frame(maxWidth: .infinity)
+            .frame(minWidth: 44, maxWidth: .infinity)
             .frame(height: 50)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(seconds > 0 ? Theme.accent.opacity(strength) : Color.primary.opacity(0.04))
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .fill(seconds > 0 ? Theme.action.opacity(strength) : Theme.inset.opacity(0.6))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                     .stroke(selected ? Color.primary : (today ? Theme.accent : Color.clear), lineWidth: selected ? 2 : 1.5)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle())
     }
 
     // MARK: A day
@@ -230,7 +248,7 @@ struct StudyCalendarView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text(date.formatted(.dateTime.weekday(.wide).day().month(.wide)))
-                    .font(.system(size: 18, weight: .bold, design: .serif))
+                    .font(Theme.TypeScale.heading)
                 Spacer()
                 Text(ActivityStore.format(total))
                     .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -265,6 +283,7 @@ struct StudyCalendarView: View {
                                 .font(.caption.weight(.bold))
                                 .foregroundColor(.secondary)
                         }
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -291,16 +310,15 @@ struct StudyCalendarView: View {
         let most = max(1, rows.first?.value ?? 1)
 
         return VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            VStack(alignment: .leading, spacing: 12) {
                 Text("By Subject")
-                    .font(.system(size: 18, weight: .bold, design: .serif))
-                Spacer()
+                    .font(Theme.TypeScale.heading)
                 Picker("Range", selection: $subjectScope) {
                     Text(month.formatted(.dateTime.month(.wide))).tag(0)
                     Text("All Time").tag(1)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 220)
+                .frame(maxWidth: 280, minHeight: 44)
             }
             if rows.isEmpty {
                 Text("Nothing studied yet.")

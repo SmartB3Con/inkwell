@@ -69,6 +69,9 @@ struct PaperSettingsView: View {
                     Text("Only pages Inkwell created are restyled. Pages from imported PDFs are never changed.")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.paper)
+            .tint(Theme.accent)
             .navigationTitle("Paper")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -146,7 +149,11 @@ struct PaperPickerBar: View {
     let onImport: () -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
+        ChromeStrip { picker }
+    }
+
+    private var picker: some View {
+        HStack(spacing: 8) {
             ForEach(PaperStyle.allCases) { style in
                 let selected = session.meta.paperStyle == style
                 Button {
@@ -154,7 +161,7 @@ struct PaperPickerBar: View {
                 } label: {
                     VStack(spacing: 5) {
                         PaperSwatch(style: style, color: session.meta.paperColor)
-                            .frame(width: 40, height: 52)
+                            .frame(width: 44, height: 52)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 5)
                                     .stroke(selected ? Theme.accent : Color.primary.opacity(0.15), lineWidth: selected ? 2.5 : 1)
@@ -163,6 +170,7 @@ struct PaperPickerBar: View {
                             .font(.caption2.weight(.medium))
                             .foregroundColor(selected ? Theme.accent : .primary)
                     }
+                    .frame(minWidth: 44)
                 }
                 .buttonStyle(.plain)
             }
@@ -173,7 +181,7 @@ struct PaperPickerBar: View {
                 VStack(spacing: 5) {
                     Image(systemName: "doc.badge.plus")
                         .font(.system(size: 22))
-                        .frame(width: 40, height: 52)
+                        .frame(width: 44, height: 52)
                     Text("Import")
                         .font(.caption2.weight(.medium))
                 }
@@ -187,17 +195,14 @@ struct PaperPickerBar: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 22))
                     .foregroundColor(.secondary)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Hide paper picker")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(.systemBackground))
-                .shadow(color: .black.opacity(0.15), radius: 14, y: 4)
-        )
+        .inkwellSurface()
     }
 }
 
@@ -210,7 +215,11 @@ struct InkSelectionBar: View {
     private static let colors = ["000000", "1F5FD6", "E0262B", "1E9E4A", "FF9500", "AF52DE"]
 
     var body: some View {
-        HStack(spacing: 14) {
+        ChromeStrip { selectionControls }
+    }
+
+    private var selectionControls: some View {
+        HStack(spacing: 4) {
             Text(info.count == 1 ? "1 stroke" : "\(info.count) strokes")
                 .font(.callout.weight(.semibold))
 
@@ -223,7 +232,9 @@ struct InkSelectionBar: View {
                     Circle()
                         .fill(Color(UIColor(hex: hex)))
                         .frame(width: 22, height: 22)
-                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
+                        .overlay(Circle().strokeBorder(Theme.border, lineWidth: 1))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -241,6 +252,7 @@ struct InkSelectionBar: View {
                 Label("Convert", systemImage: "wand.and.stars")
                     .labelStyle(.titleAndIcon)
                     .font(.callout.weight(.semibold))
+                    .frame(minHeight: 44)
             }
 
             Button {
@@ -251,8 +263,8 @@ struct InkSelectionBar: View {
                     .font(.callout.weight(.semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(Color(red: 0.06, green: 0.64, blue: 0.5)))
+                    .frame(minHeight: 44)
+                    .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(Theme.action))
             }
             .buttonStyle(.plain)
 
@@ -270,13 +282,10 @@ struct InkSelectionBar: View {
                 Text("Done").fontWeight(.semibold)
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(
-            Capsule()
-                .fill(Color(.systemBackground))
-                .shadow(color: .black.opacity(0.15), radius: 12, y: 3)
-        )
+        .buttonStyle(ChromeButtonStyle())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .inkwellSurface()
     }
 }
 
@@ -306,31 +315,32 @@ struct ObjectInspector: View {
 
     var body: some View {
         if let object = session.selectedObject {
-            HStack(spacing: 12) {
-                if object.kind == .text {
-                    textControls(object, style: object.textStyle ?? TextBoxStyle())
-                    Divider().frame(height: 22)
-                } else {
-                    Text("Drag to move · corner dot to resize")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
-
-                Button(role: .destructive) {
-                    session.deleteSelectedObject()
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .accessibilityLabel("Delete")
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background(
-                Capsule()
-                    .fill(Color(.systemBackground))
-                    .shadow(color: .black.opacity(0.15), radius: 12, y: 3)
-            )
+            ChromeStrip { inspector(object) }
         }
+    }
+
+    private func inspector(_ object: PageObject) -> some View {
+        HStack(spacing: 4) {
+            if object.kind == .text {
+                textControls(object, style: object.textStyle ?? TextBoxStyle())
+                Divider().frame(height: 22)
+            } else {
+                Text("Drag to move · corner dot to resize")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
+            Button(role: .destructive) {
+                session.deleteSelectedObject()
+            } label: {
+                Image(systemName: "trash")
+            }
+            .accessibilityLabel("Delete")
+        }
+        .buttonStyle(ChromeButtonStyle())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .inkwellSurface()
     }
 
     @ViewBuilder
@@ -355,7 +365,7 @@ struct ObjectInspector: View {
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
             }
-            .frame(minWidth: 92)
+            .frame(minWidth: 92, minHeight: 44)
         }
         .accessibilityLabel("Font")
 
@@ -373,7 +383,7 @@ struct ObjectInspector: View {
             } label: {
                 Text("\(Int(object.fontSize.rounded()))")
                     .font(.callout.monospacedDigit())
-                    .frame(minWidth: 28)
+                    .frame(minWidth: 44, minHeight: 44)
             }
             .accessibilityLabel("Text size")
             Button {
@@ -416,6 +426,8 @@ struct ObjectInspector: View {
                 .fill(Color(UIColor(hex: object.colorHex)))
                 .frame(width: 22, height: 22)
                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("Text colour")
         .popover(isPresented: $showColours) {
@@ -450,6 +462,7 @@ struct ObjectInspector: View {
                                       style: StrokeStyle(lineWidth: 1.5, dash: style.borderHex == nil ? [3, 2] : []))
                 )
         }
+        .frame(width: 44, height: 44)
         .accessibilityLabel("Fill and border")
     }
 
@@ -459,9 +472,9 @@ struct ObjectInspector: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: on ? .bold : .regular))
-                .frame(width: 30, height: 30)
+                .frame(width: 44, height: 44)
                 .foregroundColor(on ? Theme.accent : Color.primary)
-                .background(RoundedRectangle(cornerRadius: 7).fill(on ? Theme.accent.opacity(0.15) : Color.clear))
+                .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(on ? Theme.accent.opacity(0.15) : Color.clear))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)
@@ -479,14 +492,14 @@ struct ObjectInspector: View {
     private func colourPicker(_ object: PageObject) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Text Colour").font(.headline)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 6), spacing: 8) {
                 ForEach(Self.textColors, id: \.self) { hex in
                     Button {
                         session.styleSelectedText { $0.colorHex = hex }
                     } label: {
                         Circle()
                             .fill(Color(UIColor(hex: hex)))
-                            .frame(height: 32)
+                            .frame(width: 28, height: 28)
                             .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
                             .overlay(
                                 Circle()
@@ -494,6 +507,8 @@ struct ObjectInspector: View {
                                     .padding(-4)
                                     .opacity(hex.uppercased() == object.colorHex.uppercased() ? 1 : 0)
                             )
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -506,10 +521,12 @@ struct ObjectInspector: View {
                 ),
                 supportsOpacity: false
             )
-            .font(.subheadline)
+            .font(Theme.TypeScale.body)
+            .frame(minHeight: 44)
         }
         .padding(20)
-        .frame(width: 320)
+        .frame(maxWidth: 320)
+        .background(Theme.surface)
     }
 }
 
@@ -520,11 +537,12 @@ struct ZoomHUD: View {
 
     var body: some View {
         Text("\(percent)%")
-            .font(.system(size: 15, weight: .semibold).monospacedDigit())
+            .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
             .foregroundColor(.white)
             .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(Color.black.opacity(0.72)))
+            .padding(.vertical, 9)
+            .background(Capsule().fill(Theme.ink.opacity(0.94)))
+            .shadow(color: Theme.shadow, radius: 8, y: 3)
     }
 }
 
@@ -546,12 +564,8 @@ struct PageCounter: View {
                 .font(.system(size: 14, weight: .semibold).monospacedDigit())
                 .foregroundColor(.primary)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                    Capsule()
-                        .fill(Color(.systemBackground))
-                        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-                )
+                .frame(minWidth: 64, minHeight: 44)
+                .inkwellSurface(radius: Theme.controlRadius)
         }
     }
 }

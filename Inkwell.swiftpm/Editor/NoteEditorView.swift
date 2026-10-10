@@ -126,10 +126,10 @@ struct NoteEditorView: View {
                     Color.black.opacity(0.25).ignoresSafeArea()
                     VStack(spacing: 12) {
                         ProgressView()
-                        Text(session.busyMessage).font(.callout)
+                        Text(session.busyMessage).font(Theme.TypeScale.label)
                     }
                     .padding(24)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.surfaceRadius, style: .continuous))
                 }
             }
         }
@@ -200,22 +200,28 @@ struct NoteEditorView: View {
         PDFEditorView(session: session)
             .ignoresSafeArea(.container, edges: .bottom)
             .overlay(alignment: .top) {
-                VStack(spacing: 10) {
+                VStack(spacing: 8) {
                     FloatingToolbox(tools: session.tools) { showPhotoPicker = true }
                     NoteSearchOverlay(session: session, search: session.search)
                     ZoomReadout(chrome: session.chrome)
                 }
-                .padding(.top, 10)
+                .padding(.top, 12)
             }
             .overlay(alignment: .bottom) {
                 bottomBar
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 12)
                     .animation(.easeInOut(duration: 0.2), value: session.inkSelection)
             }
             .overlay(alignment: .bottomTrailing) {
                 PageCounter(session: session, chrome: session.chrome)
-                    .padding(18)
+                    .padding(.trailing, 18)
+                    .padding(.bottom, pageCounterInset)
             }
+    }
+
+    private var pageCounterInset: CGFloat {
+        if session.inkSelection != nil || session.selectedObjectID != nil { return 110 }
+        return session.showPaperPicker ? 144 : 18
     }
 
     @ViewBuilder

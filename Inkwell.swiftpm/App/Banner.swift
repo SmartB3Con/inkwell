@@ -10,24 +10,25 @@ struct BannerView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(Color.white, Theme.accent)
+                        .foregroundStyle(Color.white, Theme.action)
                     Text(message)
-                        .font(.subheadline.weight(.semibold))
+                        .font(Theme.TypeScale.label)
                         .foregroundColor(.white)
                         .lineLimit(2)
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 18)
-                .padding(.vertical, 11)
+                .padding(.vertical, 12)
+                .frame(minHeight: 44)
                 .background(
-                    Capsule()
-                        .fill(Color(red: 0.11, green: 0.12, blue: 0.16).opacity(0.94))
-                        .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
+                    RoundedRectangle(cornerRadius: Theme.surfaceRadius, style: .continuous)
+                        .fill(Theme.ink.opacity(0.96))
+                        .shadow(color: Theme.shadow, radius: 12, y: 4)
                 )
                 .onTapGesture { store.banner = nil }
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: store.banner)
+        .animation(.easeInOut(duration: 0.22), value: store.banner)
     }
 }

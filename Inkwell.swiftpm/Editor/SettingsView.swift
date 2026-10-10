@@ -61,6 +61,10 @@ struct InkSettingsView: View {
                     Text("Packs this app into an .ipa file. Save it to Files (or AirDrop it to your PC), then install it with Sideloadly or AltStore using your Apple ID. The installed app gets its own home-screen icon and appears in other apps' share sheets. With a free Apple ID, re-install every 7 days – your notes are kept.")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.paper)
+            .font(Theme.TypeScale.body)
+            .tint(Theme.accent)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -125,7 +129,8 @@ struct PencilTestRow: View {
                 }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 6)
+        .frame(minHeight: 44)
         .background(PencilProbe { heard = $0 })
     }
 

@@ -10,9 +10,11 @@ struct PagesSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
+            HStack(spacing: 2) {
                 Text("Pages")
-                    .font(.subheadline.weight(.semibold))
+                    .font(Theme.TypeScale.noteTitle)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Text("\(chrome.pageCount)")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
@@ -21,8 +23,8 @@ struct PagesSidebar: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundColor(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color(.tertiarySystemFill)))
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Theme.inset))
                 }
                 .accessibilityLabel("Hide pages")
             }
@@ -54,7 +56,7 @@ struct PagesSidebar: View {
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 70)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 6)
+                                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                                         .strokeBorder(Color.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                                 )
                         }
@@ -62,7 +64,7 @@ struct PagesSidebar: View {
                         .foregroundColor(.secondary)
                         .accessibilityLabel("Add page")
                     }
-                    .padding(14)
+                    .padding(12)
                 }
                 .onAppear {
                     scroll(proxy, to: chrome.currentPageIndex, animated: false)
@@ -72,8 +74,8 @@ struct PagesSidebar: View {
                 }
             }
         }
-        .frame(width: 150)
-        .background(Color(.secondarySystemBackground))
+        .frame(width: 144)
+        .background(Theme.paper)
         .confirmationDialog(
             "Delete this page?",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
@@ -116,12 +118,12 @@ struct PageThumbnailCell: View {
                 session.goTo(page: index)
             } label: {
                 thumbnail
-                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .stroke(isCurrent ? Theme.accent : Color.primary.opacity(0.12), lineWidth: isCurrent ? 3 : 1)
                     )
-                    .shadow(color: .black.opacity(0.10), radius: 3, y: 1)
+                    .shadow(color: Theme.shadow, radius: 6, y: 2)
             }
             .buttonStyle(.plain)
 
@@ -137,7 +139,7 @@ struct PageThumbnailCell: View {
                     Image(systemName: "play.circle.fill")
                         .font(.system(size: 17))
                         .foregroundColor(Theme.accent.opacity(0.85))
-                        .frame(width: 26, height: 22)
+                        .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Replay page \(index + 1)")
@@ -210,7 +212,7 @@ struct PageTimeLabel: View {
                 .foregroundColor(.secondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
-                .background(Capsule().fill(Color.primary.opacity(0.07)))
+                .background(Capsule().fill(Theme.inset))
         }
     }
 }
