@@ -13,14 +13,14 @@ struct InkSettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Squeeze (Pencil Pro)", value: "Toggle Eraser")
+                    LabeledContent("Squeeze (Pencil Pro)", value: "Eraser While Squeezing")
                     LabeledContent("Double-Tap", value: "Switch Tool")
                     PencilTestRow()
                     Toggle("Draw with Finger", isOn: $tools.fingerDrawing)
                 } header: {
                     Text("Apple Pencil")
                 } footer: {
-                    Text("Squeeze: the eraser, and squeeze again to go back to the tool you had. Double-tap: switches between your last two tools.\n\nWith Draw with Finger off, the Pencil writes and one finger scrolls. With it on, scroll with two fingers.")
+                    Text("Squeeze: the eraser while you squeeze; let go and you're back on your tool. Double-tap: switches between your last two tools.\n\nWith Draw with Finger off, the Pencil writes and one finger scrolls. With it on, scroll with two fingers.")
                 }
 
                 Section {

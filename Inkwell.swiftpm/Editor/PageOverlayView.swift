@@ -154,6 +154,7 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
                 let view = PageObjectView(object: object, image: image)
                 view.onSelect = { [weak self] id in self?.session?.selectObject(id) }
                 view.onCommit = { [weak self] updated in self?.session?.commitObject(updated) }
+                view.onTextChange = { [weak self] typed in self?.session?.textObjectChanged(typed) }
                 view.onGhost = { [weak self] ghost, frame in self?.session?.setDragGhost(ghost, windowFrame: frame) }
                 view.onMoveOffPage = { [weak self] moved, point in
                     self?.session?.moveObject(moved, droppedAt: point) ?? false

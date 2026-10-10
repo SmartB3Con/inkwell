@@ -72,7 +72,8 @@ final class ToolState: ObservableObject {
 
     @Published var tool: EditorTool = .pen {
         didSet {
-            if tool != oldValue { previousTool = oldValue }
+            // A squeeze only borrows the eraser: double-tap still swaps your last two tools.
+            if tool != oldValue && toolBeforeSqueeze == nil { previousTool = oldValue }
             persist()
         }
     }
@@ -87,13 +88,14 @@ final class ToolState: ObservableObject {
     @Published var fingerDrawing = false { didSet { persist() } }
     @Published var undoGestures = true { didSet { persist() } }
     @Published var autoAddPages = true { didSet { persist() } }
+    /// New text boxes start like the last one you styled.
+    @Published var textStyle = TextBoxStyle() { didSet { persist() } }
+    @Published var textSize: CGFloat = 18 { didSet { persist() } }
+    @Published var textColor: String? = nil { didSet { persist() } }
 
     private(set) var previousTool: EditorTool = .eraser
-    /// A squeeze has started and we're waiting for you to let go.
-    private var squeezeDown = false
-    /// The squeeze was acted on before its release arrived (see `handleSqueeze`).
-    private var squeezeDoneEarly = false
-    private var squeezeFallback: DispatchWorkItem?
+    /// While you're squeezing: the tool to go back to when you let go.
+    private var toolBeforeSqueeze: EditorTool?
 
     /// Short "Eraser" / "Pen" toast after a Pencil double-tap or squeeze.
     @Published var pencilToast: EditorTool?
@@ -122,6 +124,9 @@ final class ToolState: ObservableObject {
         var fingerDrawing: Bool
         var undoGestures: Bool
         var autoAddPages: Bool?   // optional so settings saved by older versions still load
+        var textStyle: TextBoxStyle?
+        var textSize: CGFloat?
+        var textColor: String?
     }
 
     init() {
@@ -139,16 +144,22 @@ final class ToolState: ObservableObject {
         fingerDrawing = stored.fingerDrawing
         undoGestures = stored.undoGestures
         autoAddPages = stored.autoAddPages ?? true
+        textStyle = stored.textStyle ?? TextBoxStyle()
+        textSize = stored.textSize ?? 18
+        textColor = stored.textColor
     }
 
     private func persist() {
         let stored = Stored(
-            tool: tool, pen: pen, pencil: pencil, highlighter: highlighter,
+            tool: toolBeforeSqueeze ?? tool, pen: pen, pencil: pencil, highlighter: highlighter,
             partialEraser: partialEraser, eraserSizeIndex: eraserSizeIndex,
             pressureSensitivity: pressureSensitivity, predictiveInk: predictiveInk,
             shapeRecognition: shapeRecognition, fingerDrawing: fingerDrawing,
             undoGestures: undoGestures,
-            autoAddPages: autoAddPages
+            autoAddPages: autoAddPages,
+            textStyle: textStyle,
+            textSize: textSize,
+            textColor: textColor
         )
         if let data = try? JSONEncoder().encode(stored) {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
@@ -237,39 +248,28 @@ final class ToolState: ObservableObject {
         announce(tool)
     }
 
-    /// Squeeze: the eraser, or back from the eraser to the tool you had before it. Nothing else.
-    func toggleEraser() {
-        if tool == .eraser {
-            tool = previousTool == .eraser ? .pen : previousTool
-        } else {
-            tool = .eraser
-        }
-        announce(tool)
-    }
-
-    /// Each squeeze toggles the eraser exactly once, when you let go. iPadOS sometimes reports
-    /// the end of a squeeze as "cancelled", and sometimes not at all: both still count (the
-    /// second after 1 s), and a late "let go" after that is ignored.
+    /// Squeeze: the eraser only while you squeeze. Let go and you're back on the tool you had.
+    /// (Squeezing while on the eraser borrows your last tool the same way.) iPadOS sometimes
+    /// reports letting go as "cancelled"; that counts too.
     func handleSqueeze(_ phase: PencilSqueezePhase) {
         switch phase {
         case .began:
-            squeezeDown = true
-            squeezeDoneEarly = false
-            squeezeFallback?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                guard let self = self, self.squeezeDown else { return }
-                self.squeezeDown = false
-                self.squeezeDoneEarly = true
-                self.toggleEraser()
-            }
-            squeezeFallback = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+            // Already squeezing: the last squeeze's end never arrived, so this one's end ends both.
+            guard toolBeforeSqueeze == nil else { return }
+            toolBeforeSqueeze = tool
+            tool = tool == .eraser ? (previousTool == .eraser ? .pen : previousTool) : .eraser
+            announce(tool)
         case .ended, .cancelled:
-            squeezeFallback?.cancel()
-            let acted = squeezeDoneEarly
-            squeezeDown = false
-            squeezeDoneEarly = false
-            if !acted { toggleEraser() }
+            endSqueeze()
         }
+    }
+
+    /// Back to the tool you had before the squeeze (also when you leave the note mid-squeeze).
+    func endSqueeze() {
+        guard let back = toolBeforeSqueeze else { return }
+        tool = back
+        toolBeforeSqueeze = nil
+        persist()
+        announce(tool)
     }
 }

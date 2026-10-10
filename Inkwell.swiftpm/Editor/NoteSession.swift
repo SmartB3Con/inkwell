@@ -187,6 +187,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
             .sink { [weak self] _ in
                 guard let self = self, !self.finished else { return }
+                self.tools.endSqueeze()
                 self.tracker.pause()
                 self.rememberPage()
                 self.saveNow(final: true)
@@ -347,6 +348,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     /// (only notes made with New Note – imported notes are always kept).
     func finishEditing() {
         guard !finished else { return }
+        tools.endSqueeze()
         tracker.pause()
         rememberPage()
         if isUntouchedNewNote() {
@@ -1603,7 +1605,23 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     // MARK: Objects (text boxes & images)
 
     func objects(on pageID: UUID) -> [PageObject] {
-        meta.objects.filter { $0.pageID == pageID }
+        meta.objects.filter { $0.pageID == pageID }.map(withTyping)
+    }
+
+    /// Text being typed into a box right now; it goes into the note when typing ends. (Kept
+    /// apart so each keystroke doesn't redraw the whole editor.)
+    private var typing: [UUID: (text: String, frame: CGRect)] = [:]
+
+    func textObjectChanged(_ object: PageObject) {
+        typing[object.id] = (object.text, object.frame)
+    }
+
+    private func withTyping(_ object: PageObject) -> PageObject {
+        guard let typed = typing[object.id] else { return object }
+        var object = object
+        object.text = typed.text
+        object.frame = typed.frame
+        return object
     }
 
     func image(for object: PageObject) -> UIImage? {
@@ -1616,7 +1634,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     var selectedObject: PageObject? {
         guard let id = selectedObjectID else { return nil }
-        return meta.objects.first { $0.id == id }
+        return meta.objects.first { $0.id == id }.map(withTyping)
     }
 
     func selectObject(_ id: UUID?) {
@@ -1643,8 +1661,10 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             width: width,
             height: 44
         )
+        // A new box looks like the last one you styled.
         let object = PageObject(id: UUID(), pageID: pageID, kind: .text, frame: frame,
-                                text: "", fontSize: 18, colorHex: tools.pen.colorHex)
+                                text: "", fontSize: tools.textSize, colorHex: tools.textColor ?? tools.pen.colorHex,
+                                textStyle: tools.textStyle)
         meta.objects.append(object)
         metaDirty = true
         showPaperPicker = false
@@ -1733,6 +1753,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     /// Called by the page overlay when the user finishes moving, resizing or editing an object.
     func commitObject(_ object: PageObject) {
+        typing[object.id] = nil
         guard let index = meta.objects.firstIndex(where: { $0.id == object.id }) else { return }
         if object.kind == .text, object.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             removeObject(id: object.id)
@@ -1747,13 +1768,27 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func updateSelectedObject(_ change: (inout PageObject) -> Void) {
         guard let id = selectedObjectID,
               let index = meta.objects.firstIndex(where: { $0.id == id }) else { return }
-        var object = meta.objects[index]
+        var object = withTyping(meta.objects[index])
         change(&object)
         meta.objects[index] = object
+        if typing[id] != nil { typing[id] = (object.text, object.frame) }
         metaDirty = true
         overlays[object.pageID]?.reloadObjects(objects(on: object.pageID))
         thumbs.pageChanged(object.pageID)
         scheduleSave()
+    }
+
+    /// Restyles the selected text box. New text boxes start with the same font, size and
+    /// colour (not its fill or border).
+    func styleSelectedText(_ change: (inout PageObject) -> Void) {
+        updateSelectedObject(change)
+        guard let object = selectedObject, object.kind == .text else { return }
+        var remembered = object.textStyle ?? TextBoxStyle()
+        remembered.fillHex = nil
+        remembered.borderHex = nil
+        tools.textStyle = remembered
+        tools.textSize = object.fontSize
+        tools.textColor = object.colorHex
     }
 
     func deleteSelectedObject() {
@@ -1762,6 +1797,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     }
 
     private func removeObject(id: UUID) {
+        typing[id] = nil
         guard let object = meta.objects.first(where: { $0.id == id }) else { return }
         meta.objects.removeAll { $0.id == id }
         if object.hasImage {

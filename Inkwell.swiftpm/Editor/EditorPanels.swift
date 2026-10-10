@@ -282,44 +282,33 @@ struct InkSelectionBar: View {
 
 // MARK: - Text box / image inspector
 
+/// The bar under a selected text box or picture. For text: font, size, bold / italic /
+/// underline / strikethrough, alignment, bullets, colour, and the box's fill and border.
 struct ObjectInspector: View {
     @ObservedObject var session: NoteSession
+    @State private var showColours = false
 
-    private static let textColors = ["000000", "1F5FD6", "E0262B", "1E9E4A", "FF9500"]
+    private struct Fill: Hashable {
+        let name: String
+        let hex: String?
+    }
+
+    private static let textColors = [
+        "000000", "48484A", "8E8E93", "1F5FD6", "0A84FF", "30B0C7",
+        "1E9E4A", "34C759", "FF9500", "E0262B", "FF2D78", "AF52DE"
+    ]
+    private static let fills = [
+        Fill(name: "None", hex: nil), Fill(name: "Yellow", hex: "FFF4B8"), Fill(name: "Blue", hex: "DDEBFF"),
+        Fill(name: "Green", hex: "DDF4E2"), Fill(name: "Pink", hex: "FFE1EC"), Fill(name: "Purple", hex: "EEE2FF"),
+        Fill(name: "Grey", hex: "EEEEF0")
+    ]
+    private static let sizes: [CGFloat] = [10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 72, 96]
 
     var body: some View {
         if let object = session.selectedObject {
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 if object.kind == .text {
-                    Button {
-                        session.updateSelectedObject { $0.fontSize = max(8, $0.fontSize - 2) }
-                    } label: {
-                        Image(systemName: "textformat.size.smaller")
-                    }
-
-                    Text("\(Int(object.fontSize))")
-                        .font(.callout.monospacedDigit())
-                        .frame(minWidth: 26)
-
-                    Button {
-                        session.updateSelectedObject { $0.fontSize = min(96, $0.fontSize + 2) }
-                    } label: {
-                        Image(systemName: "textformat.size.larger")
-                    }
-
-                    Divider().frame(height: 22)
-
-                    ForEach(Self.textColors, id: \.self) { hex in
-                        Button {
-                            session.updateSelectedObject { $0.colorHex = hex }
-                        } label: {
-                            Circle()
-                                .fill(Color(UIColor(hex: hex)))
-                                .frame(width: 22, height: 22)
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
-                        }
-                    }
-
+                    textControls(object, style: object.textStyle ?? TextBoxStyle())
                     Divider().frame(height: 22)
                 } else {
                     Text("Drag to move · corner dot to resize")
@@ -332,6 +321,7 @@ struct ObjectInspector: View {
                 } label: {
                     Image(systemName: "trash")
                 }
+                .accessibilityLabel("Delete")
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
@@ -341,6 +331,185 @@ struct ObjectInspector: View {
                     .shadow(color: .black.opacity(0.15), radius: 12, y: 3)
             )
         }
+    }
+
+    @ViewBuilder
+    private func textControls(_ object: PageObject, style: TextBoxStyle) -> some View {
+        Menu {
+            ForEach(TextBoxStyle.Family.allCases) { family in
+                Button {
+                    restyle { $0.family = family }
+                } label: {
+                    if family == style.family {
+                        Label(family.title, systemImage: "checkmark")
+                    } else {
+                        Text(family.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(style.family.title)
+                    .font(Font(style.family.base(size: 15) as CTFont))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+            }
+            .frame(minWidth: 92)
+        }
+        .accessibilityLabel("Font")
+
+        HStack(spacing: 8) {
+            Button {
+                session.styleSelectedText { $0.fontSize = max(6, $0.fontSize - 1) }
+            } label: {
+                Image(systemName: "minus")
+            }
+            .accessibilityLabel("Smaller")
+            Menu {
+                ForEach(Self.sizes, id: \.self) { size in
+                    Button("\(Int(size)) pt") { session.styleSelectedText { $0.fontSize = size } }
+                }
+            } label: {
+                Text("\(Int(object.fontSize.rounded()))")
+                    .font(.callout.monospacedDigit())
+                    .frame(minWidth: 28)
+            }
+            .accessibilityLabel("Text size")
+            Button {
+                session.styleSelectedText { $0.fontSize = min(144, $0.fontSize + 1) }
+            } label: {
+                Image(systemName: "plus")
+            }
+            .accessibilityLabel("Bigger")
+        }
+
+        Divider().frame(height: 22)
+
+        HStack(spacing: 4) {
+            emphasis("bold", "Bold", on: style.bold) { $0.bold.toggle() }
+            emphasis("italic", "Italic", on: style.italic) { $0.italic.toggle() }
+            emphasis("underline", "Underline", on: style.underline) { $0.underline.toggle() }
+            emphasis("strikethrough", "Strikethrough", on: style.strikethrough) { $0.strikethrough.toggle() }
+        }
+
+        Button {
+            restyle { $0.alignment = $0.alignment.next }
+        } label: {
+            Image(systemName: style.alignment.symbol)
+        }
+        .accessibilityLabel("Alignment")
+
+        Button {
+            session.updateSelectedObject { $0.text = TextBoxStyle.toggleBullets($0.text) }
+        } label: {
+            Image(systemName: "list.bullet")
+        }
+        .accessibilityLabel("Bullets")
+
+        Divider().frame(height: 22)
+
+        Button {
+            showColours = true
+        } label: {
+            Circle()
+                .fill(Color(UIColor(hex: object.colorHex)))
+                .frame(width: 22, height: 22)
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
+        }
+        .accessibilityLabel("Text colour")
+        .popover(isPresented: $showColours) {
+            colourPicker(object)
+        }
+
+        Menu {
+            ForEach(Self.fills, id: \.self) { fill in
+                Button {
+                    restyle { $0.fillHex = fill.hex }
+                } label: {
+                    if fill.hex == style.fillHex {
+                        Label(fill.name, systemImage: "checkmark")
+                    } else {
+                        Text(fill.name)
+                    }
+                }
+            }
+            Divider()
+            Button {
+                restyle { $0.borderHex = $0.borderHex == nil ? object.colorHex : nil }
+            } label: {
+                Label(style.borderHex == nil ? "Add Border" : "Remove Border", systemImage: "square.dashed")
+            }
+        } label: {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(style.fillHex.map { Color(UIColor(hex: $0)) } ?? Color.clear)
+                .frame(width: 22, height: 22)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(style.borderHex.map { Color(UIColor(hex: $0)) } ?? Color.primary.opacity(0.35),
+                                      style: StrokeStyle(lineWidth: 1.5, dash: style.borderHex == nil ? [3, 2] : []))
+                )
+        }
+        .accessibilityLabel("Fill and border")
+    }
+
+    private func emphasis(_ symbol: String, _ name: String, on: Bool, _ change: @escaping (inout TextBoxStyle) -> Void) -> some View {
+        Button {
+            restyle(change)
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: on ? .bold : .regular))
+                .frame(width: 30, height: 30)
+                .foregroundColor(on ? Theme.accent : Color.primary)
+                .background(RoundedRectangle(cornerRadius: 7).fill(on ? Theme.accent.opacity(0.15) : Color.clear))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func restyle(_ change: (inout TextBoxStyle) -> Void) {
+        session.styleSelectedText { object in
+            var style = object.textStyle ?? TextBoxStyle()
+            change(&style)
+            object.textStyle = style
+        }
+    }
+
+    private func colourPicker(_ object: PageObject) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Text Colour").font(.headline)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 10) {
+                ForEach(Self.textColors, id: \.self) { hex in
+                    Button {
+                        session.styleSelectedText { $0.colorHex = hex }
+                    } label: {
+                        Circle()
+                            .fill(Color(UIColor(hex: hex)))
+                            .frame(height: 32)
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Theme.accent, lineWidth: 3)
+                                    .padding(-4)
+                                    .opacity(hex.uppercased() == object.colorHex.uppercased() ? 1 : 0)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            ColorPicker(
+                "Custom colour",
+                selection: Binding(
+                    get: { Color(UIColor(hex: object.colorHex)) },
+                    set: { colour in session.styleSelectedText { $0.colorHex = UIColor(colour).hexString } }
+                ),
+                supportsOpacity: false
+            )
+            .font(.subheadline)
+        }
+        .padding(20)
+        .frame(width: 320)
     }
 }
 

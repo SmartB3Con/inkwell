@@ -73,13 +73,20 @@ enum NoteExporter {
                     image.draw(in: object.frame)
                 }
             case .text:
-                let style = NSMutableParagraphStyle()
-                style.lineBreakMode = .byWordWrapping
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: object.fontSize),
-                    .foregroundColor: UIColor(hex: object.colorHex),
-                    .paragraphStyle: style
-                ]
+                let style = object.textStyle ?? TextBoxStyle()
+                if style.fillHex != nil || style.borderHex != nil {
+                    let box = UIBezierPath(roundedRect: object.frame, cornerRadius: 6)
+                    if let fill = style.fillHex {
+                        UIColor(hex: fill).setFill()
+                        box.fill()
+                    }
+                    if let border = style.borderHex {
+                        UIColor(hex: border).setStroke()
+                        box.lineWidth = 1.5
+                        box.stroke()
+                    }
+                }
+                let attributes = style.attributes(size: object.fontSize, colorHex: object.colorHex)
                 (object.text as NSString).draw(in: object.frame.insetBy(dx: 6, dy: 6), withAttributes: attributes)
             }
         }

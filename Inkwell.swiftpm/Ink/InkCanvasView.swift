@@ -1197,11 +1197,11 @@ final class InkCanvasView: UIView {
         polygon.closeSubpath()
         let lassoBox = polygon.boundingBoxOfPath
 
+        // Like Notability: catching any part of a stroke or shape selects all of it.
         var selection = Set<UUID>()
         for stroke in strokes {
             guard let frame = strokeLayers[stroke.id]?.frame, frame.intersects(lassoBox) else { continue }
-            let inside = stroke.points.reduce(0) { $0 + (polygon.contains($1.location) ? 1 : 0) }
-            if inside * 2 >= stroke.points.count {
+            if Self.lasso(polygon, catches: stroke) {
                 selection.insert(stroke.id)
             }
         }
@@ -1209,6 +1209,27 @@ final class InkCanvasView: UIView {
         lineEdit = nil
         updateSelectionChrome()
         delegate?.inkCanvasSelectionDidChange(self)
+    }
+
+    /// Whether any part of the stroke is inside the lasso: one of its points, or a spot along a
+    /// long straight piece (a ruler line has only its two ends).
+    private static func lasso(_ polygon: CGPath, catches stroke: InkStroke) -> Bool {
+        var previous: CGPoint?
+        for point in stroke.points {
+            let p = point.location
+            if polygon.contains(p) { return true }
+            if let a = previous {
+                let steps = min(Int(InkGeometry.distance(a, p) / 4), 400)
+                if steps > 1 {
+                    for i in 1..<steps {
+                        let t = CGFloat(i) / CGFloat(steps)
+                        if polygon.contains(CGPoint(x: a.x + (p.x - a.x) * t, y: a.y + (p.y - a.y) * t)) { return true }
+                    }
+                }
+            }
+            previous = p
+        }
+        return false
     }
 
     private func updateLassoLayer() {

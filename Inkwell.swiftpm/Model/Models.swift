@@ -109,9 +109,142 @@ struct PageObject: Codable, Identifiable, Equatable {
     var text: String
     var fontSize: CGFloat
     var colorHex: String
+    /// A text box's font, emphasis, alignment, fill and border (nil: plain text, as in older notes).
+    var textStyle: TextBoxStyle? = nil
 
     /// Images and typed maths are stored as a picture file.
     var hasImage: Bool { kind != .text }
+}
+
+/// How a text box looks, like Notability's text formatting bar.
+struct TextBoxStyle: Codable, Equatable {
+    enum Family: String, Codable, CaseIterable, Identifiable {
+        case system, serif, rounded, mono, marker, handwriting, chalk
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .system: return "System"
+            case .serif: return "Serif"
+            case .rounded: return "Rounded"
+            case .mono: return "Monospaced"
+            case .marker: return "Marker"
+            case .handwriting: return "Handwriting"
+            case .chalk: return "Chalkboard"
+            }
+        }
+
+        func base(size: CGFloat) -> UIFont {
+            let system = UIFont.systemFont(ofSize: size)
+            func designed(_ design: UIFontDescriptor.SystemDesign) -> UIFont {
+                system.fontDescriptor.withDesign(design).map { UIFont(descriptor: $0, size: size) } ?? system
+            }
+            switch self {
+            case .system: return system
+            case .serif: return designed(.serif)
+            case .rounded: return designed(.rounded)
+            case .mono: return designed(.monospaced)
+            case .marker: return UIFont(name: "MarkerFelt-Thin", size: size) ?? system
+            case .handwriting: return UIFont(name: "Noteworthy-Light", size: size) ?? system
+            case .chalk: return UIFont(name: "ChalkboardSE-Regular", size: size) ?? system
+            }
+        }
+    }
+
+    enum Alignment: String, Codable, CaseIterable {
+        case left, center, right
+
+        var textAlignment: NSTextAlignment {
+            switch self {
+            case .left: return .left
+            case .center: return .center
+            case .right: return .right
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .left: return "text.alignleft"
+            case .center: return "text.aligncenter"
+            case .right: return "text.alignright"
+            }
+        }
+
+        var next: Alignment {
+            switch self {
+            case .left: return .center
+            case .center: return .right
+            case .right: return .left
+            }
+        }
+    }
+
+    static let bullet = "\u{2022} "
+
+    var family: Family = .system
+    var bold = false
+    var italic = false
+    var underline = false
+    var strikethrough = false
+    var alignment: Alignment = .left
+    /// The box's background colour (nil: see-through).
+    var fillHex: String?
+    /// The box's outline colour (nil: none).
+    var borderHex: String?
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case family, bold, italic, underline, strikethrough, alignment, fillHex, borderHex
+    }
+
+    /// Anything missing or unknown (e.g. written by a newer Inkwell) falls back to plain.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        family = (try? c.decodeIfPresent(Family.self, forKey: .family)) ?? .system
+        bold = (try? c.decodeIfPresent(Bool.self, forKey: .bold)) ?? false
+        italic = (try? c.decodeIfPresent(Bool.self, forKey: .italic)) ?? false
+        underline = (try? c.decodeIfPresent(Bool.self, forKey: .underline)) ?? false
+        strikethrough = (try? c.decodeIfPresent(Bool.self, forKey: .strikethrough)) ?? false
+        alignment = (try? c.decodeIfPresent(Alignment.self, forKey: .alignment)) ?? .left
+        fillHex = (try? c.decodeIfPresent(String.self, forKey: .fillHex)) ?? nil
+        borderHex = (try? c.decodeIfPresent(String.self, forKey: .borderHex)) ?? nil
+    }
+
+    func font(size: CGFloat) -> UIFont {
+        let base = family.base(size: size)
+        var traits = base.fontDescriptor.symbolicTraits
+        if bold { traits.insert(.traitBold) }
+        if italic { traits.insert(.traitItalic) }
+        guard traits != base.fontDescriptor.symbolicTraits,
+              let descriptor = base.fontDescriptor.withSymbolicTraits(traits) else { return base }
+        return UIFont(descriptor: descriptor, size: size)
+    }
+
+    func attributes(size: CGFloat, colorHex: String) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.alignment = alignment.textAlignment
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: font(size: size),
+            .foregroundColor: UIColor(hex: colorHex),
+            .paragraphStyle: paragraph
+        ]
+        if underline { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if strikethrough { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        return attributes
+    }
+
+    /// A bullet on every line, or none if they all have one already.
+    static func toggleBullets(_ text: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        let bulleted = lines.contains { $0.hasPrefix(bullet) } && lines.allSatisfy { $0.hasPrefix(bullet) || $0.isEmpty }
+        if bulleted {
+            return lines.map { $0.hasPrefix(bullet) ? String($0.dropFirst(bullet.count)) : $0 }.joined(separator: "\n")
+        }
+        return lines.map { $0.hasPrefix(bullet) ? $0 : bullet + $0 }.joined(separator: "\n")
+    }
 }
 
 struct NoteMeta: Codable, Identifiable, Equatable {

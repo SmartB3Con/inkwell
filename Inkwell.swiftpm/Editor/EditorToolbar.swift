@@ -339,9 +339,13 @@ struct ToolboxButton: View {
 }
 
 /// Notability's "style tray": favourite colours and sizes for the current tool, one tap away.
+/// Tap the colour or size you already have to change it.
 struct StyleTray: View {
     @ObservedObject var tools: ToolState
     @State private var showPalette = false
+    /// The favourite colour / size being changed (its popover is open).
+    @State private var editingColour: Int?
+    @State private var editingWidth: Int?
 
     var body: some View {
         if let preset = tools.preset(for: tools.tool) {
@@ -367,10 +371,16 @@ struct StyleTray: View {
     }
 
     private func inkTray(_ preset: InkPreset) -> some View {
-        HStack(spacing: 4) {
+        let tool = tools.tool
+        let range = tools.widthRange(for: tool)
+        return HStack(spacing: 4) {
             ForEach(0..<preset.colors.count, id: \.self) { index in
                 Button {
-                    tools.updatePreset(tools.tool) { $0.colorIndex = index }
+                    if index == preset.colorIndex {
+                        editingColour = index
+                    } else {
+                        tools.updatePreset(tool) { $0.colorIndex = index }
+                    }
                 } label: {
                     Circle()
                         .fill(Color(UIColor(hex: preset.colors[index])))
@@ -385,6 +395,14 @@ struct StyleTray: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Colour \(index + 1)")
+                .popover(isPresented: showing($editingColour, index)) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Colour \(index + 1)").font(.headline)
+                        ColourGrid(tools: tools, tool: tool)
+                    }
+                    .padding(20)
+                    .frame(width: 320)
+                }
             }
 
             // Every colour (palette + custom picker) for the selected favourite.
@@ -414,19 +432,60 @@ struct StyleTray: View {
 
             ForEach(0..<preset.widths.count, id: \.self) { index in
                 Button {
-                    tools.updatePreset(tools.tool) { $0.widthIndex = index }
+                    if index == preset.widthIndex {
+                        editingWidth = index
+                    } else {
+                        tools.updatePreset(tool) { $0.widthIndex = index }
+                    }
                 } label: {
+                    // Each dot is drawn at its real thickness (scaled to fit), in the pen's colour.
                     Circle()
-                        .fill(Color.primary.opacity(0.85))
-                        .frame(width: dotSize(index), height: dotSize(index))
+                        .fill(Color(UIColor(hex: preset.colorHex)).opacity(tool == .highlighter ? 0.6 : 1))
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
+                        .frame(width: Self.dotSize(preset.widths[index], range: range),
+                               height: Self.dotSize(preset.widths[index], range: range))
                         .frame(width: 30, height: 30)
                         .background(
                             Circle().fill(index == preset.widthIndex ? Theme.accent.opacity(0.16) : Color.clear)
                         )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Theme.accent, lineWidth: 1.5)
+                                .opacity(index == preset.widthIndex ? 1 : 0)
+                        )
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(String(format: "Thickness %.1f points", preset.widths[index]))
+                .popover(isPresented: showing($editingWidth, index)) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Thickness \(index + 1)").font(.headline)
+                        InkPreview(
+                            kind: tool == .pencil ? .pencil : (tool == .highlighter ? .highlighter : .pen),
+                            style: tool == .pen ? preset.penStyle : .ballpoint,
+                            width: preset.width,
+                            color: UIColor(hex: preset.colorHex)
+                        )
+                        .frame(height: 56)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
+                        ThicknessControl(tools: tools, tool: tool)
+                    }
+                    .padding(20)
+                    .frame(width: 340)
+                }
             }
         }
+    }
+
+    /// Open while `value` is `index`; closing it clears `value`.
+    private func showing(_ value: Binding<Int?>, _ index: Int) -> Binding<Bool> {
+        Binding(get: { value.wrappedValue == index }, set: { if !$0 { value.wrappedValue = nil } })
+    }
+
+    /// How big a thickness dot is: grows with the width, so thin sizes still look different.
+    static func dotSize(_ width: Float, range: ClosedRange<Float>) -> CGFloat {
+        let t = (width - range.lowerBound) / max(range.upperBound - range.lowerBound, 0.1)
+        return 4 + 18 * CGFloat(max(0, min(1, t)).squareRoot())
     }
 
     private var eraserTray: some View {
@@ -468,9 +527,5 @@ struct StyleTray: View {
                 .background(Capsule().fill(selected ? Theme.accent.opacity(0.14) : Color.clear))
         }
         .buttonStyle(.plain)
-    }
-
-    private func dotSize(_ index: Int) -> CGFloat {
-        [5, 9, 13][min(index, 2)]
     }
 }

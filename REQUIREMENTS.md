@@ -36,7 +36,11 @@ The full list of your instructions, kept up to date as new ones come in.
    - ✅ **"Squeeze should only TOGGLE ERASER FFS FIX THIS"** (8 Oct, build b1bc380).
      - Squeeze now only toggles the eraser: eraser on, squeeze again to go back to the tool you had. The squeeze menu (Hold to Erase, Previous Tool, Colours, Off) is gone, so an old setting can't change it.
      - A squeeze iPadOS reports as "cancelled" instead of "let go" now counts too. Before, those squeezes did nothing.
+   - 🔨 **Eraser only while you're squeezing** (10 Oct). Your words: "also for fucks sake the pencil still switches to eraser forever when i squeeze pencil when it is supposed to temporarily TOGGLE when i am squeezing pencil".
+     - Squeeze and hold: eraser. Let go: straight back to the tool you had. Nothing stays switched.
 9a. ✅ **Can't change the pen colour** (6 Oct). The rainbow **+** button next to the colour dots (in the floating toolbox's style tray) opens every colour plus a custom picker.
+    - 🔨 **Tap the colour you've already picked to change it** (10 Oct), like Notability. Your words: "also when i click a colour i should be able to change it not click the other button while having it selected".
+    - 🔨 **Better thickness picking** (10 Oct). Your words: "also improve the thickness slection and shit".
 10. ✅ Ink can't go **outside the page border**. Strokes are clipped at the edge.
 11. ✅ **The eraser must keep working when it crosses into the next or previous page** (e.g. erasing bottom-to-top).
 12. ✅ Draw-and-hold shape snapping.
@@ -47,6 +51,8 @@ The full list of your instructions, kept up to date as new ones come in.
       - A Pencil tap that only lets go leaves no dot. Writing straight away still writes.
 13. ✅ If the page is still scrolling, the **first Pencil touch only stops the scroll** (no ink); the next touch writes.
 14. ✅ **Smoother, better performance, cut the bloat, efficient.**
+14a. 🔨 **The lasso picks up a whole stroke even if it only catches part of it** (10 Oct). Your words: "allow me to select a whole object even if i selected just a small part of it".
+14b. 🔨 **Text boxes: less basic** (10 Oct). Your words: "Improve the textbox  thing make it less basic".
 
 ## Pages
 15. ✅ **Auto-add pages:** writing on page n of n adds page n+1.
@@ -123,6 +129,8 @@ The full list of your instructions, kept up to date as new ones come in.
 30. ✅ **The "create subject / divider" button goes at the top right**, above the subjects and dividers ("+ New" next to the Inkwell logo).
 31. ✅ **Not the default Apple UI – be creative.** Library redesigned: dark ink sidebar with notebook-style subjects and binder-tab dividers, a warm paper desk, notebook cards with subject-coloured spines, serif titles, floating New Note button.
 
+31b. 🔨 **Subjects inside dividers keep their own folder name** (10 Oct). Your words: "Also like the folders after nesting the subjects in the divider and shit shouldnt have the name of the host folder as the name."
+31c. 🔨 **Dividers inside dividers** (10 Oct). Your words: "Also dividers should be able to be inside dividers."
 31a. ✅ **"Last touched" date beside every subject and divider**, plus **a calendar** of your study days and what you worked on (6 Oct). Library sidebar → Study Calendar.
 
 ## Getting files in and out
@@ -156,6 +164,10 @@ The full list of your instructions, kept up to date as new ones come in.
 32e. ✅ **Import Word documents** (8 Oct, build 59e2c7e; not tried on the iPad yet). Your words: "add support for docx".
     - .docx and .doc become notes of PDF pages to write on, like in Notability. Library › Import, or "Open in Inkwell" from Files, Dropbox or Mail.
     - Free and offline: iOS's own document viewer lays the document out, and it's printed onto US Letter pages.
+32f. 🔨 **Dates of imported notes are wrong** (10 Oct). Your words: "Thing is the like last date modified is all fucked up now after importing.. what can be done about that? Also i mean the ones that say note 2 october 2026 you can ddef bring to the front".
+32g. 🔨 **Past papers file themselves by module code** (10 Oct). Your words: "also if a past paper says  say WMA11/01 like ok basically for all math further math chemistry and physics modules i want it to be able to recognise the module and then put it into that unit Past papers so like for chem if i have wch11 written on the first page it should put it on chemistry AS u1 PP Like automatically" and "file names will not have that no".
+    - The code is read from the first page itself (printed text, or handwriting/scans read on the iPad), not the file name.
+32h. 🔨 **After importing a file: ask which subject it goes in, with an Open Note button** (10 Oct). Your words: "Also when i import a file into inkwell it should give me the prompt of which subject and shit to put it into and be able to click open note".
 33. ✅ **Share to Inkwell from other apps**, in the installed app.
 34. ℹ️ **Inkwell in the main share-sheet row, "first", not just under More.**
     - iOS doesn't let apps choose their position.
@@ -187,6 +199,7 @@ The full list of your instructions, kept up to date as new ones come in.
 40b. 🔨 **Updating without the cable** (8 Oct). Your words: "is there a way to seamlessly push updates from my laptop only instead of me having to delete the file in my ipad while connected with a cable using apple devices app and then addd the updated file".
     - Works now: the new Inkwell.ipa lands in Desktop\Inkwell, which OneDrive syncs. On the iPad: SideStore › My Apps › + › Browse › OneDrive › Desktop › Inkwell › Inkwell.ipa. It installs over the old one and keeps your notes. No cable, nothing to delete.
     - One-tap updates in SideStore (an "Update" button) need a SideStore source: a public link to a small list and the .ipa. Waiting for your OK, because the app file would be downloadable by anyone with the link (the code stays private).
+    - Asked (10 Oct): "also is it possible to put the source on a link that requires authentication so that doing update is seamless jus 1 button". SideStore can't sign in to a link, so the closest is a secret link (long, unguessable, not listed anywhere). Waiting for your OK.
 40a. ℹ️ **Selling it on the App Store for about $5/year** (asked, not started).
     - Blockers:
       - The ChatGPT web-view pane (OpenAI's terms and App Review rule 5.2.2).
@@ -198,3 +211,4 @@ The full list of your instructions, kept up to date as new ones come in.
 
 ## How to work with me
 41. ✅ **Keep all your instructions in this document, always**, and update it before every context compaction.
+42. 🔨 **Codex improves the design in parallel** (10 Oct). Your words: "also ask codex on 6.1 sol high effort to improve the design and shit in parallel+". Codex (gpt-6.1-sol, high effort) works on its own copy of the code (branch codex-design); its changes are checked and merged in.

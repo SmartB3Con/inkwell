@@ -6,6 +6,8 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
 
     var onSelect: ((UUID) -> Void)?
     var onCommit: ((PageObject) -> Void)?
+    /// Every keystroke while typing (the note keeps the text; it's saved when typing ends).
+    var onTextChange: ((PageObject) -> Void)?
     /// Floats a copy above every page while moving (window frame; nil view = move it, nil frame = remove).
     var onGhost: ((UIView?, CGRect?) -> Void)?
     /// Let go with its centre off the page: returns true if another page took it.
@@ -106,30 +108,64 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
     }
 
     private func updateChrome() {
-        layer.borderWidth = isSelectedObject ? 1.5 : 0
-        layer.borderColor = UIColor.systemBlue.cgColor
+        updateBorder()
         handle.isHidden = !isSelectedObject
         if !isSelectedObject { textView.resignFirstResponder() }
     }
 
+    /// Selected: the blue outline. Otherwise a text box's own border, if it has one.
+    private func updateBorder() {
+        if isSelectedObject {
+            layer.borderWidth = 1.5
+            layer.borderColor = UIColor.systemBlue.cgColor
+        } else if object.kind == .text, let border = object.textStyle?.borderHex {
+            layer.borderWidth = 1.5
+            layer.borderColor = UIColor(hex: border).cgColor
+        } else {
+            layer.borderWidth = 0
+        }
+    }
+
     private func applyTextStyle() {
         guard object.kind == .text else { return }
-        textView.font = UIFont.systemFont(ofSize: object.fontSize)
-        textView.textColor = UIColor(hex: object.colorHex)
-        if textView.text != object.text {
-            textView.text = object.text
+        let style = object.textStyle ?? TextBoxStyle()
+        let attributes = style.attributes(size: object.fontSize, colorHex: object.colorHex)
+        let editing = textView.isFirstResponder
+        let selection = textView.selectedRange
+        textView.attributedText = NSAttributedString(string: object.text, attributes: attributes)
+        textView.typingAttributes = attributes
+        if editing {
+            let length = (object.text as NSString).length
+            let start = min(selection.location, length)
+            textView.selectedRange = NSRange(location: start, length: min(selection.length, length - start))
         }
+        backgroundColor = style.fillHex.map { UIColor(hex: $0) } ?? .clear
+        layer.cornerRadius = style.fillHex != nil || style.borderHex != nil ? 6 : 0
+        updateBorder()
     }
 
     func update(object newObject: PageObject) {
         object = newObject
         frame = newObject.frame
-        if object.kind == .text, !textView.isFirstResponder {
-            applyTextStyle()
-        } else if object.kind == .text {
-            textView.font = UIFont.systemFont(ofSize: object.fontSize)
-            textView.textColor = UIColor(hex: object.colorHex)
+        guard object.kind == .text else { return }
+        applyTextStyle()
+        // A bigger font or a bullet list: the box grows to fit (kept once you're not typing).
+        if growToFitText(), !textView.isFirstResponder,
+           !object.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            onCommit?(object)
         }
+    }
+
+    /// Makes the box tall enough for its text. Returns whether it grew.
+    @discardableResult
+    private func growToFitText() -> Bool {
+        guard object.kind == .text, bounds.width > 0 else { return false }
+        let fitting = textView.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
+        let height = max(36, ceil(fitting.height))
+        guard height > bounds.height + 0.5 else { return false }
+        object.frame.size.height = height
+        frame = object.frame
+        return true
     }
 
     // MARK: Gestures
@@ -226,6 +262,29 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
 
     func textViewDidChange(_ textView: UITextView) {
         object.text = textView.text
+        growToFitText()
+        onTextChange?(object)
+    }
+
+    /// Return on a bulleted line starts the next bullet; return on an empty bullet ends the list.
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard text == "\n" else { return true }
+        let current = textView.text as NSString
+        let lineRange = current.lineRange(for: NSRange(location: range.location, length: 0))
+        let line = current.substring(with: lineRange).trimmingCharacters(in: .newlines)
+        let bullet = TextBoxStyle.bullet
+        let bulletLength = (bullet as NSString).length
+        guard line.hasPrefix(bullet) else { return true }
+        let storage = textView.textStorage
+        if line == bullet {
+            storage.replaceCharacters(in: NSRange(location: lineRange.location, length: bulletLength), with: "")
+            textView.selectedRange = NSRange(location: lineRange.location, length: 0)
+        } else {
+            storage.replaceCharacters(in: range, with: NSAttributedString(string: "\n" + bullet, attributes: textView.typingAttributes))
+            textView.selectedRange = NSRange(location: range.location + 1 + bulletLength, length: 0)
+        }
+        textViewDidChange(textView)
+        return false
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
