@@ -16,6 +16,8 @@ struct InkSelectionInfo: Equatable {
 /// Which page the replay sheet is showing.
 struct ReplayTarget: Identifiable {
     let id: UUID
+    /// Play every page you wrote on, one after another, in the order you wrote them.
+    var wholeNote = false
 }
 
 /// One open note. Owns the PDF document, per-page vector ink, page objects, undo and saving.
@@ -89,6 +91,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     private var carriedCanvases: [InkCanvasView] = []
     /// A Pencil / finger is on the page right now.
     private var inputActive = false
+    /// Writing pace for the gauge in the top bar.
+    let strokeMeter = StrokeMeter()
     /// The page that touch is on.
     private weak var activeCanvas: InkCanvasView?
     /// Pages added while you write; checked once they're on screen (they must take ink straight away).
@@ -353,6 +357,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         guard !finished else { return }
         tools.endSqueeze()
         stopAutoscroll()
+        strokeMeter.stop()
         speedrunTimer?.invalidate()
         speedrunTimer = nil
         tracker.pause()
@@ -883,6 +888,9 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     /// Stores a page's new ink and registers undo (redo is registered automatically during undo).
     private func applyInk(pageID: UUID, _ new: [InkStroke], previous: [InkStroke], actionName: String, fromCanvas: Bool) {
+        if fromCanvas, actionName == "Ink" || actionName == "Shape", new.count > previous.count {
+            strokeMeter.record(new.count - previous.count)
+        }
         strokes[pageID] = new
         if !fromCanvas {
             overlays[pageID]?.ink.setStrokes(new)
@@ -945,6 +953,43 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func replay(pageIndex: Int) {
         guard pageIndex >= 0, pageIndex < meta.pages.count else { return }
         replayTarget = ReplayTarget(id: meta.pages[pageIndex].id)
+    }
+
+    /// Replays every page you wrote on, from the first one you wrote on.
+    func replayWholeNote() {
+        guard let first = writingOrder().first else {
+            replay(pageIndex: chrome.currentPageIndex)
+            return
+        }
+        replayTarget = ReplayTarget(id: meta.pages[first].id, wholeNote: true)
+    }
+
+    /// The pages you've written on (their indexes), in the order you first wrote on them.
+    func writingOrder() -> [Int] {
+        meta.pages.indices
+            .compactMap { index -> (index: Int, start: Double)? in
+                historyEvents(for: meta.pages[index].id).map { $0.time }.min().map { (index, $0) }
+            }
+            .sorted { $0.start != $1.start ? $0.start < $1.start : $0.index < $1.index }
+            .map { $0.index }
+    }
+
+    /// When every stroke in the note was written (seconds since 2001), for the strokes log.
+    func strokeTimes() async -> [Double] {
+        var times: [Double] = []
+        var missing: [UUID] = []
+        for page in meta.pages {
+            if let loaded = strokes[page.id] {
+                times += loaded.map { $0.time }
+            } else {
+                missing.append(page.id)
+            }
+        }
+        let paths = self.paths
+        let others = await Task.detached(priority: .userInitiated) { () -> [Double] in
+            missing.flatMap { InkStorage.load(pageID: $0, paths: paths).map { $0.time } }
+        }.value
+        return times + others
     }
 
     func deleteInkSelection() {

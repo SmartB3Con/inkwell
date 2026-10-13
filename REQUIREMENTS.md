@@ -86,6 +86,7 @@ The full list of your instructions, kept up to date as new ones come in.
     - 🔨 **A red AFK timer next to it: how long you've been away** (13 Oct). Your words: "for the stopwatch on each page like it should also have a red afk timer of how long ive been afk".
 18c. 🔨 **A strokes-per-minute meter at the top, with its log viewable** (13 Oct). Your words: "also include metering at the top for strokes per minute" and "have that logging and shit viewable too".
     - Asked: "is this shit lowk doing too much for a study app" – answered in chat.
+    - Your words: "like it should be green at low with turn at the left then yellow at medium freq strokes with it at mid and at red with high it should be at the end", "ykwim the like meter", "ofc do it with the amount of strokes cursive writing takes".
 18a. ✅ **Total study time = time you were actually engaging with the PDF/notes and writing**, worked out by an algorithm (not just "note open"). See it **per subject** too (6 Oct).
     - The algorithm:
       - Signals: Pencil strokes, touches, scrolling and zooming, and the Pencil hovering over the page.

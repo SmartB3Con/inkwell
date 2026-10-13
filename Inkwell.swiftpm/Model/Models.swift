@@ -544,3 +544,81 @@ struct ImportedNote: Identifiable, Equatable {
     /// Why it went where it did ("WCH11 on the first page").
     var reason: String?
 }
+
+// MARK: - Speedrun
+
+/// Speedrun: work through a paper at a pace (marks per minute). Each page's time is up once,
+/// at that pace, you'd have done every mark up to the end of it; then the page is vaulted
+/// (locked) for a while. Time saved on one page carries over to the next.
+struct Speedrun: Codable, Equatable {
+    struct PageMarks: Codable, Equatable {
+        var page: UUID
+        var marks: Int
+    }
+
+    var started: Date
+    var marksPerMinute: Double
+    /// Every page, in order, with its marks (0: never vaulted, e.g. the cover).
+    var pages: [PageMarks]
+    /// How long a page stays vaulted once its time is up.
+    var vaultMinutes: Int
+
+    init(started: Date, marksPerMinute: Double, pages: [PageMarks], vaultMinutes: Int) {
+        self.started = started
+        self.marksPerMinute = marksPerMinute
+        self.pages = pages
+        self.vaultMinutes = vaultMinutes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case started, marksPerMinute, pages, vaultMinutes
+    }
+
+    /// Anything missing reads as an empty run (which ends straight away) rather than losing the note.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        started = (try? c.decodeIfPresent(Date.self, forKey: .started)) ?? .distantPast
+        marksPerMinute = max(0.05, (try? c.decodeIfPresent(Double.self, forKey: .marksPerMinute)) ?? 1)
+        pages = (try? c.decodeIfPresent([PageMarks].self, forKey: .pages)) ?? []
+        vaultMinutes = (try? c.decodeIfPresent(Int.self, forKey: .vaultMinutes)) ?? 60
+    }
+
+    var totalMarks: Int { pages.reduce(0) { $0 + $1.marks } }
+
+    /// When each page with marks runs out of time.
+    var deadlines: [UUID: Date] {
+        var done = 0
+        var result: [UUID: Date] = [:]
+        for entry in pages {
+            done += entry.marks
+            guard entry.marks > 0 else { continue }
+            result[entry.page] = started.addingTimeInterval(Double(done) / marksPerMinute * 60)
+        }
+        return result
+    }
+
+    /// The pages locked right now.
+    func vaulted(at now: Date) -> Set<UUID> {
+        let hold = Double(vaultMinutes) * 60
+        return Set(deadlines.filter { now >= $0.value && now < $0.value.addingTimeInterval(hold) }.map { $0.key })
+    }
+
+    /// When a vaulted page opens again.
+    func opens(_ page: UUID) -> Date? {
+        deadlines[page].map { $0.addingTimeInterval(Double(vaultMinutes) * 60) }
+    }
+
+    /// When the last page opens again (the run is over).
+    var end: Date {
+        (deadlines.values.max() ?? started).addingTimeInterval(Double(vaultMinutes) * 60)
+    }
+
+    /// "1 h 15 min", "37 min 30 s".
+    static func length(_ seconds: TimeInterval) -> String {
+        let total = Int(seconds.rounded())
+        let hours = total / 3600, minutes = (total % 3600) / 60, rest = total % 60
+        if hours > 0 { return minutes > 0 ? "\(hours) h \(minutes) min" : "\(hours) h" }
+        if rest > 0 && minutes < 10 { return "\(minutes) min \(rest) s" }
+        return "\(minutes) min"
+    }
+}

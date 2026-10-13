@@ -22,6 +22,8 @@ final class ReplayPlayer: NSObject, ObservableObject {
     @Published var position: Double = 0
     @Published private(set) var isPlaying = false
     @Published var speed: Double = 20
+    /// Called when playing reaches the end (the whole-note replay goes on to the next page).
+    var onFinish: (() -> Void)?
 
     let items: [Item]
     let sessions: [Session]
@@ -124,7 +126,10 @@ final class ReplayPlayer: NSObject, ObservableObject {
         // "Picked up again" cards play at normal speed so you can read them.
         let rate = pickup != nil ? 1 : speed
         position = min(total, position + dt * rate)
-        if position >= total { pause() }
+        if position >= total {
+            pause()
+            onFinish?()
+        }
     }
 
     // MARK: What's on screen
@@ -290,11 +295,17 @@ struct ReplayView: View {
     @State private var index: Int
     @State private var speed: Double = 20
     @State private var forward = true
+    /// Plays every page you wrote on, one after another, in the order you wrote them.
+    @State private var wholeNote: Bool
+    /// The pages you wrote on, in the order you first wrote on them.
+    private let order: [Int]
     @Environment(\.dismiss) private var dismiss
 
-    init(session: NoteSession, pageID: UUID) {
+    init(session: NoteSession, pageID: UUID, wholeNote: Bool = false) {
         self.session = session
         _index = State(initialValue: session.meta.pages.firstIndex { $0.id == pageID } ?? 0)
+        _wholeNote = State(initialValue: wholeNote)
+        order = session.writingOrder()
     }
 
     private var pages: [PageInfo] { session.meta.pages }
@@ -315,7 +326,8 @@ struct ReplayView: View {
                             pageCount: pages.count,
                             speed: $speed,
                             go: { go(to: index + $0) },
-                            close: { dismiss() }
+                            close: { dismiss() },
+                            finished: { if wholeNote { nextInOrder() } }
                         )
                         .id(pages[index].id)
                         .transition(.asymmetric(
@@ -326,11 +338,40 @@ struct ReplayView: View {
                 }
                 .clipped()
                 if pages.count > 1 {
-                    pageStrip
+                    HStack(spacing: 12) {
+                        wholeNoteToggle
+                        pageStrip
+                    }
                 }
             }
             .padding(24)
         }
+    }
+
+    /// Whole note: on to the next page you wrote on (after this one in writing order).
+    private func nextInOrder() {
+        guard let position = order.firstIndex(of: index) else {
+            if let first = order.first(where: { $0 > index }) { go(to: first) }
+            return
+        }
+        if position + 1 < order.count { go(to: order[position + 1]) }
+    }
+
+    private var wholeNoteToggle: some View {
+        Button {
+            wholeNote.toggle()
+        } label: {
+            Label(wholeNote ? "Whole note · \((order.firstIndex(of: index) ?? 0) + 1) of \(order.count)" : "Whole note",
+                  systemImage: "play.square.stack")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundColor(wholeNote ? .black : .white)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
+                .background(Capsule().fill(wholeNote ? Color.white : Color.white.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Replay the whole note")
+        .accessibilityAddTraits(wholeNote ? .isSelected : [])
     }
 
     private func go(to target: Int) {
@@ -380,15 +421,18 @@ private struct ReplayPageView: View {
     @Binding var speed: Double
     let go: (Int) -> Void
     let close: () -> Void
+    let finished: () -> Void
 
     init(session: NoteSession, pageID: UUID, pageNumber: Int, pageCount: Int,
-         speed: Binding<Double>, go: @escaping (Int) -> Void, close: @escaping () -> Void) {
+         speed: Binding<Double>, go: @escaping (Int) -> Void, close: @escaping () -> Void,
+         finished: @escaping () -> Void) {
         _player = StateObject(wrappedValue: ReplayPlayer(session: session, pageID: pageID))
         self.pageNumber = pageNumber
         self.pageCount = pageCount
         _speed = speed
         self.go = go
         self.close = close
+        self.finished = finished
     }
 
     private static let clock: DateFormatter = {
@@ -427,7 +471,13 @@ private struct ReplayPageView: View {
         }
         .onAppear {
             player.speed = speed
-            if !player.items.isEmpty { player.play() }
+            player.onFinish = finished
+            if !player.items.isEmpty {
+                player.play()
+            } else {
+                // Nothing to play here: the whole-note replay moves on.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { finished() }
+            }
         }
         .onDisappear { player.pause() }
     }

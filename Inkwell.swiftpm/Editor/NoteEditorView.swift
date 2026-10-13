@@ -110,7 +110,7 @@ struct NoteEditorView: View {
         }
         .modifier(TimerFinishedAlert(timer: session.timer) { session.markWithChatGPT() })
         .fullScreenCover(item: $session.replayTarget) { target in
-            ReplayView(session: session, pageID: target.id)
+            ReplayView(session: session, pageID: target.id, wholeNote: target.wholeNote)
         }
         .onChange(of: session.reopenRequested) { reopen in
             guard reopen else { return }

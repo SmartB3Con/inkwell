@@ -82,7 +82,20 @@ struct EditorNavBar: View {
             }
             TimerPill(timer: session.timer, activity: session.activity) { session.currentPageID }
             SpeedrunBarItem(session: session, chrome: chrome)
-            barButton("play.rectangle", label: "Replay this page", action: onReplay)
+            StrokeMeterButton(session: session, meter: session.strokeMeter)
+            // Tap: this page. Hold: the whole note.
+            Menu {
+                Button(action: onReplay) { Label("Replay This Page", systemImage: "play.rectangle") }
+                Button { session.replayWholeNote() } label: { Label("Replay Whole Note", systemImage: "play.square.stack") }
+            } label: {
+                Image(systemName: "play.rectangle")
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 44, height: 44)
+            } primaryAction: {
+                onReplay()
+            }
+            .accessibilityLabel("Replay")
+            .accessibilityHint("Replays this page. Touch and hold for the whole note.")
             barButton("clock.arrow.circlepath", active: session.showVersions, label: "Version history") {
                 withAnimation(.easeInOut(duration: 0.22)) {
                     if session.showVersions {
@@ -230,6 +243,7 @@ struct EditorNavBar: View {
             Section {
                 Button(action: onAskChatGPT) { Label("Ask ChatGPT About This Page", systemImage: "bubble.left.and.text.bubble.right") }
                 Button(action: onReplay) { Label("Replay This Page", systemImage: "play.rectangle") }
+                Button { session.replayWholeNote() } label: { Label("Replay Whole Note", systemImage: "play.square.stack") }
                 Button(action: onVersions) { Label("Version History", systemImage: "clock.arrow.circlepath") }
             }
 
