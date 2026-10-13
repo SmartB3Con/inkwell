@@ -92,7 +92,7 @@ The full list of your instructions, kept up to date as new ones come in.
 18c. ✅ **A strokes-per-minute meter at the top, with its log viewable** (13 Oct, build e2f16ab). Your words: "also include metering at the top for strokes per minute" and "have that logging and shit viewable too".
     - A small speedometer in the top bar: green with the needle left when slow, yellow mid, red right when flat out; scaled for joined-up writing (green under 15 a minute, red above 35). Tap it for today minute by minute, the last two weeks and records.
     - Asked: "is this shit lowk doing too much for a study app" – answered in chat.
-    - 🔨 **Per second, averaged** (13 Oct). Your words: "the strokes per minute thing like it should actually be per second if you get what i mean like averaged shit". A running average of the last few seconds, updated four times a second, shown as strokes a second (0.4/s).
+    - ✅ **Per second, averaged** (13 Oct, build 955b5ba). Your words: "the strokes per minute thing like it should actually be per second if you get what i mean like averaged shit". A running average of the last few seconds, updated four times a second, shown as strokes a second (0.4/s).
     - Your words: "like it should be green at low with turn at the left then yellow at medium freq strokes with it at mid and at red with high it should be at the end", "ykwim the like meter", "ofc do it with the amount of strokes cursive writing takes".
 18a. ✅ **Total study time = time you were actually engaging with the PDF/notes and writing**, worked out by an algorithm (not just "note open"). See it **per subject** too (6 Oct).
     - The algorithm:
@@ -133,7 +133,7 @@ The full list of your instructions, kept up to date as new ones come in.
     - ✅ **Set the countdown with a round dial** (13 Oct, build e2f16ab). Your words: "Also the countdown i cannot set a time i wanna set it shoul.d be like a centripetal slider and the minus button always goes down from 30 min not whatever the button is i clicked".
       - Drag the knob round: once round is an hour, keep going for up to 3 hours. − and + step from the time that's set; presets 5–60.
       - Bug: the minus button always counted down from 30 minutes, not from the time you'd picked.
-24b. 🔨 **Speedrun marks were wrong on Edexcel multiple choice** (13 Oct). Your words: "and the parsing isnt working properly like for edexcel mcqs of the physics, science shit idk work on it, have a look at real PPs and stuff".
+24b. ✅ **Speedrun marks were wrong on Edexcel multiple choice** (13 Oct, build 955b5ba). Your words: "and the parsing isnt working properly like for edexcel mcqs of the physics, science shit idk work on it, have a look at real PPs and stuff".
     - Why: multiple-choice questions print only "(Total for Question 1 = 1 mark)", and the counter ignored totals whenever a paper also had part marks like "(2)", so every MCQ counted 0.
     - Now it goes question by question: a question's total fills in whatever its part marks don't show.
     - Checked on real June 2023 IAL papers: physics units 1, 2 and 4 (80, 80, 90), chemistry unit 1 (80), biology unit 1 (80), maths P1 and M1 (75 each) all add up to the total on their front page. Before, physics came to 57–75 and chemistry to 64. GitHub now reads these papers with the iPad's own PDF reader on every change.
