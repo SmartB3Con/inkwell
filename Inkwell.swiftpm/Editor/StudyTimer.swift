@@ -109,8 +109,13 @@ final class StudyTimer: ObservableObject {
     func setMinutes(_ minutes: Int) {
         reset()
         mode = .countdown
-        duration = TimeInterval(max(1, minutes) * 60)
+        duration = TimeInterval(min(max(1, minutes), Self.maxMinutes) * 60)
     }
+
+    static let maxMinutes = 180
+
+    /// The countdown's length in whole minutes.
+    var minutes: Int { Int((duration / 60).rounded()) }
 
     private func startTicker() {
         ticker?.invalidate()
@@ -316,9 +321,11 @@ struct TimerPanel: View {
     /// Nil in the library (no note open).
     let activity: ActivityStore?
     let pageID: UUID?
-    @State private var customMinutes = 30
-
     private let presets = [5, 10, 15, 25, 45, 60]
+
+    private var minutes: Binding<Int> {
+        Binding(get: { timer.minutes }, set: { timer.setMinutes($0) })
+    }
 
     var body: some View {
         VStack(spacing: 18) {
@@ -330,6 +337,71 @@ struct TimerPanel: View {
             .pickerStyle(.segmented)
             .disabled(timer.hasStarted)
 
+            if timer.mode == .countdown && !timer.hasStarted {
+                TimerDial(minutes: minutes)
+                    .frame(width: 220, height: 220)
+            } else {
+                runningRing
+            }
+
+            if timer.mode == .countdown && !timer.hasStarted {
+                // − and + step from the time that's set (not from a separate number).
+                HStack(spacing: 14) {
+                    stepButton("minus", by: -1)
+                    Text("\(timer.minutes) min")
+                        .font(.headline.monospacedDigit())
+                        .frame(minWidth: 80)
+                    stepButton("plus", by: 1)
+                }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
+                    ForEach(presets, id: \.self) { preset in
+                        Button("\(preset)") { timer.setMinutes(preset) }
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 40, minHeight: 40)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(timer.minutes == preset ? Theme.accent.opacity(0.18) : Theme.inset)
+                            )
+                            .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            controls
+
+            if timer.mode == .stopwatch && !timer.laps.isEmpty {
+                LapList(timer: timer)
+            }
+
+            if let activity = activity {
+                Divider()
+                TimerStats(activity: activity, pageID: pageID)
+            }
+
+            Toggle("When time's up, offer to mark it with ChatGPT", isOn: $timer.offerMarking)
+                .font(.footnote)
+        }
+        .padding(22)
+        .frame(maxWidth: 340)
+        .background(Theme.surface)
+        .tint(Theme.accent)
+    }
+
+    private func stepButton(_ symbol: String, by step: Int) -> some View {
+        Button {
+            timer.setMinutes(timer.minutes + step)
+        } label: {
+            Image(systemName: symbol)
+                .font(.headline)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Theme.inset))
+        }
+        .buttonStyle(.plain)
+        .disabled(step < 0 ? timer.minutes <= 1 : timer.minutes >= StudyTimer.maxMinutes)
+        .accessibilityLabel(step < 0 ? "One minute less" : "One minute more")
+    }
+
+    private var runningRing: some View {
             ZStack {
                 Circle()
                     .stroke(Color.primary.opacity(0.08), lineWidth: 12)
@@ -351,26 +423,9 @@ struct TimerPanel: View {
                 }
             }
             .frame(width: 190, height: 190)
+    }
 
-            if timer.mode == .countdown && !timer.hasStarted {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                    ForEach(presets, id: \.self) { minutes in
-                        Button("\(minutes)") { timer.setMinutes(minutes) }
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minWidth: 44, minHeight: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(Int(timer.duration / 60) == minutes ? Theme.accent.opacity(0.18) : Theme.inset)
-                            )
-                            .buttonStyle(.plain)
-                    }
-                }
-                Stepper("Custom: \(customMinutes) min", value: $customMinutes, in: 1...240) { _ in
-                    timer.setMinutes(customMinutes)
-                }
-                .font(.subheadline)
-            }
-
+    private var controls: some View {
             HStack(spacing: 12) {
                 Button {
                     timer.isRunning ? timer.pause() : timer.start()
@@ -412,25 +467,112 @@ struct TimerPanel: View {
                     .accessibilityLabel("Reset")
                 }
             }
+    }
+}
 
-            if timer.mode == .stopwatch && !timer.laps.isEmpty {
-                LapList(timer: timer)
+/// A round dial for the countdown: drag the knob round to set the minutes. Once round is an
+/// hour; keep going round for longer (up to 3 hours). Clicks every 5 minutes.
+struct TimerDial: View {
+    @Binding var minutes: Int
+    /// Whole hours already wound on while dragging (the knob only shows the minutes past them).
+    @State private var turns = 0
+    @State private var lastAngle: Double?
+    private let feedback = UISelectionFeedbackGenerator()
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = min(geometry.size.width, geometry.size.height)
+            let radius = size / 2 - 16
+            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            ZStack {
+                track(size: size, radius: radius)
+                knob
+                    .offset(x: radius * CGFloat(sin(knobAngle)), y: -radius * CGFloat(cos(knobAngle)))
+                VStack(spacing: 0) {
+                    Text("\(minutes)")
+                        .font(.system(size: 48, weight: .bold, design: .rounded).monospacedDigit())
+                    Text(minutes == 1 ? "minute" : "minutes")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .textCase(.uppercase)
+                }
             }
-
-            if let activity = activity {
-                Divider()
-                TimerStats(activity: activity, pageID: pageID)
-            }
-
-            Toggle("When time's up, offer to mark it with ChatGPT", isOn: $timer.offerMarking)
-                .font(.footnote)
+            .frame(width: size, height: size)
+            .position(center)
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in drag(to: value.location, center: center) }
+                    .onEnded { _ in lastAngle = nil }
+            )
         }
-        .padding(22)
-        .frame(maxWidth: 340)
-        .background(Theme.surface)
-        .tint(Theme.accent)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Countdown length")
+        .accessibilityValue("\(minutes) minutes")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: minutes = min(StudyTimer.maxMinutes, minutes + 1)
+            case .decrement: minutes = max(1, minutes - 1)
+            @unknown default: break
+            }
+        }
     }
 
+    private var fraction: Double { Double(minutes % 60) / 60 }
+    private var knobAngle: Double { fraction * 2 * .pi }
+
+    private func track(size: CGFloat, radius: CGFloat) -> some View {
+        ZStack {
+            Circle()
+                .stroke(Color.primary.opacity(0.08), lineWidth: 14)
+            if minutes >= 60 {
+                // Each full hour: the ring filled in a lighter shade.
+                Circle()
+                    .stroke(Theme.accent.opacity(0.3), lineWidth: 14)
+            }
+            Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            ForEach(0..<12) { index in
+                Capsule()
+                    .fill(Color.primary.opacity(index % 3 == 0 ? 0.35 : 0.18))
+                    .frame(width: 2, height: index % 3 == 0 ? 9 : 5)
+                    .offset(y: -(radius - 18))
+                    .rotationEffect(.degrees(Double(index) * 30))
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    private var knob: some View {
+        Circle()
+            .fill(Color.white)
+            .frame(width: 28, height: 28)
+            .overlay(Circle().stroke(Theme.accent, lineWidth: 3))
+            .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
+    }
+
+    private func drag(to point: CGPoint, center: CGPoint) {
+        // 0 at the top, going clockwise.
+        var angle = Double(atan2(point.x - center.x, center.y - point.y))
+        if angle < 0 { angle += 2 * .pi }
+        if let last = lastAngle {
+            // Past the top: another hour on, or one off.
+            if last > 1.5 * .pi && angle < 0.5 * .pi { turns += 1 }
+            if last < 0.5 * .pi && angle > 1.5 * .pi { turns -= 1 }
+        } else {
+            turns = minutes / 60
+            feedback.prepare()
+        }
+        lastAngle = angle
+        let maxTurns = StudyTimer.maxMinutes / 60
+        turns = min(max(turns, 0), maxTurns)
+        let value = min(max(turns * 60 + Int((angle / (2 * .pi) * 60).rounded()), 1), StudyTimer.maxMinutes)
+        guard value != minutes else { return }
+        if value / 5 != minutes / 5 { feedback.selectionChanged() }
+        minutes = value
+    }
 }
 
 /// Stopwatch laps, newest first: the running lap, then each finished one with the total so far.

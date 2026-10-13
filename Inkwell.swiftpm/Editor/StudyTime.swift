@@ -267,6 +267,8 @@ final class EngagementTracker: ObservableObject {
     private var creditedUntil: Double = 0
     /// Counting right now (something happened in the last 30 seconds).
     @Published private(set) var isLive = false
+    /// Away since (seconds since 2001): set once nothing has happened for 30 seconds.
+    @Published private(set) var idleSince: Double?
 
     init(activity: ActivityStore) {
         self.activity = activity
@@ -282,6 +284,7 @@ final class EngagementTracker: ObservableObject {
         if self.pageID != pageID { self.pageID = pageID }
         activity.touch(pageID: pageID, at: now)
         if !isLive { isLive = true }
+        if idleSince != nil { idleSince = nil }
     }
 
     /// Counts the live time so far (called every few seconds so the numbers move).
@@ -289,11 +292,13 @@ final class EngagementTracker: ObservableObject {
         credit(until: now, confirmed: false)
         let live = last.map { now - $0 < Self.liveWindow } ?? false
         if live != isLive { isLive = live }
+        if !live, idleSince == nil, let last = last { idleSince = last }
     }
 
     /// The note was closed or the app went to the background.
     func pause(now: Double = EngagementTracker.now) {
         credit(until: now, confirmed: false)
+        if idleSince == nil, last != nil { idleSince = min(now, last.map { $0 + Self.liveWindow } ?? now) }
         last = nil
         if isLive { isLive = false }
     }

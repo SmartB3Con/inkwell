@@ -85,6 +85,30 @@ struct NoteInfoView: View {
     }
 }
 
+/// Red, next to the page time: how long you've been away (nothing written, touched or scrolled).
+struct AwayClock: View {
+    /// Seconds since 2001.
+    let since: Double
+
+    var body: some View {
+        TimelineView(.periodic(from: Date(), by: 1)) { context in
+            let away = max(0, context.date.timeIntervalSinceReferenceDate - since)
+            HStack(spacing: 3) {
+                Image(systemName: "moon.zzz.fill")
+                    .font(.system(size: 10, weight: .bold))
+                Text("AFK " + StudyTimer.clock(away))
+                    .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Color.red.opacity(0.88)))
+            .accessibilityLabel("Away for \(ActivityStore.format(away))")
+        }
+        .transition(.scale(scale: 0.8).combined(with: .opacity))
+    }
+}
+
 /// Top-left of the editor: how long you've studied the page you're on, live.
 /// The dot is green while it's counting.
 struct PageTimeBadge: View {
@@ -112,6 +136,9 @@ struct PageTimeBadge: View {
                     .foregroundColor(.secondary)
                 Text(StudyTimer.clock(seconds))
                     .font(.system(size: 14, weight: .semibold, design: .rounded).monospacedDigit())
+                if !tracker.isLive, let since = tracker.idleSince {
+                    AwayClock(since: since)
+                }
             }
             .foregroundColor(.primary)
             .padding(.horizontal, 10)

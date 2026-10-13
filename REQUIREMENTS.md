@@ -83,6 +83,7 @@ The full list of your instructions, kept up to date as new ones come in.
       - A note now reopens on the page you were last on. It used to reopen on page 1, so the timer showed page 1's time.
       - The timer shows which page it is counting ("P3").
       - Saving adds new time on top of what's already saved, instead of overwriting it, so closing and reopening quickly can't lose time.
+    - 🔨 **A red AFK timer next to it: how long you've been away** (13 Oct). Your words: "for the stopwatch on each page like it should also have a red afk timer of how long ive been afk".
 18a. ✅ **Total study time = time you were actually engaging with the PDF/notes and writing**, worked out by an algorithm (not just "note open"). See it **per subject** too (6 Oct).
     - The algorithm:
       - Signals: Pencil strokes, touches, scrolling and zooming, and the Pencil hovering over the page.
@@ -213,6 +214,7 @@ The full list of your instructions, kept up to date as new ones come in.
 32h. ✅ **After importing a file: ask which subject it goes in, with an Open Note button** (10 Oct, build d0c6231). Your words: "Also when i import a file into inkwell it should give me the prompt of which subject and shit to put it into and be able to click open note".
     - After Import, Open in Inkwell, share, paste, drag-and-drop or photos: a sheet lists what came in. Each has a subject menu (every subject by where it is, or New Subject…) and Open Note.
     - With a note open, the new one opens straight away and a banner says where it went.
+32i. 🔨 **Show where each note was imported from** (13 Oct). Your words: "also if its possible add indication of where file was imported from".
 33. ✅ **Share to Inkwell from other apps**, in the installed app.
 34. ℹ️ **Inkwell in the main share-sheet row, "first", not just under More.**
     - iOS doesn't let apps choose their position.
