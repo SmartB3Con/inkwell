@@ -22,6 +22,11 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
     private var objectViews: [UUID: PageObjectView] = [:]
     private var objectsInteractive = false
     private var tapToEdit = false
+    /// The tool writes on pages (not the Hand).
+    private var toolUsesInk = true
+    /// Speedrun: this page's time is up and it's locked.
+    private(set) var isVaulted = false
+    private var vaultView: VaultCover?
 
     // Search matches (under the ink, like a highlighter) and the thin line where pages meet.
     private let searchLayer = CAShapeLayer()
@@ -122,13 +127,37 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
 
     func apply(tools: ToolState) {
         ink.config = tools.inkConfig
-        ink.isUserInteractionEnabled = tools.tool != .hand
+        toolUsesInk = tools.tool != .hand
+        ink.isUserInteractionEnabled = toolUsesInk && !isVaulted
 
-        objectsInteractive = tools.tool == .hand || tools.tool == .text
+        objectsInteractive = (tools.tool == .hand || tools.tool == .text) && !isVaulted
         tapToEdit = tools.tool == .text
         for view in objectViews.values {
             view.isInteractive = objectsInteractive
             view.tapToEdit = tapToEdit
+        }
+    }
+
+    /// Locks the page (a speedrun's time for it is up) until `opens`, or unlocks it.
+    func setVaulted(_ vaulted: Bool, opens: Date?) {
+        vaultView?.opens = opens
+        guard vaulted != isVaulted else { return }
+        isVaulted = vaulted
+        ink.isLocked = vaulted
+        ink.isUserInteractionEnabled = toolUsesInk && !vaulted
+        if vaulted {
+            objectsInteractive = false
+            for view in objectViews.values { view.isInteractive = false }
+            let cover = VaultCover(frame: bounds)
+            cover.opens = opens
+            cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            cover.alpha = 0
+            addSubview(cover)
+            vaultView = cover
+            UIView.animate(withDuration: 0.35) { cover.alpha = 1 }
+        } else if let cover = vaultView {
+            vaultView = nil
+            UIView.animate(withDuration: 0.25, animations: { cover.alpha = 0 }, completion: { _ in cover.removeFromSuperview() })
         }
     }
 
@@ -208,5 +237,69 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
             current = view.superview
         }
         return true
+    }
+}
+
+/// Over a vaulted page: the page dimmed, with a lock and when it opens again. Touches go
+/// through to scrolling (the ink underneath is locked).
+final class VaultCover: UIView {
+    private let badge = UIView()
+    private let title = UILabel()
+    private let detail = UILabel()
+
+    var opens: Date? {
+        didSet { detail.text = opens.map { "Opens at " + $0.formatted(date: .omitted, time: .shortened) } ?? "Time's up" }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor(white: 1, alpha: 0.55)
+
+        badge.backgroundColor = UIColor(red: 0.1, green: 0.12, blue: 0.19, alpha: 0.92)
+        badge.layer.cornerRadius = 18
+        badge.layer.cornerCurve = .continuous
+        badge.layer.shadowColor = UIColor.black.cgColor
+        badge.layer.shadowOpacity = 0.25
+        badge.layer.shadowRadius = 12
+        badge.layer.shadowOffset = CGSize(width: 0, height: 4)
+        addSubview(badge)
+
+        let lock = UIImageView(image: UIImage(systemName: "lock.fill"))
+        lock.tintColor = .white
+        lock.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 18, weight: .bold)
+        title.text = "Vaulted"
+        title.font = .systemFont(ofSize: 17, weight: .bold)
+        title.textColor = .white
+        detail.font = .systemFont(ofSize: 13, weight: .medium)
+        detail.textColor = UIColor(white: 1, alpha: 0.7)
+        detail.text = "Time's up"
+        let text = UIStackView(arrangedSubviews: [title, detail])
+        text.axis = .vertical
+        text.spacing = 1
+        let row = UIStackView(arrangedSubviews: [lock, text])
+        row.spacing = 12
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        badge.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: badge.leadingAnchor, constant: 18),
+            row.trailingAnchor.constraint(equalTo: badge.trailingAnchor, constant: -20),
+            row.topAnchor.constraint(equalTo: badge.topAnchor, constant: 12),
+            row.bottomAnchor.constraint(equalTo: badge.bottomAnchor, constant: -12)
+        ])
+        isAccessibilityElement = true
+        accessibilityLabel = "Vaulted: this page's time is up"
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = badge.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        // Near the top, so it's in sight when the page starts on screen.
+        badge.frame = CGRect(x: (bounds.width - size.width) / 2, y: min(80, bounds.height / 4), width: size.width, height: size.height)
     }
 }

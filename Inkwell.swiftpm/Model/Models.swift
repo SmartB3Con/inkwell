@@ -261,6 +261,193 @@ struct NoteMeta: Codable, Identifiable, Equatable {
     var objects: [PageObject]
     /// Set on notes brought over from Notability, so importing again updates them in place.
     var source: ImportSource? = nil
+    /// Classwork, an exercise from the book, homework… (tagged from the note's top bar).
+    var tag: NoteTag? = nil
+    /// Where it was imported from (nil: made in Inkwell).
+    var origin: ImportOrigin? = nil
+    /// When you marked it complete (its ring goes full and green); nil while it isn't.
+    var completed: Date? = nil
+    /// A speedrun going on in it (pages vaulted at a marks-per-minute pace).
+    var speedrun: Speedrun? = nil
+}
+
+/// What a note is, tagged from its top bar.
+struct NoteTag: Codable, Equatable {
+    enum Kind: String, Codable, CaseIterable, Identifiable {
+        case classwork, exercise, homework, notes, worksheet
+
+        var id: String { rawValue }
+
+        /// On the note's chip.
+        var short: String {
+            switch self {
+            case .classwork: return "CW"
+            case .exercise: return "Ex"
+            case .homework: return "HW"
+            case .notes: return "Notes"
+            case .worksheet: return "WS"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .classwork: return "Classwork"
+            case .exercise: return "Exercise"
+            case .homework: return "Homework"
+            case .notes: return "Notes"
+            case .worksheet: return "Worksheet"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .classwork: return "studentdesk"
+            case .exercise: return "book.closed"
+            case .homework: return "house"
+            case .notes: return "note.text"
+            case .worksheet: return "doc.text"
+            }
+        }
+
+        var colorHex: String {
+            switch self {
+            case .classwork: return "1F5FD6"
+            case .exercise: return "8E44C9"
+            case .homework: return "D9342B"
+            case .notes: return "1E8E4A"
+            case .worksheet: return "E07A00"
+            }
+        }
+    }
+
+    var kind: Kind
+    /// Exercises: the book page, the exercise and the exact questions ("112", "4C", "1–5, 8").
+    var page = ""
+    var exercise = ""
+    var questions = ""
+
+    init(kind: Kind, page: String = "", exercise: String = "", questions: String = "") {
+        self.kind = kind
+        self.page = page
+        self.exercise = exercise
+        self.questions = questions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, page, exercise, questions
+    }
+
+    /// Something unknown (e.g. written by a newer Inkwell) reads as Notes rather than losing the note.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = (try? c.decodeIfPresent(Kind.self, forKey: .kind)) ?? .notes
+        page = (try? c.decodeIfPresent(String.self, forKey: .page)) ?? ""
+        exercise = (try? c.decodeIfPresent(String.self, forKey: .exercise)) ?? ""
+        questions = (try? c.decodeIfPresent(String.self, forKey: .questions)) ?? ""
+    }
+
+    /// "p. 112 · Ex 4C · Q 1–5, 8" for an exercise (empty when none is filled in).
+    var details: String {
+        guard kind == .exercise else { return "" }
+        var parts: [String] = []
+        let trim = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if !trim(page).isEmpty { parts.append("p. " + trim(page)) }
+        if !trim(exercise).isEmpty { parts.append("Ex " + trim(exercise)) }
+        if !trim(questions).isEmpty { parts.append("Q " + trim(questions)) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Where an imported note came from.
+struct ImportOrigin: Codable, Equatable {
+    /// "Dropbox", "iCloud Drive", "Another app", "Photos", "Pasted"…
+    var place: String
+    /// The folders it was in, outermost first (can be empty).
+    var folders: [String] = []
+    var fileName = ""
+    var date = Date()
+
+    init(place: String, folders: [String] = [], fileName: String = "", date: Date = Date()) {
+        self.place = place
+        self.folders = folders
+        self.fileName = fileName
+        self.date = date
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case place, folders, fileName, date
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        place = (try? c.decodeIfPresent(String.self, forKey: .place)) ?? "Files"
+        folders = (try? c.decodeIfPresent([String].self, forKey: .folders)) ?? []
+        fileName = (try? c.decodeIfPresent(String.self, forKey: .fileName)) ?? ""
+        date = (try? c.decodeIfPresent(Date.self, forKey: .date)) ?? Date()
+    }
+
+    /// "Dropbox › Inkwell Backup › Notability › Chemistry".
+    var summary: String { ([place] + folders).joined(separator: " \u{203A} ") }
+
+    var symbol: String {
+        switch place {
+        case "Dropbox": return "shippingbox"
+        case "iCloud Drive": return "icloud"
+        case "Google Drive", "OneDrive": return "cloud"
+        case "Another app": return "square.and.arrow.down"
+        case "Photos": return "photo"
+        case "Pasted": return "doc.on.clipboard"
+        case "Dragged in": return "hand.draw"
+        case "On My iPad": return "ipad"
+        default: return "folder"
+        }
+    }
+
+    /// A file picked in Files, opened from another app or found in a backup folder: which app or
+    /// place it's in (from its path), and the last few folders it was in.
+    static func file(_ url: URL) -> ImportOrigin {
+        let lower = url.path.lowercased()
+        let place: String
+        if lower.contains("/inbox/") {
+            place = "Another app"
+        } else if lower.contains("mobile documents") || lower.contains("clouddocs") {
+            place = "iCloud Drive"
+        } else if lower.contains("dropbox") {
+            place = "Dropbox"
+        } else if lower.contains("google") && lower.contains("drive") {
+            place = "Google Drive"
+        } else if lower.contains("onedrive") {
+            place = "OneDrive"
+        } else if lower.contains("file provider storage") {
+            place = "Files"
+        } else if lower.contains("/data/application/") {
+            place = "On My iPad"
+        } else {
+            place = "Files"
+        }
+        let hidden: Set<String> = [
+            "/", "private", "var", "mobile", "Containers", "Shared", "AppGroup", "Data", "Application",
+            "Library", "Mobile Documents", "File Provider Storage", "Documents", "Inbox", "tmp", "Caches",
+            "com~apple~CloudDocs", "Users", "CloudStorage"
+        ]
+        func isID(_ name: String) -> Bool {
+            if UUID(uuidString: name) != nil { return true }
+            if name.hasPrefix("com.") || name.hasPrefix("group.") || name.contains("~") { return true }
+            let hex = name.unicodeScalars.filter { CharacterSet(charactersIn: "0123456789abcdefABCDEF-").contains($0) }.count
+            return name.count >= 16 && hex == name.count
+        }
+        let folders = url.deletingLastPathComponent().pathComponents.filter { !hidden.contains($0) && !isID($0) }
+        return ImportOrigin(place: place, folders: Array(folders.suffix(4)), fileName: url.lastPathComponent)
+    }
+}
+
+/// How much of a note you've written in.
+struct NoteProgress: Equatable {
+    var pages: Int
+    /// Pages with your writing on them (ink, or a text box or picture).
+    var written: Int
+
+    var fraction: Double { pages == 0 ? 0 : Double(written) / Double(pages) }
 }
 
 /// Where an imported note came from.

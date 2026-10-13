@@ -193,6 +193,19 @@ final class InkCanvasView: UIView {
     /// This page's part of a selection is moving with another page's part.
     private var isFollowing = false
 
+    /// Speedrun vault: nothing can be written, erased, moved or dropped here. A stroke already
+    /// going when the page locks still finishes.
+    var isLocked = false {
+        didSet { if isLocked != oldValue { applyLock() } }
+    }
+
+    private func applyLock() {
+        guard input.state != .began && input.state != .changed else { return }   // inputEnded applies it
+        input.isEnabled = !isLocked && (config.mode == .ink || config.mode == .eraser || config.mode == .lasso)
+        textTap.isEnabled = !isLocked && config.mode == .text
+        if isLocked { clearSelection() }
+    }
+
     // Draw & hold shapes
     private static let holdDelay: TimeInterval = 0.35
     private var holdWork: DispatchWorkItem?
@@ -312,8 +325,8 @@ final class InkCanvasView: UIView {
             recolorSelection(config.color)
         }
 
-        input.isEnabled = config.mode == .ink || config.mode == .eraser || config.mode == .lasso
-        textTap.isEnabled = config.mode == .text
+        input.isEnabled = !isLocked && (config.mode == .ink || config.mode == .eraser || config.mode == .lasso)
+        textTap.isEnabled = !isLocked && config.mode == .text
         hideCursor()
     }
 
@@ -463,7 +476,10 @@ final class InkCanvasView: UIView {
     }
 
     func inputEnded(_ touch: UITouch, event: UIEvent) {
-        defer { delegate?.inkCanvasDidEndInput(self, cancelled: false) }
+        defer {
+            delegate?.inkCanvasDidEndInput(self, cancelled: false)
+            if isLocked { DispatchQueue.main.async { [weak self] in self?.applyLock() } }
+        }
         if dragMode != .none {
             endSelectionDrag()
             return
@@ -723,7 +739,7 @@ final class InkCanvasView: UIView {
 
     /// Continues a stroke that started on another page and crossed onto this one.
     func carryInk(atWindowPoint windowPoint: CGPoint, pressure: Float, template: InkStroke) {
-        guard config.mode == .ink else { return }
+        guard config.mode == .ink, !isLocked else { return }
         if !isCarrying {
             guard liveTemplate == nil else { return }   // this page is busy with its own stroke
             updateZoom()
@@ -872,7 +888,7 @@ final class InkCanvasView: UIView {
 
     /// Erasing that started on a neighbouring page and crossed onto this one.
     func eraseFromNeighbour(at point: CGPoint) {
-        guard config.mode == .eraser else { return }
+        guard config.mode == .eraser, !isLocked else { return }
         if strokesBeforeErase == nil {
             updateZoom()
             strokesBeforeErase = strokes
@@ -931,6 +947,7 @@ final class InkCanvasView: UIView {
     /// their pieces here go too, kept with that eraser stroke (`finishNeighbourErase`).
     /// Returns false if this page has none of them.
     func eraseLinked(_ links: Set<UUID>) -> Bool {
+        guard !isLocked else { return false }
         let kept = strokes.filter { stroke in stroke.link.map { !links.contains($0) } ?? true }
         guard kept.count != strokes.count else { return false }
         if strokesBeforeErase == nil { strokesBeforeErase = strokes }
@@ -1347,6 +1364,7 @@ final class InkCanvasView: UIView {
 
     /// A lasso drawn on another page reached over onto this one (window coordinates).
     func selectCaught(byWindowPolygon points: [CGPoint]) {
+        guard !isLocked else { return }
         updateZoom()
         let selection = caught(by: points.map { convert($0, from: nil) })
         guard !selection.isEmpty else { return }
@@ -1363,6 +1381,7 @@ final class InkCanvasView: UIView {
 
     /// Selects this page's pieces of strokes written across pages.
     func selectLinked(_ links: Set<UUID>) {
+        guard !isLocked else { return }
         let ids = Set(strokes.filter { $0.link.map(links.contains) ?? false }.map { $0.id })
         guard !ids.isEmpty, !ids.isSubset(of: selectedIDs) else { return }
         updateZoom()

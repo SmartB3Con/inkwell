@@ -61,6 +61,14 @@ struct EditorNavBar: View {
 
             Spacer(minLength: 8)
             titleButton
+            NoteTagButton(session: session)
+            barButton(session.meta.completed == nil ? "checkmark.circle" : "checkmark.circle.fill",
+                      active: session.meta.completed != nil,
+                      label: session.meta.completed == nil ? "Mark as complete" : "Complete") {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                session.setCompleted(session.meta.completed == nil)
+            }
+            .foregroundColor(session.meta.completed == nil ? nil : NoteProgressRing.doneGreen)
             Spacer(minLength: 8)
 
             SearchToggleButton(search: session.search) {
@@ -73,6 +81,7 @@ struct EditorNavBar: View {
                 }
             }
             TimerPill(timer: session.timer, activity: session.activity) { session.currentPageID }
+            SpeedrunBarItem(session: session, chrome: chrome)
             barButton("play.rectangle", label: "Replay this page", action: onReplay)
             barButton("clock.arrow.circlepath", active: session.showVersions, label: "Version history") {
                 withAnimation(.easeInOut(duration: 0.22)) {
@@ -247,6 +256,125 @@ struct EditorNavBar: View {
                 .frame(width: 44, height: 44)
         }
         .accessibilityLabel("More")
+    }
+}
+
+// MARK: - Tag
+
+/// The note's tag in the top bar (CW, Exercise, HW, Notes, Worksheet): tap to change it.
+struct NoteTagButton: View {
+    @ObservedObject var session: NoteSession
+    @State private var editing = false
+
+    var body: some View {
+        Button {
+            editing = true
+        } label: {
+            Group {
+                if let tag = session.meta.tag {
+                    NoteTagChip(tag: tag, showDetails: false)
+                } else {
+                    Image(systemName: "tag")
+                        .font(.system(size: 16, weight: .medium))
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel(session.meta.tag.map { "Tag: " + $0.kind.title } ?? "Tag this note")
+        .popover(isPresented: $editing) {
+            NoteTagEditor(session: session)
+        }
+    }
+}
+
+/// Classwork, Exercise (with the book page, exercise and questions), Homework, Notes, Worksheet.
+struct NoteTagEditor: View {
+    @ObservedObject var session: NoteSession
+    @State private var page = ""
+    @State private var exercise = ""
+    @State private var questions = ""
+
+    private var current: NoteTag.Kind? { session.meta.tag?.kind }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Tag This Note").font(.headline)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(NoteTag.Kind.allCases) { kind in
+                    kindButton(kind)
+                }
+            }
+            if current == .exercise {
+                VStack(spacing: 10) {
+                    field("Book page", "e.g. 112", $page, keyboard: .numbersAndPunctuation)
+                    field("Exercise", "e.g. 4C", $exercise, keyboard: .default)
+                    field("Questions", "e.g. 1–5, 8, 11a", $questions, keyboard: .numbersAndPunctuation)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            if current != nil {
+                Button(role: .destructive) {
+                    session.setTag(nil)
+                } label: {
+                    Label("Remove Tag", systemImage: "tag.slash")
+                        .font(.subheadline)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+        .animation(.easeInOut(duration: 0.2), value: current)
+        .onAppear {
+            page = session.meta.tag?.page ?? ""
+            exercise = session.meta.tag?.exercise ?? ""
+            questions = session.meta.tag?.questions ?? ""
+        }
+        .onChange(of: page) { _ in saveExercise() }
+        .onChange(of: exercise) { _ in saveExercise() }
+        .onChange(of: questions) { _ in saveExercise() }
+    }
+
+    private func kindButton(_ kind: NoteTag.Kind) -> some View {
+        let selected = current == kind
+        let color = Color(UIColor(hex: kind.colorHex))
+        return Button {
+            session.setTag(NoteTag(kind: kind, page: page, exercise: exercise, questions: questions))
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: kind.symbol)
+                    .font(.system(size: 18, weight: .semibold))
+                Text(kind.title)
+                    .font(.caption.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 60)
+            .foregroundColor(selected ? color : .primary)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .fill(selected ? color.opacity(0.16) : Theme.inset)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .stroke(selected ? color : Color.clear, lineWidth: 1.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func field(_ title: String, _ hint: String, _ text: Binding<String>, keyboard: UIKeyboardType) -> some View {
+        HStack {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 90, alignment: .leading)
+            TextField(hint, text: text)
+                .keyboardType(keyboard)
+                .textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func saveExercise() {
+        guard current == .exercise else { return }
+        session.setTag(NoteTag(kind: .exercise, page: page, exercise: exercise, questions: questions))
     }
 }
 

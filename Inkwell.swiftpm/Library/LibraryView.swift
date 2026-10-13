@@ -117,6 +117,10 @@ struct LibraryView: View {
         case .created: list.sort { $0.createdAt > $1.createdAt }
         case .title: list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         }
+        // Favourites come first (except in search results, which go by how well they match).
+        if query.isEmpty {
+            list = list.filter { $0.isFavorite } + list.filter { !$0.isFavorite }
+        }
         return list
     }
 
@@ -249,7 +253,8 @@ struct LibraryView: View {
                     }
                 }
                 photoSelection = []
-                if let note = store.importImages(images, title: "Photos", folderID: currentFolderID) {
+                if let note = store.importImages(images, title: "Photos", folderID: currentFolderID,
+                                                 origin: ImportOrigin(place: "Photos")) {
                     store.reviewImported([note])
                 }
                 busyMessage = nil
@@ -1129,6 +1134,12 @@ struct LibraryView: View {
                             NoteCardView(note: note, hit: searchHit(for: note), query: SearchQuery(search))
                         }
                         .buttonStyle(PressableStyle())
+                        // Over the card, not inside its button: a tap marks the note complete.
+                        .overlay(alignment: .topLeading) {
+                            NoteProgressButton(note: note)
+                                .padding(.leading, 9)
+                                .padding(.top, 1)
+                        }
                         .draggable(note.id.uuidString)
                         .contextMenu { noteMenu(note) }
                     }
@@ -1151,6 +1162,10 @@ struct LibraryView: View {
         Button { store.toggleFavorite(note.id) } label: {
             Label(note.isFavorite ? "Remove from Favorites" : "Add to Favorites",
                   systemImage: note.isFavorite ? "star.slash" : "star")
+        }
+        Button { store.setCompleted(note.id, note.completed == nil) } label: {
+            Label(note.completed == nil ? "Mark as Complete" : "Mark as Not Complete",
+                  systemImage: note.completed == nil ? "checkmark.circle" : "circle")
         }
         Button {
             promptText = note.title

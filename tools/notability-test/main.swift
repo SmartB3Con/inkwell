@@ -501,6 +501,28 @@ func checkPastPapers() {
     check(read?.code == "WPH12", "a scanned paper's code is read off the page (\(read?.code ?? "nothing read"))")
 }
 
+// MARK: - Marks on exam pages (PaperMarks, for speedruns)
+
+func checkMarks() {
+    let page1 = """
+    Answer ALL questions.
+    The total mark for this paper is 75.
+    """
+    let page2 = """
+    1 (a) State what is meant by the term relative atomic mass.
+    ..........................................................................................................
+    (2)
+    (b) Calculate the amount of f(2) in moles. ........................... (3)
+    (Total for Question 1 = 5 marks)
+    """
+    let page3 = "2 Describe the test for chloride ions. [4]\n(Total for Question 2 = 4 marks)"
+    let count = PaperMarks.count(pages: [page1, page2, page3])
+    check(count.perPage == [0, 5, 4], "part marks per page: 0, 5, 4 (\(count.perPage))")
+    check(count.paperTotal == 75, "the paper's own total: 75")
+    let totalsOnly = PaperMarks.count(pages: ["(Total for Question 1 = 6 marks)", "(Total for question 2 is 9 marks)"])
+    check(totalsOnly.perPage == [6, 9], "question totals when there are no part marks (\(totalsOnly.perPage))")
+}
+
 // MARK: - Run
 
 let started = Date()
@@ -523,6 +545,8 @@ print("\n== dates")
 checkDates()
 print("\n== past papers")
 checkPastPapers()
+print("\n== marks")
+checkMarks()
 
 print("\n\(failures == 0 ? "All checks passed" : "\(failures) checks FAILED") in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
 exit(failures == 0 ? 0 : 1)

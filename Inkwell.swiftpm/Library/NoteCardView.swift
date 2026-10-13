@@ -1,5 +1,124 @@
 import SwiftUI
 
+/// How far along a note is, for the label on its card.
+enum NoteStatus {
+    case new, notStarted, barelyStarted
+
+    /// nil: complete, or well under way.
+    static func of(_ note: NoteMeta, in store: NoteStore) -> NoteStatus? {
+        guard note.completed == nil, let progress = store.progress[note.id] else { return nil }
+        if progress.written == 0 { return store.isNew(note) ? .new : .notStarted }
+        return progress.fraction < 0.25 ? .barelyStarted : nil
+    }
+
+    var title: String {
+        switch self {
+        case .new: return "New"
+        case .notStarted: return "Not started"
+        case .barelyStarted: return "Barely started"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .new: return Theme.action
+        case .notStarted: return Color(red: 0.86, green: 0.42, blue: 0.1)
+        case .barelyStarted: return Color(red: 0.78, green: 0.58, blue: 0.05)
+        }
+    }
+
+    var label: some View {
+        Text(title.uppercased())
+            .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+            .tracking(0.4)
+            .foregroundColor(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(color))
+            .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
+    }
+}
+
+/// How much of a note you've written in: fills as its pages get writing on them; full and
+/// green with a tick once you mark it complete.
+struct NoteProgressRing: View {
+    let fraction: Double
+    let complete: Bool
+    var size: CGFloat = 30
+
+    static let doneGreen = Color(red: 0.16, green: 0.68, blue: 0.33)
+
+    var body: some View {
+        ZStack {
+            Circle().fill(complete ? Self.doneGreen : Color.white)
+            Circle().stroke(Color.black.opacity(complete ? 0 : 0.1), lineWidth: 3)
+            if !complete {
+                Circle()
+                    .trim(from: 0, to: max(0.001, min(1, fraction)))
+                    .stroke(Theme.action, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text("\(Int((fraction * 100).rounded()))")
+                    .font(.system(size: size * 0.32, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundColor(Color(white: 0.2))
+            } else {
+                Image(systemName: "checkmark")
+                    .font(.system(size: size * 0.4, weight: .heavy))
+                    .foregroundColor(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
+        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: complete)
+    }
+}
+
+/// The ring on a card: tap it to mark the note complete (or not).
+struct NoteProgressButton: View {
+    @EnvironmentObject private var store: NoteStore
+    let note: NoteMeta
+
+    var body: some View {
+        let fraction = store.progress[note.id]?.fraction ?? 0
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            store.setCompleted(note.id, note.completed == nil)
+        } label: {
+            NoteProgressRing(fraction: fraction, complete: note.completed != nil)
+                .padding(7)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(note.completed == nil ? "\(Int((fraction * 100).rounded())) percent written" : "Complete")
+        .accessibilityHint(note.completed == nil ? "Marks the note complete" : "Marks the note not complete")
+    }
+}
+
+/// "HW", "Ex · p. 112 · Ex 4C · Q 1–5": the note's tag.
+struct NoteTagChip: View {
+    let tag: NoteTag
+    var showDetails = true
+
+    var body: some View {
+        let color = Color(UIColor(hex: tag.kind.colorHex))
+        HStack(spacing: 4) {
+            Text(tag.kind.short)
+                .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                .foregroundColor(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(color))
+            if showDetails && !tag.details.isEmpty {
+                Text(tag.details)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(color)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(tag.kind.title + (tag.details.isEmpty ? "" : ", " + tag.details))
+    }
+}
+
 /// Grid card: the first page as a notebook with a subject-coloured spine, pages peeking out
 /// behind it when the note has more than one, and a serif title underneath.
 struct NoteCardView: View {
@@ -36,6 +155,9 @@ struct NoteCardView: View {
             .aspectRatio(0.77, contentMode: .fit)
 
             VStack(alignment: .leading, spacing: 5) {
+                if let tag = note.tag {
+                    NoteTagChip(tag: tag)
+                }
                 Text(note.title)
                     .font(Theme.TypeScale.noteTitle)
                     .foregroundColor(.primary)
@@ -56,6 +178,13 @@ struct NoteCardView: View {
                         .font(Theme.TypeScale.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                }
+                if let origin = note.origin {
+                    Label(origin.place, systemImage: origin.symbol)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .accessibilityLabel("Imported from " + origin.summary)
                 }
                 if let hit = hit, hit.snippet != nil, let query = query {
                     SearchSnippetView(hit: hit, query: query)
@@ -98,6 +227,14 @@ struct NoteCardView: View {
                         .padding(.trailing, 12)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                // Next to the ring (which sits over the card, see LibraryView).
+                if let status = NoteStatus.of(note, in: store) {
+                    status.label
+                        .padding(.leading, 52)
+                        .padding(.top, 15)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if note.pages.count > 1 {
                     Text("\(note.pages.count) pages")
@@ -120,6 +257,15 @@ struct NoteRowView: View {
     let note: NoteMeta
     var hit: SearchHit? = nil
     var query: SearchQuery? = nil
+
+    /// "2 days ago · 4 pages · Ex p. 112 · from Dropbox".
+    private var rowCaption: String {
+        var parts = [note.modifiedAt.formatted(.relative(presentation: .named)),
+                     note.pages.count == 1 ? "1 page" : "\(note.pages.count) pages"]
+        if let details = note.tag?.details, !details.isEmpty { parts.append(details) }
+        if let origin = note.origin { parts.append("from " + origin.place) }
+        return parts.joined(separator: " · ")
+    }
 
     private var folder: Folder? {
         guard let id = note.folderID else { return nil }
@@ -145,6 +291,9 @@ struct NoteRowView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
+                    if let tag = note.tag {
+                        NoteTagChip(tag: tag, showDetails: false)
+                    }
                     Text(note.title)
                         .font(Theme.TypeScale.noteTitle)
                         .foregroundColor(.primary)
@@ -152,8 +301,11 @@ struct NoteRowView: View {
                     if note.isFavorite {
                         Image(systemName: "bookmark.fill").font(.caption).foregroundColor(Theme.warmAccent)
                     }
+                    if let status = NoteStatus.of(note, in: store) {
+                        status.label
+                    }
                 }
-                Text("\(note.modifiedAt.formatted(.relative(presentation: .named))) · \(note.pages.count == 1 ? "1 page" : "\(note.pages.count) pages")")
+                Text(rowCaption)
                     .font(Theme.TypeScale.caption)
                     .lineLimit(1)
                     .foregroundColor(.secondary)
@@ -163,6 +315,8 @@ struct NoteRowView: View {
             }
 
             Spacer()
+
+            NoteProgressRing(fraction: store.progress[note.id]?.fraction ?? 0, complete: note.completed != nil, size: 26)
 
             if let folder = folder {
                 Text(folder.name)

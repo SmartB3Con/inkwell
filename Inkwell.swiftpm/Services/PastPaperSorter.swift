@@ -100,7 +100,7 @@ enum PastPaperSorter {
     }
 
     /// Reads the words on a page with the iPad's own text recognition (as handwriting search does).
-    private static func readText(on page: PDFPage) -> String? {
+    static func readText(on page: PDFPage) -> String? {
         let bounds = page.bounds(for: .mediaBox)
         let scale = 1_800 / max(bounds.width, bounds.height, 1)
         let image = page.thumbnail(of: CGSize(width: bounds.width * scale, height: bounds.height * scale), for: .mediaBox)
@@ -192,5 +192,56 @@ enum PastPaperSorter {
         return coursePatterns.contains { course, pattern in
             course != module.course && !(maths.contains(course) && maths.contains(module.course)) && mentions(pattern, in: text)
         }
+    }
+}
+
+/// The marks on each page of an exam paper, for speedruns. Pearson Edexcel prints each part's
+/// marks at the end of its last line, "(2)", and "(Total for Question 3 = 7 marks)" after a
+/// question; Cambridge and OCR print "[2]".
+enum PaperMarks {
+    struct Count {
+        var perPage: [Int]
+        /// "The total mark for this paper is 75", when the paper says.
+        var paperTotal: Int?
+    }
+
+    /// Part marks if the paper has any (totals would count them twice), else question totals.
+    static func count(pages texts: [String]) -> Count {
+        let parts = texts.map(partMarks)
+        let perPage = parts.reduce(0, +) > 0 ? parts : texts.map(questionTotals)
+        return Count(perPage: perPage, paperTotal: texts.lazy.compactMap(paperTotal).first)
+    }
+
+    /// "(2)" or "[2]" ending a line (not "f(2)", and not a "(Total …)" line).
+    static func partMarks(_ text: String) -> Int {
+        var sum = 0
+        for line in text.components(separatedBy: .newlines) where !line.localizedCaseInsensitiveContains("total") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            for pattern in [#"(?<![A-Za-z0-9])\((\d{1,2})\)$"#, #"(?<![A-Za-z0-9])\[(\d{1,2})\]$"#] {
+                if let value = lastNumber(trimmed, pattern), value > 0, value <= 30 { sum += value }
+            }
+        }
+        return sum
+    }
+
+    /// "(Total for Question 3 = 7 marks)", "(Total for question 3 is 7 marks)".
+    static func questionTotals(_ text: String) -> Int {
+        let pattern = #"Total for Question \S+ (?:=|is) (\d{1,3}) marks?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return 0 }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reduce(0) { sum, match in
+            guard let range = Range(match.range(at: 1), in: text), let value = Int(text[range]), value <= 60 else { return sum }
+            return sum + value
+        }
+    }
+
+    static func paperTotal(_ text: String) -> Int? {
+        lastNumber(text, #"total mark(?:s)? for this paper (?:is|=) (\d{1,3})"#, options: [.caseInsensitive])
+    }
+
+    private static func lastNumber(_ text: String, _ pattern: String, options: NSRegularExpression.Options = []) -> Int? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return Int(text[range])
     }
 }

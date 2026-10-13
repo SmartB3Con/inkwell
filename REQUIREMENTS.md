@@ -84,6 +84,8 @@ The full list of your instructions, kept up to date as new ones come in.
       - The timer shows which page it is counting ("P3").
       - Saving adds new time on top of what's already saved, instead of overwriting it, so closing and reopening quickly can't lose time.
     - 🔨 **A red AFK timer next to it: how long you've been away** (13 Oct). Your words: "for the stopwatch on each page like it should also have a red afk timer of how long ive been afk".
+18c. 🔨 **A strokes-per-minute meter at the top, with its log viewable** (13 Oct). Your words: "also include metering at the top for strokes per minute" and "have that logging and shit viewable too".
+    - Asked: "is this shit lowk doing too much for a study app" – answered in chat.
 18a. ✅ **Total study time = time you were actually engaging with the PDF/notes and writing**, worked out by an algorithm (not just "note open"). See it **per subject** too (6 Oct).
     - The algorithm:
       - Signals: Pencil strokes, touches, scrolling and zooming, and the Pencil hovering over the page.
@@ -163,6 +165,7 @@ The full list of your instructions, kept up to date as new ones come in.
     - Counts and "last touched" include everything inside.
 31d. 🔨 **Favourites at the top of a subject** (13 Oct). Your words: "and favourited should be at the top of that subject".
 31e. 🔨 **A ring on each note showing how much of it you've done** (13 Oct). Your words: "also on the page of the subjects there should be a like circle showing what percentage of the pages ive touched and there should be indication if something is not changed yet/ not much drawing footprint on it (indicate i havent solved much yet)" and "esp if new".
+    - Your words: "the ring will be green if marked as complete and full, and there should be option to mark as complete, seamless".
 31a. ✅ **"Last touched" date beside every subject and divider**, plus **a calendar** of your study days and what you worked on (6 Oct). Library sidebar → Study Calendar.
 
 ## Getting files in and out

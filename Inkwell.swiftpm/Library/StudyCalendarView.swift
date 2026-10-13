@@ -384,7 +384,21 @@ struct LibraryNoteInfo: View {
                     row("Last modified", note.modifiedAt.formatted(date: .long, time: .shortened))
                     row("Last touched", store.lastTouched(note).formatted(date: .long, time: .shortened))
                     row("Pages", "\(note.pages.count)")
-                    row("Subject", note.folderID.flatMap { id in store.folders.first { $0.id == id }?.name } ?? "Unfiled")
+                    row("Subject", store.subjectPath(note.folderID))
+                    if let tag = note.tag {
+                        row("Tag", tag.kind.title + (tag.details.isEmpty ? "" : " · " + tag.details))
+                    }
+                    if let progress = store.progress[note.id] {
+                        row("Written on", "\(progress.written) of \(progress.pages) pages")
+                    }
+                    if let done = note.completed {
+                        row("Completed", done.formatted(date: .long, time: .shortened))
+                    }
+                    if let origin = note.origin {
+                        row("Imported from", origin.summary)
+                        if !origin.fileName.isEmpty { row("File", origin.fileName) }
+                        row("Imported", origin.date.formatted(date: .long, time: .shortened))
+                    }
                 }
                 Section("Study Time") {
                     row("Total", ActivityStore.format(study.total))

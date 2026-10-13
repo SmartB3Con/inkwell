@@ -10,6 +10,8 @@ final class NoteStore: ObservableObject {
     @Published private(set) var dividers: [SubjectDivider] = []
     /// Study time per note (read from each note's activity file) – last touched, calendar, subjects.
     @Published private(set) var study: [UUID: StudySummary] = [:]
+    /// How many of each note's pages you've written on (the ring on its card).
+    @Published private(set) var progress: [UUID: NoteProgress] = [:]
     @Published var errorMessage: String?
     /// Set when a file arrives from another app; the library opens it.
     @Published var pendingOpenNoteID: UUID?
@@ -267,6 +269,14 @@ final class NoteStore: ObservableObject {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         meta.title = trimmed
+        update(meta)
+    }
+
+    /// Marks a note complete (its ring goes full and green) or not. It isn't an edit: the note's
+    /// date stays.
+    func setCompleted(_ id: UUID, _ done: Bool) {
+        guard var meta = notes.first(where: { $0.id == id }), (meta.completed != nil) != done else { return }
+        meta.completed = done ? Date() : nil
         update(meta)
     }
 
@@ -566,9 +576,10 @@ final class NoteStore: ObservableObject {
         var created: [NoteMeta] = []
         var images: [UIImage] = []
         var imageTitle = "Imported Images"
+        var imageOrigin: ImportOrigin?
         var failures: [String] = []
         var notability: [URL] = []
-        var documents: [(url: URL, title: String)] = []
+        var documents: [(url: URL, title: String, origin: ImportOrigin)] = []
 
         for url in urls {
             if Self.isNotabilityFile(url) {
@@ -580,13 +591,13 @@ final class NoteStore: ObservableObject {
 
             switch url.pathExtension.lowercased() {
             case "pdf":
-                if let note = importPDF(at: url, folderID: folderID) {
+                if let note = importPDF(at: url, folderID: folderID, origin: .file(url)) {
                     created.append(note)
                 } else {
                     failures.append(url.lastPathComponent)
                 }
             case "inkwell":
-                if let note = importInkwell(at: url, folderID: folderID) {
+                if let note = importInkwell(at: url, folderID: folderID, origin: .file(url)) {
                     created.append(note)
                 } else {
                     failures.append(url.lastPathComponent)
@@ -594,7 +605,7 @@ final class NoteStore: ObservableObject {
             case let ext where DocumentConverter.fileExtensions.contains(ext):
                 // Copied while the file can be read; it's turned into pages in the background.
                 if let copy = Self.copyForConverting(url) {
-                    documents.append((copy, url.deletingPathExtension().lastPathComponent))
+                    documents.append((copy, url.deletingPathExtension().lastPathComponent, .file(url)))
                 } else {
                     failures.append(url.lastPathComponent)
                 }
@@ -602,6 +613,7 @@ final class NoteStore: ObservableObject {
                 if let image = UIImage(contentsOfFile: url.path) {
                     images.append(image)
                     imageTitle = url.deletingPathExtension().lastPathComponent
+                    imageOrigin = imageOrigin ?? .file(url)
                 } else {
                     failures.append(url.lastPathComponent)
                 }
@@ -612,7 +624,7 @@ final class NoteStore: ObservableObject {
 
         if !images.isEmpty {
             let title = images.count == 1 ? imageTitle : "Imported Images"
-            if let note = importImages(images, title: title, folderID: folderID) {
+            if let note = importImages(images, title: title, folderID: folderID, origin: imageOrigin) {
                 created.append(note)
             }
         }
@@ -655,13 +667,13 @@ final class NoteStore: ObservableObject {
 
     /// Word documents become notes of PDF pages to write on, like in Notability.
     @MainActor
-    func importDocuments(_ documents: [(url: URL, title: String)], folderID: UUID?) async {
+    func importDocuments(_ documents: [(url: URL, title: String, origin: ImportOrigin)], folderID: UUID?) async {
         var created: [NoteMeta] = []
         var failed: [String] = []
         for document in documents {
             defer { try? FileManager.default.removeItem(at: document.url.deletingLastPathComponent()) }
             if let data = await DocumentConverter.pdf(from: document.url), let pdf = PDFDocument(data: data),
-               let note = importPDFDocument(pdf, title: document.title, folderID: folderID, sourceURL: nil) {
+               let note = importPDFDocument(pdf, title: document.title, folderID: folderID, sourceURL: nil, origin: document.origin) {
                 created.append(note)
             } else {
                 failed.append(document.url.lastPathComponent)
@@ -708,6 +720,7 @@ final class NoteStore: ObservableObject {
                 }
                 reviewed.append(item)
             }
+            self.refreshStudyStats()
             if self.openNoteID != nil {
                 guard let last = reviewed.last, let meta = self.notes.first(where: { $0.id == last.id }) else { return }
                 self.pendingOpenNoteID = last.id
@@ -743,7 +756,8 @@ final class NoteStore: ObservableObject {
         let pasteboard = UIPasteboard.general
         if let data = pasteboard.data(forPasteboardType: UTType.pdf.identifier),
            let document = PDFDocument(data: data) {
-            let note = importPDFDocument(document, title: "Pasted PDF", folderID: folderID, sourceURL: nil)
+            let note = importPDFDocument(document, title: "Pasted PDF", folderID: folderID, sourceURL: nil,
+                                         origin: ImportOrigin(place: "Pasted"))
             reviewImported(note.map { [$0] } ?? [])
             return note
         }
@@ -751,7 +765,7 @@ final class NoteStore: ObservableObject {
             return importFiles([url], folderID: folderID).first
         }
         if let images = pasteboard.images, !images.isEmpty {
-            let note = importImages(images, title: "Pasted Image", folderID: folderID)
+            let note = importImages(images, title: "Pasted Image", folderID: folderID, origin: ImportOrigin(place: "Pasted"))
             reviewImported(note.map { [$0] } ?? [])
             return note
         }
@@ -809,8 +823,14 @@ final class NoteStore: ObservableObject {
         }
 
         group.notify(queue: .main) {
-            var created = self.importFiles(results.pdfURLs, folderID: folderID)
-            if !results.images.isEmpty, let note = self.importImages(results.images, title: "Dropped Images", folderID: folderID) {
+            var created = self.importFiles(results.pdfURLs, folderID: folderID).map { note -> NoteMeta in
+                var meta = note
+                meta.origin = ImportOrigin(place: "Dragged in", fileName: note.origin?.fileName ?? "")
+                self.update(meta)
+                return meta
+            }
+            if !results.images.isEmpty, let note = self.importImages(results.images, title: "Dropped Images", folderID: folderID,
+                                                                     origin: ImportOrigin(place: "Dragged in")) {
                 created.append(note)
                 self.reviewImported([note])
             }
@@ -821,7 +841,7 @@ final class NoteStore: ObservableObject {
     // MARK: Import – builders
 
     @discardableResult
-    func importImages(_ images: [UIImage], title: String, folderID: UUID?) -> NoteMeta? {
+    func importImages(_ images: [UIImage], title: String, folderID: UUID?, origin: ImportOrigin? = nil) -> NoteMeta? {
         guard !images.isEmpty else { return nil }
         let id = UUID()
         let paths = self.paths(for: id)
@@ -847,20 +867,22 @@ final class NoteStore: ObservableObject {
             return nil
         }
 
-        return finishImport(id: id, title: title, folderID: folderID, pageCount: images.count)
+        return finishImport(id: id, title: title, folderID: folderID, pageCount: images.count, origin: origin)
     }
 
-    private func importPDF(at url: URL, folderID: UUID?) -> NoteMeta? {
+    private func importPDF(at url: URL, folderID: UUID?, origin: ImportOrigin?) -> NoteMeta? {
         guard let document = PDFDocument(url: url) else { return nil }
         return importPDFDocument(
             document,
             title: url.deletingPathExtension().lastPathComponent,
             folderID: folderID,
-            sourceURL: url
+            sourceURL: url,
+            origin: origin
         )
     }
 
-    private func importPDFDocument(_ document: PDFDocument, title: String, folderID: UUID?, sourceURL: URL?) -> NoteMeta? {
+    private func importPDFDocument(_ document: PDFDocument, title: String, folderID: UUID?, sourceURL: URL?,
+                                   origin: ImportOrigin? = nil) -> NoteMeta? {
         if document.isLocked && !document.unlock(withPassword: "") {
             errorMessage = "“\(title)” is password protected."
             return nil
@@ -875,10 +897,10 @@ final class NoteStore: ObservableObject {
                 return nil
             }
         }
-        return finishImport(id: id, title: title, folderID: folderID, pageCount: document.pageCount)
+        return finishImport(id: id, title: title, folderID: folderID, pageCount: document.pageCount, origin: origin)
     }
 
-    private func importInkwell(at url: URL, folderID: UUID?) -> NoteMeta? {
+    private func importInkwell(at url: URL, folderID: UUID?, origin: ImportOrigin?) -> NoteMeta? {
         let id = UUID()
         let paths = self.paths(for: id)
         do {
@@ -886,6 +908,7 @@ final class NoteStore: ObservableObject {
             meta.id = id
             meta.folderID = folderID
             meta.modifiedAt = Date()
+            meta.origin = origin ?? meta.origin
             update(meta)
             regenerateThumbnail(for: meta)
             return meta
@@ -896,7 +919,7 @@ final class NoteStore: ObservableObject {
         }
     }
 
-    private func finishImport(id: UUID, title: String, folderID: UUID?, pageCount: Int) -> NoteMeta {
+    private func finishImport(id: UUID, title: String, folderID: UUID?, pageCount: Int, origin: ImportOrigin? = nil) -> NoteMeta {
         let now = Date()
         let meta = NoteMeta(
             id: id,
@@ -909,7 +932,8 @@ final class NoteStore: ObservableObject {
             paperColor: .white,
             pageSize: .letter,
             pages: (0..<pageCount).map { _ in PageInfo(id: UUID(), kind: .imported) },
-            objects: []
+            objects: [],
+            origin: origin
         )
         update(meta)
         regenerateThumbnail(for: meta)
@@ -1188,9 +1212,11 @@ final class NoteStore: ObservableObject {
         }
 
         let source = ImportSource(id: sourceID, modified: picked.copy.date, dated: when)
+        let origin = ImportOrigin.file(picked.copy.file.url)
         if let existing = existing {
             guard let meta = replaceContents(of: existing, with: picked.staged, title: picked.note.title,
-                                             modified: when, paperStyle: picked.note.paperStyle, source: source) else {
+                                             modified: when, paperStyle: picked.note.paperStyle, source: source,
+                                             origin: origin) else {
                 result.failed.append(picked.copy.file.url.lastPathComponent)
                 return nil
             }
@@ -1209,7 +1235,8 @@ final class NoteStore: ObservableObject {
         }
         guard let meta = addStagedNote(picked.staged, title: picked.note.title,
                                        created: picked.copy.info.created ?? when, modified: when,
-                                       folderID: folderID, paperStyle: picked.note.paperStyle, source: source) else {
+                                       folderID: folderID, paperStyle: picked.note.paperStyle, source: source,
+                                       origin: origin) else {
             result.failed.append(picked.copy.file.url.lastPathComponent)
             return nil
         }
@@ -1278,7 +1305,8 @@ final class NoteStore: ObservableObject {
         let when = ImportDates.lastWritten(notabilityDate: written, ink: nil, created: created, title: title, fallback: written)
         let source = ImportSource(id: sourceID, modified: modified, dated: when)
         if let existing = existing {
-            if replaceContents(of: existing, with: staged, title: existing.title, modified: when, paperStyle: nil, source: source) != nil {
+            if replaceContents(of: existing, with: staged, title: existing.title, modified: when, paperStyle: nil, source: source,
+                               origin: .file(file.url)) != nil {
                 result.updated += 1
             } else {
                 result.failed.append(file.url.lastPathComponent)
@@ -1287,7 +1315,7 @@ final class NoteStore: ObservableObject {
         }
         let folder = makeSubject(for: destination, created: &result.subjects)
         if addStagedNote(staged, title: title, created: min(created ?? when, when), modified: when,
-                         folderID: folder, paperStyle: .lined, source: source) != nil {
+                         folderID: folder, paperStyle: .lined, source: source, origin: .file(file.url)) != nil {
             result.notes += 1
         } else {
             result.failed.append(file.url.lastPathComponent)
@@ -1318,7 +1346,7 @@ final class NoteStore: ObservableObject {
 
     /// Moves a staged note into the library as a new note.
     private func addStagedNote(_ staged: StagedNote, title: String, created: Date, modified: Date,
-                               folderID: UUID?, paperStyle: PaperStyle, source: ImportSource) -> NoteMeta? {
+                               folderID: UUID?, paperStyle: PaperStyle, source: ImportSource, origin: ImportOrigin?) -> NoteMeta? {
         let id = UUID()
         let target = paths(for: id)
         do {
@@ -1339,7 +1367,8 @@ final class NoteStore: ObservableObject {
             pageSize: .letter,
             pages: staged.pages,
             objects: staged.objects,
-            source: source
+            source: source,
+            origin: origin
         )
         update(meta)
         regenerateThumbnail(for: meta)
@@ -1350,7 +1379,7 @@ final class NoteStore: ObservableObject {
     /// Puts a newer copy's pages in place of a note imported before. The note keeps its place,
     /// favourite and page times; what it looked like before stays in Version History.
     private func replaceContents(of existing: NoteMeta, with staged: StagedNote, title: String, modified: Date,
-                                 paperStyle: PaperStyle?, source: ImportSource) -> NoteMeta? {
+                                 paperStyle: PaperStyle?, source: ImportSource, origin: ImportOrigin?) -> NoteMeta? {
         let fm = FileManager.default
         let target = paths(for: existing.id)
         VersionStore.snapshot(paths: target)
@@ -1382,6 +1411,7 @@ final class NoteStore: ObservableObject {
         meta.pages = staged.pages
         meta.objects = staged.objects
         meta.source = source
+        meta.origin = origin ?? meta.origin
         if let style = paperStyle { meta.paperStyle = style }
         update(meta)
         regenerateThumbnail(for: meta)
@@ -1520,14 +1550,42 @@ final class NoteStore: ObservableObject {
     // MARK: Study time
 
     func refreshStudyStats() {
-        let items = notes.map { ($0.id, paths(for: $0.id)) }
+        let items = notes.map { ($0, paths(for: $0.id)) }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var result: [UUID: StudySummary] = [:]
-            for (id, paths) in items {
-                result[id] = ActivityStore.summary(paths: paths)
+            var written: [UUID: NoteProgress] = [:]
+            for (meta, paths) in items {
+                result[meta.id] = ActivityStore.summary(paths: paths)
+                written[meta.id] = Self.progress(of: meta, paths: paths)
             }
-            DispatchQueue.main.async { self?.study = result }
+            DispatchQueue.main.async {
+                self?.study = result
+                if self?.progress != written { self?.progress = written }
+            }
         }
+    }
+
+    /// Pages with writing on them: ink (more than a dot or two), a text box or a picture.
+    static func progress(of meta: NoteMeta, paths: NotePaths) -> NoteProgress {
+        let fm = FileManager.default
+        let withObjects = Set(meta.objects.map { $0.pageID })
+        var written = 0
+        for page in meta.pages {
+            if withObjects.contains(page.id) {
+                written += 1
+                continue
+            }
+            let size = ((try? fm.attributesOfItem(atPath: paths.ink(page.id).path))?[.size] as? NSNumber)?.intValue ?? 0
+            if size > 200 || fm.fileExists(atPath: paths.drawing(page.id).path) { written += 1 }
+        }
+        return NoteProgress(pages: meta.pages.count, written: written)
+    }
+
+    /// New to you: brought in (or made) in the last week and not written in or studied yet.
+    func isNew(_ note: NoteMeta) -> Bool {
+        let arrived = note.origin?.date ?? note.createdAt
+        return Date().timeIntervalSince(arrived) < 7 * 86_400 && (progress[note.id]?.written ?? 0) == 0
+            && (study[note.id]?.total ?? 0) < 60
     }
 
     /// When you last wrote in or studied a note.

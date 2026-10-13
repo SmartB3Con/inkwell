@@ -31,6 +31,14 @@ struct NoteInfoView: View {
                 if let subject = subjectName {
                     row("folder", "Subject", subject)
                 }
+                if let tag = session.meta.tag {
+                    row("tag", "Tag", tag.kind.title, detail: tag.details.isEmpty ? nil : tag.details)
+                }
+                if let origin = session.meta.origin {
+                    row(origin.symbol, "Imported from", origin.summary,
+                        detail: [origin.fileName, origin.date.formatted(date: .abbreviated, time: .shortened)]
+                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                }
                 row("clock", "Study time",
                     ActivityStore.format(session.activity.totalSeconds) + " · today " + ActivityStore.format(session.activity.todaySeconds))
             }

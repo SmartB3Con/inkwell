@@ -134,6 +134,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         showPaperPicker = isBlankNewNote()
         subscribe()
         startEngagementClock()
+        startSpeedrunClock()
         store.openNoteID = meta.id
         // Reads any handwriting that isn't indexed yet (notes from before search existed).
         SearchIndexer.shared.indexFromDisk(meta: self.meta, paths: paths)
@@ -352,6 +353,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         guard !finished else { return }
         tools.endSqueeze()
         stopAutoscroll()
+        speedrunTimer?.invalidate()
+        speedrunTimer = nil
         tracker.pause()
         rememberPage()
         if isUntouchedNewNote() {
@@ -471,6 +474,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         overlay.reloadObjects(objects(on: id))
         overlay.apply(tools: tools)
         overlay.setSelected(selectedObjectID)
+        overlay.setVaulted(vaultedPages.contains(id), opens: meta.speedrun?.opens(id))
         if let rects = searchHighlights[id] {
             overlay.setSearchHighlights(rects, current: currentHighlight?.pageID == id ? currentHighlight?.rect : nil)
         }
@@ -870,7 +874,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     }
 
     private func neighbourCanvas(at windowPoint: CGPoint, excluding source: InkCanvasView) -> InkCanvasView? {
-        for overlay in overlays.values where overlay.ink !== source && overlay.ink.window != nil {
+        for overlay in overlays.values where overlay.ink !== source && overlay.ink.window != nil && !overlay.ink.isLocked {
             let local = overlay.ink.convert(windowPoint, from: nil)
             if overlay.ink.bounds.insetBy(dx: -1, dy: -1).contains(local) { return overlay.ink }
         }
@@ -1489,6 +1493,112 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         VersionStore.restore(version, into: paths)
         store.reloadNote(meta.id)
         reopenRequested = true
+    }
+
+    /// Tags the note (classwork, an exercise…), or marks it complete. It isn't an edit: the
+    /// note keeps its date, and it's saved straight away.
+    func setTag(_ tag: NoteTag?) {
+        updateLabels { $0.tag = tag }
+    }
+
+    func setCompleted(_ done: Bool) {
+        updateLabels { $0.completed = done ? Date() : nil }
+    }
+
+    // MARK: Speedrun
+
+    /// Pages locked right now because their speedrun time is up.
+    @Published private(set) var vaultedPages = Set<UUID>()
+    /// Moves on once a second while a speedrun is on (the top-bar clock).
+    @Published private(set) var speedrunClock = Date()
+    private var speedrunTimer: Timer?
+
+    func startSpeedrun(_ run: Speedrun) {
+        updateLabels { $0.speedrun = run }
+        startSpeedrunClock()
+    }
+
+    /// The unlock button: every page opens and the speedrun ends.
+    func endSpeedrun() {
+        speedrunTimer?.invalidate()
+        speedrunTimer = nil
+        updateLabels { $0.speedrun = nil }
+        refreshVault()
+    }
+
+    private func startSpeedrunClock() {
+        guard meta.speedrun != nil, speedrunTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.speedrunTick() }
+        RunLoop.main.add(timer, forMode: .common)
+        speedrunTimer = timer
+        speedrunTick()
+    }
+
+    private func speedrunTick() {
+        guard let run = meta.speedrun else {
+            endSpeedrun()
+            return
+        }
+        let now = Date()
+        guard now < run.end else {
+            endSpeedrun()
+            store.banner = "Speedrun over: every page is open again"
+            return
+        }
+        speedrunClock = now
+        refreshVault(now: now)
+    }
+
+    private func refreshVault(now: Date = Date()) {
+        let vaulted = meta.speedrun?.vaulted(at: now) ?? []
+        guard vaulted != vaultedPages else { return }
+        let newlyLocked = vaulted.subtracting(vaultedPages)
+        vaultedPages = vaulted
+        for overlay in overlays.values {
+            overlay.setVaulted(vaulted.contains(overlay.pageID), opens: meta.speedrun?.opens(overlay.pageID))
+        }
+        if let page = newlyLocked.first, let index = meta.pages.firstIndex(where: { $0.id == page }) {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            store.banner = "Page \(index + 1) is vaulted: time's up"
+        }
+    }
+
+    /// The marks on each page of the paper (its text, or read off the page), for a speedrun.
+    func countMarks() async -> PaperMarks.Count {
+        let url = paths.pdf
+        let pageCount = meta.pages.count
+        return await Task.detached(priority: .userInitiated) { () -> PaperMarks.Count in
+            guard let document = PDFDocument(url: url) else {
+                return PaperMarks.Count(perPage: Array(repeating: 0, count: pageCount), paperTotal: nil)
+            }
+            var texts: [String] = []
+            for index in 0..<pageCount {
+                guard let page = document.page(at: index) else {
+                    texts.append("")
+                    continue
+                }
+                if let text = page.string, text.trimmingCharacters(in: .whitespacesAndNewlines).count > 20 {
+                    texts.append(text)
+                } else {
+                    texts.append(PastPaperSorter.readText(on: page) ?? "")
+                }
+            }
+            return PaperMarks.count(pages: texts)
+        }.value
+    }
+
+    private func updateLabels(_ change: (inout NoteMeta) -> Void) {
+        var updated = meta
+        change(&updated)
+        guard updated != meta else { return }
+        meta = updated
+        // With other changes waiting, it goes with them (they're edits anyway).
+        guard !pdfDirty, !metaDirty, dirtyInk.isEmpty else { return }
+        var saved = meta
+        saved.modifiedAt = store.notes.first { $0.id == meta.id }?.modifiedAt ?? meta.modifiedAt
+        let paths = self.paths
+        saveQueue.async { NoteStore.writeMeta(saved, to: paths) }
+        store.publish(saved)
     }
 
     func rename(to title: String) {
