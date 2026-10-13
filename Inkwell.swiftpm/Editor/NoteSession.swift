@@ -89,6 +89,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     private var carriedCanvases: [InkCanvasView] = []
     /// A Pencil / finger is on the page right now.
     private var inputActive = false
+    /// The page that touch is on.
+    private weak var activeCanvas: InkCanvasView?
     /// Pages added while you write; checked once they're on screen (they must take ink straight away).
     private var unverifiedPages = Set<UUID>()
     private var repairWork: DispatchWorkItem?
@@ -349,6 +351,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func finishEditing() {
         guard !finished else { return }
         tools.endSqueeze()
+        stopAutoscroll()
         tracker.pause()
         rememberPage()
         if isUntouchedNewNote() {
@@ -482,8 +485,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func pdfView(_ pdfView: PDFView, willEndDisplayingOverlayView overlayView: UIView, for page: PDFPage) {
         // Ink lives in the session, so off-screen canvases can be dropped to keep memory flat.
         guard let overlay = overlayView as? PageOverlayView, overlays.count > 8 else { return }
-        if inkSelection?.pageID == overlay.pageID { inkSelection = nil }
         overlays[overlay.pageID] = nil
+        refreshInkSelection()
     }
 
     private func applyTools() {
@@ -568,14 +571,18 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         }
     }
 
-    func inkCanvasDidBeginInput(_ canvas: InkCanvasView) -> Bool {
+    func inkCanvasDidBeginInput(_ canvas: InkCanvasView, grabbingSelection: Bool) -> Bool {
         inputActive = true
+        activeCanvas = canvas
         noteWriting(on: canvas.pageID)
-        // Only one selection at a time: touching a page lets go of anything selected elsewhere.
+        // Only one selection at a time: touching a page lets go of anything selected elsewhere
+        // (unless the touch grabs the selection, which can reach over several pages).
         var dismissed = false
-        for overlay in overlays.values where overlay.ink !== canvas && overlay.ink.selectionCount > 0 {
-            overlay.ink.clearSelection()
-            dismissed = true
+        if !grabbingSelection {
+            for overlay in overlays.values where overlay.ink !== canvas && overlay.ink.selectionCount > 0 {
+                overlay.ink.clearSelection()
+                dismissed = true
+            }
         }
         if selectedObjectID != nil {
             selectObject(nil)
@@ -586,10 +593,147 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     }
 
     func inkCanvasSelectionDidChange(_ canvas: InkCanvasView) {
-        if canvas.selectionCount > 0 {
-            inkSelection = InkSelectionInfo(pageID: canvas.pageID, count: canvas.selectionCount)
-        } else if inkSelection?.pageID == canvas.pageID {
-            inkSelection = nil
+        refreshInkSelection(preferring: canvas)
+    }
+
+    /// Every page with part of the ink selection (a lasso can reach over the page border).
+    private var selectedCanvases: [InkCanvasView] {
+        overlays.values.map { $0.ink }.filter { $0.selectionCount > 0 }
+    }
+
+    private func refreshInkSelection(preferring canvas: InkCanvasView? = nil) {
+        let selected = selectedCanvases
+        guard !selected.isEmpty else {
+            if inkSelection != nil { inkSelection = nil }
+            return
+        }
+        let primary = selected.first { $0 === canvas } ?? selected.first { $0.pageID == inkSelection?.pageID } ?? selected[0]
+        let info = InkSelectionInfo(pageID: primary.pageID, count: selected.reduce(0) { $0 + $1.selectionCount })
+        if inkSelection != info { inkSelection = info }
+    }
+
+    // MARK: Strokes written across the page border
+
+    /// Whole strokes written across pages were erased on one page: their pieces on the other
+    /// pages go too, in the same Undo.
+    func inkCanvas(_ canvas: InkCanvasView, didEraseLinked links: Set<UUID>) {
+        for overlay in overlays.values where overlay.ink !== canvas {
+            guard overlay.ink.eraseLinked(links) else { continue }
+            if overlay.ink !== activeCanvas, !externallyErasing.contains(where: { $0 === overlay.ink }) {
+                externallyErasing.append(overlay.ink)
+            }
+        }
+        // Neighbouring pages that aren't on screen.
+        guard let index = meta.pages.firstIndex(where: { $0.id == canvas.pageID }) else { return }
+        for page in meta.pages[max(0, index - 2)...min(meta.pages.count - 1, index + 2)] where overlays[page.id] == nil {
+            let current = ink(for: page.id)
+            let kept = current.filter { stroke in stroke.link.map { !links.contains($0) } ?? true }
+            if kept.count != current.count {
+                applyInk(pageID: page.id, kept, previous: current, actionName: "Erase", fromCanvas: false)
+            }
+        }
+    }
+
+    /// A lasso closed on one page: the pages it reaches over select what it catches, then every
+    /// page selects the rest of any stroke written across pages that's in the selection.
+    func inkCanvas(_ canvas: InkCanvasView, didCloseLassoAt windowPoints: [CGPoint]) {
+        let canvases = overlays.values.map { $0.ink }
+        for other in canvases where other !== canvas && other.window != nil {
+            other.selectCaught(byWindowPolygon: windowPoints)
+        }
+        let links = canvases.reduce(into: Set<UUID>()) { $0.formUnion($1.selectedLinks) }
+        if !links.isEmpty {
+            for page in canvases { page.selectLinked(links) }
+        }
+        refreshInkSelection(preferring: canvas)
+    }
+
+    /// Strokes moved onto another page while a selection on several pages is being put down
+    /// wait until every page has finished (see `putDownArrivals`).
+    private var droppingSelection = false
+    private var arrivals: [UUID: [InkStroke]] = [:]
+
+    func inkCanvas(_ canvas: InkCanvasView, movingSelection phase: SelectionMovePhase, by offset: CGVector, at windowPoint: CGPoint) {
+        let others = overlays.values.map { $0.ink }.filter { $0 !== canvas }
+        switch phase {
+        case .began, .moved:
+            others.forEach { $0.followSelectionMove(phase, by: offset) }
+            dragging(atWindowPoint: windowPoint) { [weak canvas] point in canvas?.continueSelectionMove(atWindowPoint: point) }
+        case .ending:
+            dragging(atWindowPoint: nil, follow: nil)
+            droppingSelection = true
+            others.forEach { $0.followSelectionMove(.ending, by: offset) }
+        case .ended:
+            droppingSelection = false
+            putDownArrivals()
+        case .cancelled:
+            dragging(atWindowPoint: nil, follow: nil)
+            others.forEach { $0.followSelectionMove(.cancelled, by: offset) }
+            droppingSelection = false
+            arrivals = [:]
+        }
+    }
+
+    private func putDownArrivals() {
+        let pending = arrivals
+        arrivals = [:]
+        for (pageID, arrived) in pending {
+            let previous = ink(for: pageID)
+            applyInk(pageID: pageID, previous + arrived, previous: previous, actionName: "Move to Page", fromCanvas: false)
+            overlays[pageID]?.ink.select(Set(arrived.map { $0.id }))
+        }
+    }
+
+    // MARK: Scrolling while dragging near the top or bottom
+
+    private var autoscrollLink: CADisplayLink?
+    private var autoscrollPoint: CGPoint?
+    private var autoscrollFollow: ((CGPoint) -> Void)?
+
+    /// Something is being dragged at this window point (nil: let go). Near the top or bottom of
+    /// the pages they scroll, so it can be taken onto a page that isn't on screen yet; `follow`
+    /// keeps the dragged thing under the finger while the pages move.
+    func dragging(atWindowPoint point: CGPoint?, follow: ((CGPoint) -> Void)?) {
+        autoscrollPoint = point
+        autoscrollFollow = follow
+        guard let point = point, autoscrollSpeed(at: point) != 0 else {
+            stopAutoscroll()
+            return
+        }
+        guard autoscrollLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(autoscrollTick))
+        link.add(to: .main, forMode: .common)
+        autoscrollLink = link
+    }
+
+    private func stopAutoscroll() {
+        autoscrollLink?.invalidate()
+        autoscrollLink = nil
+    }
+
+    /// -1…1: how deep into the strip along the top (negative) or bottom of the pages the point is.
+    private func autoscrollSpeed(at point: CGPoint) -> CGFloat {
+        guard let view = pdfView, view.window != nil else { return 0 }
+        let frame = view.convert(view.bounds, to: nil)
+        let strip: CGFloat = 90
+        if point.y < frame.minY + strip { return -min(1, (frame.minY + strip - point.y) / strip) }
+        if point.y > frame.maxY - strip { return min(1, (point.y - (frame.maxY - strip)) / strip) }
+        return 0
+    }
+
+    @objc private func autoscrollTick() {
+        guard let point = autoscrollPoint, let view = pdfView as? NotePDFView else {
+            stopAutoscroll()
+            return
+        }
+        let speed = autoscrollSpeed(at: point)
+        guard speed != 0 else {
+            stopAutoscroll()
+            return
+        }
+        // Faster the closer to the edge, up to about 900 points a second.
+        if view.scrollPages(by: speed * abs(speed) * 15) != 0 {
+            autoscrollFollow?(point)
         }
     }
 
@@ -655,37 +799,42 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     // MARK: Moving things onto another page
 
-    private var dragGhost: UIView?
+    /// One floating copy per page being dragged from (and one for a text box or picture).
+    private var dragGhosts: [ObjectIdentifier: UIView] = [:]
 
     /// Shows `view` floating above every page at a window frame. A nil view moves the current
-    /// one; a nil frame removes it.
-    func setDragGhost(_ view: UIView?, windowFrame: CGRect?) {
+    /// one; a nil frame removes it. `owner`: the page canvas it's from (nil: a text box or picture).
+    func setDragGhost(_ view: UIView?, windowFrame: CGRect?, owner: AnyObject? = nil) {
+        let key = owner.map { ObjectIdentifier($0) } ?? ObjectIdentifier(NoteSession.self)
         guard let pdfView = pdfView, let windowFrame = windowFrame else {
-            dragGhost?.removeFromSuperview()
-            dragGhost = nil
+            dragGhosts.removeValue(forKey: key)?.removeFromSuperview()
             return
         }
         if let view = view {
-            dragGhost?.removeFromSuperview()
+            dragGhosts[key]?.removeFromSuperview()
             view.isUserInteractionEnabled = false
             view.layer.shadowColor = UIColor.black.cgColor
             view.layer.shadowOpacity = 0.18
             view.layer.shadowRadius = 8
             view.layer.shadowOffset = CGSize(width: 0, height: 3)
             pdfView.addSubview(view)
-            dragGhost = view
+            dragGhosts[key] = view
         }
-        dragGhost?.frame = pdfView.convert(windowFrame, from: nil)
+        dragGhosts[key]?.frame = pdfView.convert(windowFrame, from: nil)
     }
 
     func inkCanvas(_ canvas: InkCanvasView, dragGhost image: UIImage?, windowFrame: CGRect?) {
-        setDragGhost(image.map { UIImageView(image: $0) }, windowFrame: windowFrame)
+        setDragGhost(image.map { UIImageView(image: $0) }, windowFrame: windowFrame, owner: canvas)
     }
 
     func inkCanvas(_ canvas: InkCanvasView, handOver moved: [InkStroke], droppedAt windowPoint: CGPoint) -> Bool {
         guard let target = neighbourCanvas(at: windowPoint, excluding: canvas) else { return false }
         let map = pageMapping(from: canvas, to: target)
         let arrived = moved.map { $0.transformed(by: map) }
+        if droppingSelection {
+            arrivals[target.pageID, default: []] += arrived
+            return true
+        }
         let previous = ink(for: target.pageID)
         let updated = previous + arrived
         // Same touch as the source page's commit, so one Undo brings both pages back.
@@ -795,23 +944,21 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     }
 
     func deleteInkSelection() {
-        guard let info = inkSelection else { return }
-        overlays[info.pageID]?.ink.deleteSelection()
+        selectedCanvases.forEach { $0.deleteSelection() }
     }
 
     func duplicateInkSelection() {
-        guard let info = inkSelection else { return }
-        overlays[info.pageID]?.ink.duplicateSelection()
+        var links: [UUID: UUID] = [:]
+        for canvas in selectedCanvases { canvas.duplicateSelection(linkMap: &links) }
     }
 
     func recolorInkSelection(hex: String) {
-        guard let info = inkSelection else { return }
-        overlays[info.pageID]?.ink.recolorSelection(InkColor.rgb(hex: hex))
+        let color = InkColor.rgb(hex: hex)
+        selectedCanvases.forEach { $0.recolorSelection(color) }
     }
 
     func clearInkSelection() {
-        guard let info = inkSelection else { return }
-        overlays[info.pageID]?.ink.clearSelection()
+        selectedCanvases.forEach { $0.clearSelection() }
         inkSelection = nil
     }
 

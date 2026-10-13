@@ -210,23 +210,65 @@ struct LibraryTimerAlert: ViewModifier {
     }
 }
 
-/// "Eraser" / "Pen" bubble after a Pencil double-tap or squeeze.
+/// The tool switch after a Pencil squeeze or double-tap: the tool you had and the one you
+/// switched to, with a highlight that slides between them. While you hold a squeeze it stays
+/// on the eraser, then slides back when you let go and fades.
 struct PencilToastView: View {
     @ObservedObject var tools: ToolState
+    @Namespace private var highlight
 
     var body: some View {
-        Group {
-            if let tool = tools.pencilToast {
-                Label(tool.title, systemImage: tool.symbol)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .background(Capsule().fill(Theme.ink.opacity(0.94)))
-                    .transition(.scale(scale: 0.96).combined(with: .opacity))
+        ZStack {
+            if let change = tools.pencilSwitch {
+                chip(change)
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.86).combined(with: .opacity),
+                        removal: .scale(scale: 0.96).combined(with: .opacity)
+                    ))
             }
         }
-        .animation(.easeInOut(duration: 0.18), value: tools.pencilToast)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: tools.pencilSwitch)
+    }
+
+    private func chip(_ change: ToolState.PencilSwitch) -> some View {
+        let current = change.onBorrowed ? change.borrowed : change.home
+        return HStack(spacing: 10) {
+            HStack(spacing: 2) {
+                slot(change.home, active: !change.onBorrowed)
+                slot(change.borrowed, active: change.onBorrowed)
+            }
+            .padding(3)
+            .background(Capsule().fill(Color.white.opacity(0.1)))
+            Text(current.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .frame(minWidth: 76, alignment: .leading)
+                .id(current)
+                .transition(.opacity)
+        }
+        .padding(.leading, 5)
+        .padding(.trailing, 14)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(Theme.ink.opacity(0.95)))
+        .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1))
+        .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(current.title)
+    }
+
+    private func slot(_ tool: EditorTool, active: Bool) -> some View {
+        Image(systemName: tool.symbol)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(active ? Theme.ink : Color.white.opacity(0.55))
+            .frame(width: 34, height: 34)
+            .background {
+                if active {
+                    Circle()
+                        .fill(Color.white)
+                        .matchedGeometryEffect(id: "active", in: highlight)
+                }
+            }
+            .scaleEffect(active ? 1 : 0.88)
     }
 }
 

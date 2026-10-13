@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Paper settings
 
@@ -290,6 +291,32 @@ struct InkSelectionBar: View {
 }
 
 // MARK: - Text box / image inspector
+
+/// The text formatting bar, on the keyboard (just above it) while you type in a text box, so
+/// it's always in reach.
+final class TextFormatAccessory: UIInputView {
+    private let host: UIHostingController<ObjectInspector>
+
+    init(session: NoteSession) {
+        host = UIHostingController(rootView: ObjectInspector(session: session))
+        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 72), inputViewStyle: .keyboard)
+        allowsSelfSizing = false
+        autoresizingMask = .flexibleWidth
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+}
 
 /// The bar under a selected text box or picture. For text: font, size, bold / italic /
 /// underline / strikethrough, alignment, bullets, colour, and the box's fill and border.

@@ -6,8 +6,9 @@ protocol InkCanvasDelegate: AnyObject {
     func inkCanvasShouldBeginInput(_ canvas: InkCanvasView) -> Bool
     func inkCanvas(_ canvas: InkCanvasView, didCommit strokes: [InkStroke], replacing previous: [InkStroke], actionName: String)
     /// Returns true if this touch let go of a selection somewhere else (another page's ink, a
-    /// text box or picture), so a plain tap only deselects and leaves no dot.
-    func inkCanvasDidBeginInput(_ canvas: InkCanvasView) -> Bool
+    /// text box or picture), so a plain tap only deselects and leaves no dot. A touch that
+    /// grabs the selection keeps its parts on other pages selected.
+    func inkCanvasDidBeginInput(_ canvas: InkCanvasView, grabbingSelection: Bool) -> Bool
     func inkCanvasSelectionDidChange(_ canvas: InkCanvasView)
     func inkCanvas(_ canvas: InkCanvasView, didRequestTextAt point: CGPoint)
     /// The eraser left this page: erase on whichever page is under this point (window coordinates).
@@ -26,6 +27,25 @@ protocol InkCanvasDelegate: AnyObject {
     /// A moved selection was let go with its centre off this page. Returns true if the page
     /// under that point (window coordinates) took the strokes.
     func inkCanvas(_ canvas: InkCanvasView, handOver strokes: [InkStroke], droppedAt windowPoint: CGPoint) -> Bool
+    /// Whole strokes written across the page border were erased here: erase their pieces on
+    /// the other pages too.
+    func inkCanvas(_ canvas: InkCanvasView, didEraseLinked links: Set<UUID>)
+    /// A lasso was closed (window coordinates): it can reach over the page border, so the other
+    /// pages select what it catches too.
+    func inkCanvas(_ canvas: InkCanvasView, didCloseLassoAt windowPoints: [CGPoint])
+    /// The selection is being moved (`offset` in page points; the touch in window coordinates):
+    /// its parts on other pages move with it.
+    func inkCanvas(_ canvas: InkCanvasView, movingSelection phase: SelectionMovePhase, by offset: CGVector, at windowPoint: CGPoint)
+}
+
+/// Moving a selection that can have parts on several pages.
+enum SelectionMovePhase {
+    case began, moved
+    /// Let go: the parts on the other pages are put down first…
+    case ending
+    /// …then this one, all in one Undo.
+    case ended
+    case cancelled
 }
 
 /// Snapshot of the current tool, pushed into every page canvas.
@@ -166,6 +186,12 @@ final class InkCanvasView: UIView {
     private var smoothedPressure: Float = 0.5
     /// This page is drawing a stroke that started on the page above or below.
     private var isCarrying = false
+    /// The stroke being written has left this page (its pieces get linked).
+    private var didCarry = false
+    /// Strokes written across pages erased whole during this eraser stroke (already passed on).
+    private var erasedLinks = Set<UUID>()
+    /// This page's part of a selection is moving with another page's part.
+    private var isFollowing = false
 
     // Draw & hold shapes
     private static let holdDelay: TimeInterval = 0.35
@@ -412,8 +438,9 @@ final class InkCanvasView: UIView {
 
     func inputBegan(_ touch: UITouch, event: UIEvent) {
         updateZoom()
-        touchDismissedSelection = delegate?.inkCanvasDidBeginInput(self) ?? false
         let point = touch.preciseLocation(in: self)
+        let grabbing = (config.mode == .ink || config.mode == .lasso) && selectionHit(at: point) != nil
+        touchDismissedSelection = delegate?.inkCanvasDidBeginInput(self, grabbingSelection: grabbing) ?? false
         switch config.mode {
         case .ink: beginInk(touch, event: event)
         case .eraser: beginErase(at: point)
@@ -462,6 +489,7 @@ final class InkCanvasView: UIView {
         livePoints = []
         finishedPieces = []
         if strokesBeforeErase != nil { endErase() }
+        let wasMoving = dragMode == .move && !isFollowing
         endGhost()
         if dragMode != .none {
             if let before = strokesBeforeDrag, before != strokes { setStrokes(before) }
@@ -471,6 +499,9 @@ final class InkCanvasView: UIView {
             strokesBeforeDrag = nil
             lineEditBeforeDrag = nil
             updateSelectionChrome()
+        }
+        if wasMoving {
+            delegate?.inkCanvas(self, movingSelection: .cancelled, by: .zero, at: .zero)
         }
         lassoPoints = []
         withoutAnimation { lassoLayer.path = nil }
@@ -502,6 +533,7 @@ final class InkCanvasView: UIView {
 
         holdWork?.cancel()
         didSnapShape = false
+        didCarry = false
         snappedLineStart = nil
         finishedPieces = []
         lastSample = nil
@@ -562,7 +594,13 @@ final class InkCanvasView: UIView {
             appendSamples(from: touch, event: event)
         }
         finishPiece()
-        let pieces = finishedPieces
+        // Written across the page border: its pieces here and on the other pages are one stroke.
+        let link = didCarry ? liveTemplate?.id : nil
+        let pieces = finishedPieces.map { piece -> (stroke: InkStroke, layer: CAShapeLayer) in
+            var stroke = piece.stroke
+            stroke.link = link ?? stroke.link
+            return (stroke, piece.layer)
+        }
         finishedPieces = []
         liveTemplate = nil
         guard !pieces.isEmpty else { return }
@@ -673,6 +711,7 @@ final class InkCanvasView: UIView {
 
     private func carry(_ point: CGPoint) {
         guard let template = liveTemplate, !didSnapShape else { return }
+        didCarry = true
         delegate?.inkCanvas(self, carryInkTo: convert(point, to: nil), pressure: smoothedPressure, template: template)
     }
 
@@ -691,6 +730,7 @@ final class InkCanvasView: UIView {
             isCarrying = true
             var carried = template
             carried.points = []
+            carried.link = template.id   // one stroke with the piece on the page it started on
             carried.time = Date().timeIntervalSinceReferenceDate
             liveTemplate = carried
             finishedPieces = []
@@ -796,6 +836,7 @@ final class InkCanvasView: UIView {
 
     private func beginErase(at point: CGPoint) {
         strokesBeforeErase = strokes
+        erasedLinks = []
         lastErasePoint = point
         showCursor(at: point)
         erase(at: point)
@@ -835,6 +876,7 @@ final class InkCanvasView: UIView {
         if strokesBeforeErase == nil {
             updateZoom()
             strokesBeforeErase = strokes
+            erasedLinks = []
         }
         showCursor(at: point)
         erase(at: point)
@@ -848,6 +890,7 @@ final class InkCanvasView: UIView {
     private func erase(at center: CGPoint) {
         let radius = eraserRadius
         var changed = false
+        var erasing = Set<UUID>()
         var result: [InkStroke] = []
         result.reserveCapacity(strokes.count)
 
@@ -866,17 +909,41 @@ final class InkCanvasView: UIView {
                 }
             } else if InkGeometry.intersects(stroke, center: center, radius: radius) {
                 changed = true
+                if let link = stroke.link { erasing.insert(link) }
             } else {
                 result.append(stroke)
             }
         }
 
+        // A stroke written across the page border goes whole: its other pieces too.
+        if !erasing.isEmpty {
+            result.removeAll { $0.link.map(erasing.contains) ?? false }
+        }
         if changed { setStrokes(result, reorder: false) }
+        let newLinks = erasing.subtracting(erasedLinks)
+        if !newLinks.isEmpty {
+            erasedLinks.formUnion(newLinks)
+            delegate?.inkCanvas(self, didEraseLinked: newLinks)
+        }
+    }
+
+    /// The rest of these strokes (written across the page border) were erased on another page:
+    /// their pieces here go too, kept with that eraser stroke (`finishNeighbourErase`).
+    /// Returns false if this page has none of them.
+    func eraseLinked(_ links: Set<UUID>) -> Bool {
+        let kept = strokes.filter { stroke in stroke.link.map { !links.contains($0) } ?? true }
+        guard kept.count != strokes.count else { return false }
+        if strokesBeforeErase == nil { strokesBeforeErase = strokes }
+        erasedLinks.formUnion(links)
+        selectedIDs.formIntersection(Set(kept.map { $0.id }))
+        setStrokes(kept, reorder: false)
+        return true
     }
 
     private func endErase(notifyNeighbours: Bool = true) {
         hideCursor()
         lastErasePoint = nil
+        erasedLinks = []
         if notifyNeighbours {
             delegate?.inkCanvasDidFinishErasing(self)
         }
@@ -989,7 +1056,10 @@ final class InkCanvasView: UIView {
                 if let layer = strokeLayers[id] { dragOrigins[id] = layer.position }
             }
         }
-        if dragMode == .move { startGhost() }
+        if dragMode == .move {
+            startGhost()
+            delegate?.inkCanvas(self, movingSelection: .began, by: .zero, at: convert(point, to: nil))
+        }
         return true
     }
 
@@ -1066,18 +1136,70 @@ final class InkCanvasView: UIView {
         return true
     }
 
-    /// Selects strokes that were just moved here from another page.
+    /// Adds strokes that were just moved here from another page to the selection.
     func select(_ ids: Set<UUID>) {
-        selectedIDs = ids.intersection(Set(strokes.map { $0.id }))
+        updateZoom()
+        selectedIDs.formUnion(ids.intersection(Set(strokes.map { $0.id })))
         lineEdit = nil
         updateSelectionChrome()
         delegate?.inkCanvasSelectionDidChange(self)
     }
 
+    /// Another page's part of the same selection is being moved: this page's part moves with it
+    /// (by the same page points) and is put down with it.
+    func followSelectionMove(_ phase: SelectionMovePhase, by offset: CGVector) {
+        switch phase {
+        case .began:
+            guard !selectedIDs.isEmpty, dragMode == .none else { return }
+            updateZoom()
+            isFollowing = true
+            dragStart = .zero
+            dragTransform = .identity
+            dragOrigins = [:]
+            strokesBeforeDrag = strokes
+            lineEditBeforeDrag = lineEdit
+            dragMode = .move
+            for id in selectedIDs {
+                if let layer = strokeLayers[id] { dragOrigins[id] = layer.position }
+            }
+            startGhost()
+        case .moved:
+            guard isFollowing else { return }
+            applyDrag(CGAffineTransform(translationX: offset.dx, y: offset.dy))
+        case .ending, .ended:
+            guard isFollowing else { return }
+            isFollowing = false
+            commitDrag()
+            strokesBeforeDrag = nil
+            lineEditBeforeDrag = nil
+        case .cancelled:
+            guard isFollowing else { return }
+            isFollowing = false
+            endGhost()
+            if let before = strokesBeforeDrag, before != strokes { setStrokes(before) }
+            lineEdit = lineEditBeforeDrag ?? lineEdit
+            applyDrag(.identity)
+            dragMode = .none
+            strokesBeforeDrag = nil
+            lineEditBeforeDrag = nil
+            updateSelectionChrome()
+        }
+    }
+
+    /// The pages scrolled under a finger holding the selection still: the selection keeps up.
+    func continueSelectionMove(atWindowPoint point: CGPoint) {
+        guard dragMode == .move, !isFollowing else { return }
+        moveSelection(to: convert(point, from: nil))
+    }
+
     private func moveSelection(to point: CGPoint) {
         switch dragMode {
         case .move:
-            applyDrag(CGAffineTransform(translationX: point.x - dragStart.x, y: point.y - dragStart.y))
+            let offset = CGVector(dx: point.x - dragStart.x, dy: point.y - dragStart.y)
+            applyDrag(CGAffineTransform(translationX: offset.dx, y: offset.dy))
+            if !isFollowing {
+                delegate?.inkCanvas(self, movingSelection: .moved, by: offset, at: convert(point, to: nil))
+            }
         case .scale:
             let anchor = selectionRect.origin
             let original = CGVector(dx: selectionRect.maxX - anchor.x, dy: selectionRect.maxY - anchor.y)
@@ -1113,7 +1235,13 @@ final class InkCanvasView: UIView {
 
     private func endSelectionDrag() {
         switch dragMode {
-        case .move, .scale:
+        case .move:
+            // Its parts on other pages are put down too, in the same Undo.
+            let offset = CGVector(dx: dragTransform.tx, dy: dragTransform.ty)
+            delegate?.inkCanvas(self, movingSelection: .ending, by: offset, at: .zero)
+            commitDrag()
+            delegate?.inkCanvas(self, movingSelection: .ended, by: offset, at: .zero)
+        case .scale:
             commitDrag()
         case .lineStart, .lineEnd:
             dragMode = .none
@@ -1192,12 +1320,21 @@ final class InkCanvasView: UIView {
         }
         guard lassoPoints.count > 2 else { return }
 
+        selectedIDs = caught(by: lassoPoints)
+        lineEdit = nil
+        updateSelectionChrome()
+        delegate?.inkCanvasSelectionDidChange(self)
+        // The lasso can reach over the page border: the pages it covers select what it catches.
+        delegate?.inkCanvas(self, didCloseLassoAt: lassoPoints.map { convert($0, to: nil) })
+    }
+
+    /// The strokes a lasso (page points) catches. Like Notability: catching any part of a stroke
+    /// or shape selects all of it.
+    private func caught(by points: [CGPoint]) -> Set<UUID> {
         let polygon = CGMutablePath()
-        polygon.addLines(between: lassoPoints)
+        polygon.addLines(between: points)
         polygon.closeSubpath()
         let lassoBox = polygon.boundingBoxOfPath
-
-        // Like Notability: catching any part of a stroke or shape selects all of it.
         var selection = Set<UUID>()
         for stroke in strokes {
             guard let frame = strokeLayers[stroke.id]?.frame, frame.intersects(lassoBox) else { continue }
@@ -1205,7 +1342,31 @@ final class InkCanvasView: UIView {
                 selection.insert(stroke.id)
             }
         }
+        return selection
+    }
+
+    /// A lasso drawn on another page reached over onto this one (window coordinates).
+    func selectCaught(byWindowPolygon points: [CGPoint]) {
+        updateZoom()
+        let selection = caught(by: points.map { convert($0, from: nil) })
+        guard !selection.isEmpty else { return }
         selectedIDs = selection
+        lineEdit = nil
+        updateSelectionChrome()
+        delegate?.inkCanvasSelectionDidChange(self)
+    }
+
+    /// The links of selected strokes written across pages.
+    var selectedLinks: Set<UUID> {
+        Set(strokes.filter { selectedIDs.contains($0.id) }.compactMap { $0.link })
+    }
+
+    /// Selects this page's pieces of strokes written across pages.
+    func selectLinked(_ links: Set<UUID>) {
+        let ids = Set(strokes.filter { $0.link.map(links.contains) ?? false }.map { $0.id })
+        guard !ids.isEmpty, !ids.isSubset(of: selectedIDs) else { return }
+        updateZoom()
+        selectedIDs.formUnion(ids)
         lineEdit = nil
         updateSelectionChrome()
         delegate?.inkCanvasSelectionDidChange(self)
@@ -1321,11 +1482,22 @@ final class InkCanvasView: UIView {
         delegate?.inkCanvas(self, didCommit: remaining, replacing: previous, actionName: "Delete")
     }
 
-    func duplicateSelection() {
+    /// `linkMap` gives copies of strokes written across pages new links, shared with the copies
+    /// on the other pages.
+    func duplicateSelection(linkMap: inout [UUID: UUID]) {
         guard !selectedIDs.isEmpty else { return }
         let previous = strokes
         let offset = CGAffineTransform(translationX: 24, y: 24)
-        let copies = strokes.filter { selectedIDs.contains($0.id) }.map { $0.transformed(by: offset, newID: true) }
+        var copies: [InkStroke] = []
+        for stroke in strokes where selectedIDs.contains(stroke.id) {
+            var copy = stroke.transformed(by: offset, newID: true)
+            if let link = stroke.link {
+                let newLink = linkMap[link] ?? UUID()
+                linkMap[link] = newLink
+                copy.link = newLink
+            }
+            copies.append(copy)
+        }
         let updated = strokes + copies
         setStrokes(updated, reorder: false)
         selectedIDs = Set(copies.map { $0.id })

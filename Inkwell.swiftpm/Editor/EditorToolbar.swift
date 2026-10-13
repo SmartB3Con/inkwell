@@ -317,7 +317,8 @@ struct ToolboxButton: View {
                     .fill(isSelected ? Theme.accent.opacity(0.13) : Color.clear)
             )
             .contentShape(Rectangle())
-            .animation(Theme.quickAnimation, value: isSelected)
+            .scaleEffect(isSelected ? 1 : 0.94)
+            .animation(.spring(response: 0.28, dampingFraction: 0.75), value: isSelected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tool.title)

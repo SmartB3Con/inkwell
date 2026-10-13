@@ -155,6 +155,20 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
                 view.onSelect = { [weak self] id in self?.session?.selectObject(id) }
                 view.onCommit = { [weak self] updated in self?.session?.commitObject(updated) }
                 view.onTextChange = { [weak self] typed in self?.session?.textObjectChanged(typed) }
+                view.makeFormatBar = { [weak self] in
+                    self?.session.map { TextFormatAccessory(session: $0) }
+                }
+                view.onReveal = { [weak self] overlap in
+                    _ = (self?.session?.pdfView as? NotePDFView)?.scrollPages(by: overlap)
+                }
+                view.onDrag = { [weak self, weak view] point in
+                    guard let session = self?.session else { return }
+                    guard let point = point else {
+                        session.dragging(atWindowPoint: nil, follow: nil)
+                        return
+                    }
+                    session.dragging(atWindowPoint: point) { [weak view] at in view?.continueMove(atWindowPoint: at) }
+                }
                 view.onGhost = { [weak self] ghost, frame in self?.session?.setDragGhost(ghost, windowFrame: frame) }
                 view.onMoveOffPage = { [weak self] moved, point in
                     self?.session?.moveObject(moved, droppedAt: point) ?? false

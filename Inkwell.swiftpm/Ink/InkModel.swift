@@ -68,6 +68,9 @@ struct InkStroke: Identifiable, Equatable {
     /// 0 for ink made before version 4. Used by the page replay and time tracking.
     var time: Double = 0
     var duration: Float = 0
+    /// Pieces of one stroke written across the page border (one on each page) share this, so
+    /// they're erased, selected and moved together. nil for a stroke on one page.
+    var link: UUID? = nil
 
     var uiColor: UIColor {
         InkColor.uiColor(color).withAlphaComponent(kind.opacity)
@@ -221,12 +224,13 @@ enum InkCodec {
         writer.uuid(stroke.id)
         writer.u8(stroke.kind.rawValue)
         writer.u8(stroke.style.rawValue)
-        writer.u8(0)
+        writer.u8(stroke.link == nil ? 0 : 1)   // flags: 1 = a link follows the timing
         writer.u8(0)
         writer.u32(stroke.color)
         writer.f32(stroke.width)
         writer.f64(stroke.time)
         writer.f32(stroke.duration)
+        if let link = stroke.link { writer.uuid(link) }
         writer.u32(UInt32(stroke.points.count))
         for point in stroke.points {
             writer.f32(point.x)
@@ -239,7 +243,7 @@ enum InkCodec {
         guard let id = reader.uuid(),
               let kindRaw = reader.u8(),
               let styleRaw = reader.u8(),
-              reader.u8() != nil,
+              let flags = reader.u8(),
               reader.u8() != nil,
               let color = reader.u32(),
               let width = reader.f32() else { return nil }
@@ -249,6 +253,11 @@ enum InkCodec {
             guard let t = reader.f64(), let d = reader.f32() else { return nil }
             time = t
             duration = d
+        }
+        var link: UUID?
+        if flags & 1 != 0 {
+            guard let value = reader.uuid() else { return nil }
+            link = value
         }
         guard let pointCount = reader.u32(), Int(pointCount) * 12 <= reader.remaining else { return nil }
 
@@ -266,7 +275,8 @@ enum InkCodec {
             width: width,
             points: points,
             time: time,
-            duration: duration
+            duration: duration,
+            link: link
         )
     }
 }

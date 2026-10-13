@@ -97,16 +97,26 @@ final class ToolState: ObservableObject {
     /// While you're squeezing: the tool to go back to when you let go.
     private var toolBeforeSqueeze: EditorTool?
 
-    /// Short "Eraser" / "Pen" toast after a Pencil double-tap or squeeze.
-    @Published var pencilToast: EditorTool?
-    private var toastWork: DispatchWorkItem?
+    /// The tool switch shown after a Pencil squeeze or double-tap.
+    struct PencilSwitch: Equatable {
+        /// The tool you had, and the one the Pencil switched to.
+        var home: EditorTool
+        var borrowed: EditorTool
+        /// On `borrowed` right now (false: back on `home`).
+        var onBorrowed: Bool
+    }
 
-    func announce(_ tool: EditorTool) {
-        pencilToast = tool
-        toastWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.pencilToast = nil }
-        toastWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
+    @Published private(set) var pencilSwitch: PencilSwitch?
+    private var switchWork: DispatchWorkItem?
+
+    /// Shows the switch; it stays while you hold a squeeze (`hideAfter` nil).
+    private func show(_ change: PencilSwitch, hideAfter delay: TimeInterval?) {
+        switchWork?.cancel()
+        pencilSwitch = change
+        guard let delay = delay else { return }
+        let work = DispatchWorkItem { [weak self] in self?.pencilSwitch = nil }
+        switchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private static let storageKey = "Inkwell.ToolState.v2"
@@ -244,8 +254,9 @@ final class ToolState: ObservableObject {
 
     /// Double-tap: back to the tool you used before this one (and again to come back).
     func handleDoubleTap() {
+        let from = tool
         tool = previousTool == tool ? .pen : previousTool
-        announce(tool)
+        show(PencilSwitch(home: from, borrowed: tool, onBorrowed: true), hideAfter: 1.1)
     }
 
     /// Squeeze: the eraser only while you squeeze. Let go and you're back on the tool you had.
@@ -258,7 +269,7 @@ final class ToolState: ObservableObject {
             guard toolBeforeSqueeze == nil else { return }
             toolBeforeSqueeze = tool
             tool = tool == .eraser ? (previousTool == .eraser ? .pen : previousTool) : .eraser
-            announce(tool)
+            show(PencilSwitch(home: toolBeforeSqueeze ?? .pen, borrowed: tool, onBorrowed: true), hideAfter: 30)
         case .ended, .cancelled:
             endSqueeze()
         }
@@ -267,9 +278,11 @@ final class ToolState: ObservableObject {
     /// Back to the tool you had before the squeeze (also when you leave the note mid-squeeze).
     func endSqueeze() {
         guard let back = toolBeforeSqueeze else { return }
+        let borrowed = tool
         tool = back
         toolBeforeSqueeze = nil
         persist()
-        announce(tool)
+        // The highlight slides back to your tool, then the switch fades.
+        show(PencilSwitch(home: back, borrowed: borrowed, onBorrowed: false), hideAfter: 0.65)
     }
 }

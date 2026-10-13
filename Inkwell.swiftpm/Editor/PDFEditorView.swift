@@ -67,6 +67,20 @@ final class NotePDFView: PDFView {
         scroll.setContentOffset(clamped, animated: false)
     }
 
+    /// Scrolls the pages by `dy` points, as far as they go. Returns how far they moved.
+    @discardableResult
+    func scrollPages(by dy: CGFloat) -> CGFloat {
+        guard let scroll = pageScrollView() else { return 0 }
+        let inset = scroll.adjustedContentInset
+        let minY = -inset.top
+        let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+        let target = min(max(scroll.contentOffset.y + dy, minY), maxY)
+        let moved = target - scroll.contentOffset.y
+        guard abs(moved) > 0.01 else { return 0 }
+        scroll.contentOffset.y = target
+        return moved
+    }
+
     /// Stops momentum scrolling. Returns true if the page was still moving.
     func haltScrolling() -> Bool {
         guard let scroll = pageScrollView(), scroll.isDecelerating || scroll.isDragging else { return false }

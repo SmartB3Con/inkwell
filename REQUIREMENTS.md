@@ -37,6 +37,7 @@ The full list of your instructions, kept up to date as new ones come in.
      - Squeeze now only toggles the eraser: eraser on, squeeze again to go back to the tool you had. The squeeze menu (Hold to Erase, Previous Tool, Colours, Off) is gone, so an old setting can't change it.
      - A squeeze iPadOS reports as "cancelled" instead of "let go" now counts too. Before, those squeezes did nothing.
    - ✅ **Eraser only while you're squeezing** (10 Oct, build d0c6231). Your words: "also for fucks sake the pencil still switches to eraser forever when i squeeze pencil when it is supposed to temporarily TOGGLE when i am squeezing pencil".
+     - 🔨 **The pen/eraser switch animation is "kinda buns"** (13 Oct). Your words: "the switch from pen to eraser when i squeeze the animation is kinda buns".
      - Squeeze and hold: eraser. Let go: back to the tool you had. Squeezing while on the eraser borrows your last tool the same way.
      - If iPadOS ever loses a "let go", the next squeeze puts it right; leaving the note or the app also ends it.
      - Double-tap still swaps your own last two tools (a squeeze doesn't count as one).
@@ -47,6 +48,7 @@ The full list of your instructions, kept up to date as new ones come in.
       - Tap the size you already have: a live preview, a slider, −/+ in 0.1 pt steps and 8 quick sizes.
 10. ✅ Ink can't go **outside the page border**. Strokes are clipped at the edge.
 11. ✅ **The eraser must keep working when it crosses into the next or previous page** (e.g. erasing bottom-to-top).
+    - 🔨 **Erasing a stroke or shape only erased it on one page** (13 Oct). Your words: "if i erase an object/stroke only erases on 1 page".
 12. ✅ Draw-and-hold shape snapping.
     - ✅ Faster.
     - ✅ A snapped **straight line becomes a selectable object you can move and adjust** (end handles).
@@ -58,6 +60,7 @@ The full list of your instructions, kept up to date as new ones come in.
 14a. ✅ **The lasso picks up a whole stroke even if it only catches part of it** (10 Oct, build d0c6231). Your words: "allow me to select a whole object even if i selected just a small part of it".
     - Catching any part of a stroke or shape selects all of it, like Notability (it used to need half of it inside).
 14b. ✅ **Text boxes: less basic** (10 Oct, build d0c6231). Your words: "Improve the textbox  thing make it less basic".
+    - 🔨 **Still "plain and buns"** (13 Oct). Your words: "also the text box is still plain and buns".
     - The bar under a selected text box: font (System, Serif, Rounded, Monospaced, Marker, Handwriting, Chalkboard), size (−/+ or a list), bold, italic, underline, strikethrough, alignment, bullets, colour (12 + custom), and a background fill and border.
     - Boxes grow as you type. Return on a bullet starts the next one; return on an empty bullet ends the list.
     - A new text box starts with the font, size and colour you used last.
@@ -71,6 +74,7 @@ The full list of your instructions, kept up to date as new ones come in.
     - ✅ **No gap at all** between pages. Still a gap in the 5 Oct build (reported 6 Oct). Cause: with page breaks off, PDFKit keeps a fixed 10 pt margin round every page. Now page breaks stay on with zero margins.
 17a. ✅ **Carry on writing from one page to the next** (still not working, reported 6 Oct) in a single stroke. The pen must keep going across the page border, like the eraser does.
 17c. ✅ **Drag a lasso selection (or a text box / image) onto another page.** It used to stop at the page border, the same problem as writing across pages (6 Oct). Now a copy floats above the pages while you drag; let go and the page under its centre takes it (one Undo puts it back).
+    - 🔨 **Still can't drag things across pages** (13 Oct). Your words: "cant drag stuff across  pages".
 17b. ✅ **When a new page is auto-added, leave the notepad undisturbed.** The page is added in the background, with no reload, jump or flicker.
 18. ✅ **Time spent working on each page.** Shown under each page in the pages sidebar and in the timer panel.
     - ✅ **Check it counts accurately, and it must not be wiped when you exit the note** (6 Oct). Saved every 20 seconds and on close; labels show seconds too, so short sessions no longer look like zero.
@@ -94,6 +98,7 @@ The full list of your instructions, kept up to date as new ones come in.
     - ✅ **Replay needs dedicated buttons**, not hidden in a menu, and you can **swipe to see other pages' replays** (6 Oct).
       - Buttons: ▶ in the top bar, and a ▶ under every page in the pages sidebar.
       - In the replay: swipe the page, use the ‹ › arrows, or tap a page number.
+    - 🔨 **Replay the whole note** (13 Oct), every page in the order you wrote it. Your words: "should be able to replay whole file".
 
 ## Maths
 21. ✅ Convert handwriting to maths (first version).
@@ -113,6 +118,12 @@ The full list of your instructions, kept up to date as new ones come in.
 24. ✅ **A timer inside the note.** The ring pill in the top bar: countdown or stopwatch.
     - ✅ **The timer must not disappear when you exit a note or the app.** It keeps running and stays visible (6 Oct). There is one timer for the whole app: it keeps going when the app is closed, and shows as a chip in the library header.
     - ✅ **Laps in the stopwatch** (6 Oct). There's a 🏁 button while it runs; the fastest lap shows green and the slowest red.
+    - 🔨 **Set the countdown with a round dial** (13 Oct). Your words: "Also the countdown i cannot set a time i wanna set it shoul.d be like a centripetal slider and the minus button always goes down from 30 min not whatever the button is i clicked".
+      - Bug: the minus button always counted down from 30 minutes, not from the time you'd picked.
+24a. 🔨 **Speedrun mode: pages get vaulted at a marks-per-minute pace** (13 Oct). Your words: "Add a speedrun mode wherein i can like vault pages for an hour after some set amount of time has been set. for example like basically it should be capable of counting marks in a paper and i should be able to set it that its like this vault thing must be such that at a pace that i need to be doing the number of marks per minute that i set right e.g. could be 2 marks per minute each minute (Can turn off the vault by clicking on a unlock on the top bar)".
+    - Inkwell counts the marks on each page of the paper. You set a pace (e.g. 2 marks a minute). When a page's time is up at that pace, the page is vaulted: locked so you can't write on it, for an hour.
+    - An unlock button in the top bar turns the vault off.
+    - Your words: "like basically vaulting the pages ive done/am on counting the marks per page and so by that pacing like 4 marks on a page after 2 mins or whaytever my ratio is it gets vaulted".
 25. ✅ **When the timer finishes, share the note to ChatGPT for marking.**
 26. ✅ **Select something, then "Ask ChatGPT":**
     - It's shared to ChatGPT and **ChatGPT's response appears in a side pane**.
@@ -132,6 +143,9 @@ The full list of your instructions, kept up to date as new ones come in.
 
 20c. ✅ **Auto-delete a new note you left untouched** – no writing, nothing changed. **Only for notes you create, never imported ones** (6 Oct).
 
+20d. 🔨 **Tag a note from the top bar: CW, Exercises, HW, Notes, Worksheets** (13 Oct). Your words: "also in the top bar i should be able to tag each note as CW, exercises (for which i should be able to input book page and exact questions and exercise), HW, Notes, worksheets".
+    - Exercises also take the book page, the exercise and the exact questions.
+
 ## Library: subjects and dividers
 28. ✅ **Subjects and dividers exactly like Notability.**
 29. ✅ **Drag and drop subjects into dividers.** Long-press a subject and drop it on a divider tab; drop it on "Subjects" to take it out again. Notes drop onto subjects.
@@ -146,6 +160,8 @@ The full list of your instructions, kept up to date as new ones come in.
     - Drop it on "Subjects" to take it back to the top level.
     - Deleting a divider keeps what's in it; its subjects and dividers move up one level.
     - Counts and "last touched" include everything inside.
+31d. 🔨 **Favourites at the top of a subject** (13 Oct). Your words: "and favourited should be at the top of that subject".
+31e. 🔨 **A ring on each note showing how much of it you've done** (13 Oct). Your words: "also on the page of the subjects there should be a like circle showing what percentage of the pages ive touched and there should be indication if something is not changed yet/ not much drawing footprint on it (indicate i havent solved much yet)" and "esp if new".
 31a. ✅ **"Last touched" date beside every subject and divider**, plus **a calendar** of your study days and what you worked on (6 Oct). Library sidebar → Study Calendar.
 
 ## Getting files in and out

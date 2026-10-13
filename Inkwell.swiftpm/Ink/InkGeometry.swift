@@ -256,7 +256,7 @@ enum InkGeometry {
         guard touched else { return nil }
         return runs.filter { $0.count >= 2 }.map { run in
             InkStroke(id: UUID(), kind: stroke.kind, style: stroke.style, color: stroke.color, width: stroke.width,
-                      points: run, time: stroke.time, duration: stroke.duration)
+                      points: run, time: stroke.time, duration: stroke.duration, link: stroke.link)
         }
     }
 
