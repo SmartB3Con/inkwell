@@ -196,8 +196,10 @@ enum PastPaperSorter {
 }
 
 /// The marks on each page of an exam paper, for speedruns. Pearson Edexcel prints each part's
-/// marks at the end of its last line, "(2)", and "(Total for Question 3 = 7 marks)" after a
-/// question; Cambridge and OCR print "[2]".
+/// marks at the end of its last line, "(2)", and "(Total for Question 3 = 7 marks)" after each
+/// question; multiple-choice questions have only the total. Cambridge and OCR print "[2]".
+/// Checked against real IAL papers (physics, chemistry, biology, maths): every one adds up to
+/// the total the paper prints on its front.
 enum PaperMarks {
     struct Count {
         var perPage: [Int]
@@ -205,41 +207,77 @@ enum PaperMarks {
         var paperTotal: Int?
     }
 
-    /// Part marks if the paper has any (totals would count them twice), else question totals.
+    private enum Event {
+        case part(Int)
+        case total(Int)
+    }
+
+    /// Question by question: a question's part marks go on the pages they're printed on; when
+    /// there are none (multiple choice) or they come to less than the question's total, the
+    /// rest goes on the page with the total. Part marks with no total after them still count.
     static func count(pages texts: [String]) -> Count {
-        let parts = texts.map(partMarks)
-        let perPage = parts.reduce(0, +) > 0 ? parts : texts.map(questionTotals)
+        var perPage = [Int](repeating: 0, count: texts.count)
+        var pending: [(page: Int, marks: Int)] = []
+        for (page, text) in texts.enumerated() {
+            for event in events(in: text) {
+                switch event {
+                case .part(let marks):
+                    pending.append((page, marks))
+                case .total(let total):
+                    settle(pending, total: total, page: page, into: &perPage)
+                    pending = []
+                }
+            }
+        }
+        for item in pending { perPage[item.page] += item.marks }
         return Count(perPage: perPage, paperTotal: texts.lazy.compactMap(paperTotal).first)
     }
 
-    /// "(2)" or "[2]" ending a line (not "f(2)", and not a "(Total …)" line).
-    static func partMarks(_ text: String) -> Int {
-        var sum = 0
-        for line in text.components(separatedBy: .newlines) where !line.localizedCaseInsensitiveContains("total") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            for pattern in [#"(?<![A-Za-z0-9])\((\d{1,2})\)$"#, #"(?<![A-Za-z0-9])\[(\d{1,2})\]$"#] {
-                if let value = lastNumber(trimmed, pattern), value > 0, value <= 30 { sum += value }
-            }
+    private static func settle(_ parts: [(page: Int, marks: Int)], total: Int, page: Int, into perPage: inout [Int]) {
+        let found = parts.reduce(0) { $0 + $1.marks }
+        if found <= total {
+            for part in parts { perPage[part.page] += part.marks }
+            perPage[page] += total - found
+            return
         }
-        return sum
+        // More than the question is worth (something else looked like a mark): its total,
+        // shared out over the same pages.
+        var given = 0
+        for (index, part) in parts.enumerated() {
+            let share = index == parts.count - 1 ? total - given : Int((Double(total * part.marks) / Double(found)).rounded())
+            given += share
+            perPage[part.page] += share
+        }
     }
 
-    /// "(Total for Question 3 = 7 marks)", "(Total for question 3 is 7 marks)".
-    static func questionTotals(_ text: String) -> Int {
-        let pattern = #"Total for Question \S+ (?:=|is) (\d{1,3}) marks?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return 0 }
-        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reduce(0) { sum, match in
-            guard let range = Range(match.range(at: 1), in: text), let value = Int(text[range]), value <= 60 else { return sum }
-            return sum + value
+    private static let totalPattern = try? NSRegularExpression(
+        pattern: #"\(\s*Total\s+for\s+Question\s+\S+\s*(?:=|is)\s*(\d{1,3})\s*marks?\s*\)"#, options: [.caseInsensitive])
+    /// "(2)" or "[2]" ending a line, not "f(2)".
+    private static let partPattern = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])[(\[](\d{1,2})[)\]][ \t]*$"#, options: [.anchorsMatchLines])
+
+    /// The marks on a page, in the order they're printed.
+    private static func events(in text: String) -> [Event] {
+        let string = text as NSString
+        let whole = NSRange(location: 0, length: string.length)
+        var found: [(location: Int, event: Event)] = []
+        var totals: [NSRange] = []
+        for match in totalPattern?.matches(in: text, range: whole) ?? [] {
+            guard let value = Int(string.substring(with: match.range(at: 1))), value <= 60 else { continue }
+            totals.append(match.range)
+            found.append((match.range.location, .total(value)))
         }
+        for match in partPattern?.matches(in: text, range: whole) ?? [] {
+            guard !totals.contains(where: { NSLocationInRange(match.range.location, $0) }),
+                  !string.substring(with: string.lineRange(for: match.range)).localizedCaseInsensitiveContains("total"),
+                  let value = Int(string.substring(with: match.range(at: 1))), value > 0, value <= 30 else { continue }
+            found.append((match.range.location, .part(value)))
+        }
+        return found.sorted { $0.location < $1.location }.map { $0.event }
     }
 
     static func paperTotal(_ text: String) -> Int? {
-        lastNumber(text, #"total mark(?:s)? for this paper (?:is|=) (\d{1,3})"#, options: [.caseInsensitive])
-    }
-
-    private static func lastNumber(_ text: String, _ pattern: String, options: NSRegularExpression.Options = []) -> Int? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: options),
+        guard let regex = try? NSRegularExpression(pattern: #"total marks? for this paper (?:is|=) (\d{1,3})"#, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let range = Range(match.range(at: 1), in: text) else { return nil }
         return Int(text[range])

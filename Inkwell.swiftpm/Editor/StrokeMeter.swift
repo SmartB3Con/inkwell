@@ -1,23 +1,29 @@
 import SwiftUI
 import Charts
 
-/// Writing pace in strokes a minute: the gauge in the top bar, and the log behind it (every
-/// stroke in a note keeps the time it was written, so the log needs no extra recording).
+/// Writing pace in strokes a second, averaged: the gauge in the top bar, and the log behind it
+/// (every stroke in a note keeps the time it was written, so the log needs no extra recording).
+///
+/// The gauge is a running average over the last few seconds, updated four times a second, so
+/// the needle rises as you write and sinks smoothly when you stop.
 ///
 /// Scaled for joined-up (cursive) writing, which lifts the pen about one and a half times a
-/// word: a word is mostly one stroke, plus i-dots and t-crosses. Under 15 a minute (about 10
-/// words) is slow or thinking: green, needle on the left. Up to 35 (about 23 words) is steady
-/// writing: yellow, in the middle. Above that you're flat out: red, over on the right.
+/// word: a word is mostly one stroke, plus i-dots and t-crosses. Under 0.25 a second (about 10
+/// words a minute) is slow or thinking: green, needle on the left. Up to 0.6 (about 24 words a
+/// minute) is steady writing: yellow, in the middle. Above that you're flat out: red, on the right.
 final class StrokeMeter: ObservableObject {
-    static let steady = 15.0
-    static let fast = 35.0
-    /// The top of the dial.
-    static let scale = 60.0
-    /// The gauge counts the strokes of the last half minute, so it settles quickly when you stop.
-    private static let window = 30.0
+    static let steady = 0.25
+    static let fast = 0.6
+    /// The top of the dial: a stroke a second.
+    static let scale = 1.0
+    /// Seconds the average looks back over.
+    private static let smoothing = 5.0
 
-    @Published private(set) var perMinute = 0
-    private var recent: [Double] = []
+    /// Strokes a second, to one decimal place.
+    @Published private(set) var perSecond = 0.0
+    /// Recent strokes, each fading away over `smoothing` seconds (their sum / smoothing = the rate).
+    private var level = 0.0
+    private var lastUpdate = Date().timeIntervalSinceReferenceDate
     private var timer: Timer?
 
     deinit {
@@ -27,12 +33,11 @@ final class StrokeMeter: ObservableObject {
     /// `count` strokes were just written.
     func record(_ count: Int, at now: Double = Date().timeIntervalSinceReferenceDate) {
         guard count > 0 else { return }
-        recent.append(contentsOf: repeatElement(now, count: count))
-        update(now: now)
+        fade(to: now)
+        level += Double(count)
+        publish()
         guard timer == nil else { return }
-        let ticker = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            self?.update(now: Date().timeIntervalSinceReferenceDate)
-        }
+        let ticker = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(ticker, forMode: .common)
         timer = ticker
     }
@@ -42,24 +47,41 @@ final class StrokeMeter: ObservableObject {
         timer = nil
     }
 
-    private func update(now: Double) {
-        recent.removeAll { now - $0 > Self.window }
-        let rate = Int((Double(recent.count) * 60 / Self.window).rounded())
-        if rate != perMinute { perMinute = rate }
-        if recent.isEmpty { stop() }
+    private func tick() {
+        fade(to: Date().timeIntervalSinceReferenceDate)
+        publish()
+        if level < 0.02 {
+            level = 0
+            publish()
+            stop()
+        }
     }
 
-    static func color(_ perMinute: Int) -> Color {
-        let value = Double(perMinute)
-        if value < steady { return green }
-        return value < fast ? yellow : red
+    private func fade(to now: Double) {
+        let elapsed = now - lastUpdate
+        if elapsed > 0 { level *= exp(-elapsed / Self.smoothing) }
+        lastUpdate = now
     }
 
-    static func pace(_ perMinute: Int) -> String {
-        let value = Double(perMinute)
-        if perMinute == 0 { return "Not writing right now" }
-        if value < steady { return "Slow – thinking or neat" }
-        return value < fast ? "Steady writing" : "Flat out"
+    private func publish() {
+        let rate = (level / Self.smoothing * 10).rounded() / 10
+        if rate != perSecond { perSecond = rate }
+    }
+
+    static func color(_ perSecond: Double) -> Color {
+        if perSecond < steady { return green }
+        return perSecond < fast ? yellow : red
+    }
+
+    static func pace(_ perSecond: Double) -> String {
+        if perSecond == 0 { return "Not writing right now" }
+        if perSecond < steady { return "Slow – thinking or neat" }
+        return perSecond < fast ? "Steady writing" : "Flat out"
+    }
+
+    /// "0.4/s"
+    static func label(_ perSecond: Double) -> String {
+        String(format: "%.1f/s", perSecond)
     }
 
     static let green = Color(red: 0.2, green: 0.74, blue: 0.36)
@@ -71,6 +93,8 @@ final class StrokeMeter: ObservableObject {
     struct Minute: Identifiable {
         let id: Date
         let strokes: Int
+        /// That minute's average, in strokes a second.
+        var perSecond: Double { Double(strokes) / 60 }
     }
 
     struct Day: Identifiable {
@@ -85,8 +109,8 @@ final class StrokeMeter: ObservableObject {
         var days: [Day]
         var total: Int
         var todayTotal: Int
-        /// The busiest minute ever, and the average minute with any writing.
-        var peak: Int
+        /// Strokes a second in the busiest minute ever, and in an average minute with any writing.
+        var peak: Double
         var average: Double
     }
 
@@ -115,8 +139,8 @@ final class StrokeMeter: ObservableObject {
         let active = Array(perMinute.values)
         return Log(today: todayList, days: days, total: total,
                    todayTotal: todayList.reduce(0) { $0 + $1.strokes },
-                   peak: active.max() ?? 0,
-                   average: active.isEmpty ? 0 : Double(active.reduce(0, +)) / Double(active.count))
+                   peak: Double(active.max() ?? 0) / 60,
+                   average: active.isEmpty ? 0 : Double(active.reduce(0, +)) / Double(active.count) / 60)
     }
 }
 
@@ -125,7 +149,8 @@ final class StrokeMeter: ObservableObject {
 /// A speedometer for writing pace: green with the needle on the left when slow, yellow in the
 /// middle, red with the needle over on the right when you're writing flat out.
 struct StrokeGauge: View {
-    let perMinute: Int
+    /// Strokes a second.
+    let rate: Double
     var size: CGFloat = 36
 
     private var line: CGFloat { max(3, size / 9) }
@@ -137,9 +162,9 @@ struct StrokeGauge: View {
             GaugeArc(start: 0, end: steady).stroke(StrokeMeter.green, style: StrokeStyle(lineWidth: line, lineCap: .round))
             GaugeArc(start: steady, end: fast).stroke(StrokeMeter.yellow, style: StrokeStyle(lineWidth: line))
             GaugeArc(start: fast, end: 1).stroke(StrokeMeter.red, style: StrokeStyle(lineWidth: line, lineCap: .round))
-            GaugeNeedle(value: min(1, Double(perMinute) / StrokeMeter.scale))
+            GaugeNeedle(value: min(1, rate / StrokeMeter.scale))
                 .stroke(Color.primary, style: StrokeStyle(lineWidth: max(1.5, line * 0.55), lineCap: .round))
-                .animation(.spring(response: 0.6, dampingFraction: 0.65), value: perMinute)
+                .animation(.spring(response: 0.45, dampingFraction: 0.7), value: rate)
             GaugeHub()
                 .fill(Color.primary)
                 .frame(width: line * 1.8, height: line * 1.8)
@@ -206,17 +231,17 @@ struct StrokeMeterButton: View {
             showLog = true
         } label: {
             HStack(spacing: 5) {
-                StrokeGauge(perMinute: meter.perMinute, size: 34)
-                Text("\(meter.perMinute)")
+                StrokeGauge(rate: meter.perSecond, size: 34)
+                Text(StrokeMeter.label(meter.perSecond))
                     .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundColor(meter.perMinute == 0 ? .secondary : StrokeMeter.color(meter.perMinute))
-                    .frame(minWidth: 18, alignment: .leading)
+                    .foregroundColor(meter.perSecond == 0 ? .secondary : StrokeMeter.color(meter.perSecond))
+                    .frame(minWidth: 36, alignment: .leading)
             }
             .padding(.horizontal, 6)
             .frame(minHeight: 44)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Writing pace: \(meter.perMinute) strokes a minute")
+        .accessibilityLabel("Writing pace: \(String(format: "%.1f", meter.perSecond)) strokes a second")
         .popover(isPresented: $showLog) {
             StrokeLogView(session: session, meter: meter)
         }
@@ -234,36 +259,39 @@ struct StrokeLogView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
-                StrokeGauge(perMinute: meter.perMinute, size: 76)
+                StrokeGauge(rate: meter.perSecond, size: 76)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("\(meter.perMinute) strokes a minute")
+                    Text(String(format: "%.1f strokes a second", meter.perSecond))
                         .font(.title3.weight(.bold))
-                    Text(StrokeMeter.pace(meter.perMinute))
+                    Text(StrokeMeter.pace(meter.perSecond))
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(meter.perMinute == 0 ? .secondary : StrokeMeter.color(meter.perMinute))
+                        .foregroundColor(meter.perSecond == 0 ? .secondary : StrokeMeter.color(meter.perSecond))
+                    Text("averaged over the last few seconds")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
 
             if let log = log {
                 HStack(spacing: 10) {
-                    stat("Today", "\(log.todayTotal)")
-                    stat("Busiest minute", "\(log.peak)")
-                    stat("Average minute", String(format: "%.0f", log.average))
+                    stat("Strokes today", "\(log.todayTotal)")
+                    stat("Busiest minute", StrokeMeter.label(log.peak))
+                    stat("While writing", StrokeMeter.label(log.average))
                     stat("In this note", "\(log.total)")
                 }
-                section("Today, minute by minute")
+                section("Today: strokes a second, each minute's average")
                 if log.today.isEmpty {
                     Text("Nothing written in this note today yet.")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 } else {
                     Chart(log.today) { minute in
-                        BarMark(x: .value("Time", minute.id, unit: .minute), y: .value("Strokes", minute.strokes))
-                            .foregroundStyle(StrokeMeter.color(minute.strokes))
+                        BarMark(x: .value("Time", minute.id, unit: .minute), y: .value("Strokes a second", minute.perSecond))
+                            .foregroundStyle(StrokeMeter.color(minute.perSecond))
                     }
                     .frame(height: 140)
                 }
-                section("The last two weeks")
+                section("Strokes a day, the last two weeks")
                 Chart(log.days) { day in
                     BarMark(x: .value("Day", day.id, unit: .day), y: .value("Strokes", day.strokes))
                         .foregroundStyle(Theme.accent)
@@ -274,7 +302,7 @@ struct StrokeLogView: View {
                     .frame(maxWidth: .infinity, minHeight: 120)
             }
 
-            Text("Scaled for joined-up writing (about 1½ strokes a word): green under \(Int(StrokeMeter.steady)) a minute, yellow up to \(Int(StrokeMeter.fast)), red above.")
+            Text("Scaled for joined-up writing (about 1½ strokes a word): green under 0.25 a second (15 a minute), yellow up to 0.6 (35 a minute), red above.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

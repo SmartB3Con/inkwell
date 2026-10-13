@@ -521,15 +521,46 @@ func checkMarks() {
     check(count.paperTotal == 75, "the paper's own total: 75")
     let totalsOnly = PaperMarks.count(pages: ["(Total for Question 1 = 6 marks)", "(Total for question 2 is 9 marks)"])
     check(totalsOnly.perPage == [6, 9], "question totals when there are no part marks (\(totalsOnly.perPage))")
+    // Multiple choice (only a total) on one page, then written questions with part marks.
+    let mixed = PaperMarks.count(pages: [
+        "1 Which of these is a vector?\nA mass\nB weight\n(Total for Question 1 = 1 mark)\n2 Which…\n(Total for Question 2 = 1 mark)",
+        "11 (a) Calculate the speed.\n.......... (3)\n(b) Explain.\n(2)\n(Total for Question 11 = 5 marks)"
+    ])
+    check(mixed.perPage == [2, 5], "multiple choice counts next to part marks: 2, 5 (\(mixed.perPage))")
+    let missing = PaperMarks.count(pages: ["12 (a) Show that…\n(2)", "(b) Hence…\n(Total for Question 12 = 6 marks)"])
+    check(missing.perPage == [2, 4], "a part mark the page didn't show goes with the total: 2, 4 (\(missing.perPage))")
+}
+
+/// Real past papers (downloaded by the workflow, not kept in the repo), read with PDFKit like
+/// the app does: the marks must add up to the total printed on the front.
+func checkRealPapers(_ folder: String) {
+    let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".pdf") }.sorted()
+    check(!files.isEmpty, "real papers to read in \(folder)")
+    for file in files {
+        guard let document = PDFDocument(url: URL(fileURLWithPath: folder).appendingPathComponent(file)) else {
+            check(false, "\(file) opens")
+            continue
+        }
+        let texts = (0..<document.pageCount).map { document.page(at: $0)?.string ?? "" }
+        let count = PaperMarks.count(pages: texts)
+        let total = count.perPage.reduce(0, +)
+        check(count.paperTotal != nil && count.paperTotal == total,
+              "\(file): \(total) marks, the paper says \(count.paperTotal.map(String.init) ?? "nothing") (\(count.perPage))")
+    }
 }
 
 // MARK: - Run
 
 let started = Date()
+var paperFolder: String?
 for argument in CommandLine.arguments.dropFirst() {
     let parts = argument.split(separator: "=", maxSplits: 1).map(String.init)
     let name = parts.count == 2 ? parts[0] : "other"
     let path = parts.count == 2 ? parts[1] : parts[0]
+    if name == "papers" {
+        paperFolder = path
+        continue
+    }
     print("\n== \(name): \((path as NSString).lastPathComponent)")
     guard let note = load(path) else { continue }
     describe(note)
@@ -547,6 +578,10 @@ print("\n== past papers")
 checkPastPapers()
 print("\n== marks")
 checkMarks()
+if let folder = paperFolder {
+    print("\n== real papers")
+    checkRealPapers(folder)
+}
 
 print("\n\(failures == 0 ? "All checks passed" : "\(failures) checks FAILED") in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
 exit(failures == 0 ? 0 : 1)

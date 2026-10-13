@@ -585,14 +585,19 @@ struct Speedrun: Codable, Equatable {
 
     var totalMarks: Int { pages.reduce(0) { $0 + $1.marks } }
 
-    /// When each page with marks runs out of time.
+    /// When each page runs out of time. A page with no marks of its own (more answer space,
+    /// "Question 1 continued") goes with the page before; pages before the first marks (the
+    /// cover) never do.
     var deadlines: [UUID: Date] {
         var done = 0
+        var last: Date?
         var result: [UUID: Date] = [:]
         for entry in pages {
             done += entry.marks
-            guard entry.marks > 0 else { continue }
-            result[entry.page] = started.addingTimeInterval(Double(done) / marksPerMinute * 60)
+            if entry.marks > 0 {
+                last = started.addingTimeInterval(Double(done) / marksPerMinute * 60)
+            }
+            if let due = last { result[entry.page] = due }
         }
         return result
     }

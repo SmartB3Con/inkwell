@@ -34,6 +34,20 @@ jobs:
             curl -fsSL "$base/$name" -o "samples/$name" || echo "::warning::couldn't download $name"
           done
           cp tools/notability-test/fixtures/mixed.note tools/notability-test/fixtures/mixed.ntb samples/
+          # Real Pearson Edexcel IAL papers for the speedrun mark counter (read, not kept).
+          mkdir -p samples/papers
+          pmt=https://pmt.physicsandmathstutor.com/download
+          while read -r name path; do
+            curl -fsSL -A "Mozilla/5.0" "$pmt/$path" -o "samples/papers/$name.pdf" || echo "::warning::couldn't download $name"
+          done <<'PAPERS'
+          wph11-2306 Physics/A-level/Past-Papers/Edexcel-IAL/2018-spec/Unit-1/QP/June%202023%20(IAL)%20QP.pdf
+          wph12-2306 Physics/A-level/Past-Papers/Edexcel-IAL/2018-spec/Unit-2/QP/June%202023%20(IAL)%20QP.pdf
+          wph14-2306 Physics/A-level/Past-Papers/Edexcel-IAL/2018-spec/Unit-4/QP/June%202023%20(IAL)%20QP.pdf
+          wch11-2306 Chemistry/A-level/Past-Papers/Edexcel-IAL/2018-spec/Unit-1/QP/June%202023%20(IAL)%20QP.pdf
+          wbi11-2306 Biology/A-level/Past-Papers/Edexcel-IAL/2018-spec/Unit-1/QP/June%202023%20(IAL)%20QP.pdf
+          wma11-2306 Maths/A-level/Papers/Edexcel-IAL/Pure/P1/QP/June%202023%20QP.pdf
+          wme01-2306 Maths/A-level/Papers/Edexcel-IAL/Mechanics/M1/QP/June%202023%20QP.pdf
+          PAPERS
           # The same note as an unzipped package folder.
           mkdir -p samples/mixed-package.note
           unzip -q samples/mixed.note -d samples/mixed-package.note
@@ -75,6 +89,7 @@ jobs:
             name=${pair%%:*}; file=samples/${pair#*:}
             [ -e "$file" ] && args+=("$name=$PWD/$file")
           done
+          ls samples/papers/*.pdf > /dev/null 2>&1 && args+=("papers=$PWD/samples/papers")
           mkdir -p kept
           set -o pipefail
           SIMCTL_CHILD_NBTEST_OUT="$PWD/kept" xcrun simctl spawn "$UDID" "$PWD/nbtest" "${args[@]}" 2>&1 | tee checks.log

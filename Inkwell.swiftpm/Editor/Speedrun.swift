@@ -181,6 +181,10 @@ struct SpeedrunSetupView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
+            Text("Pages with no marks of their own (more answer space) lock with the page before.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -255,7 +259,7 @@ struct SpeedrunStatusView: View {
         let vaulted = session.vaultedPages.contains(entry.page)
         let status: String
         let color: Color
-        if entry.marks == 0 {
+        if due == nil {
             status = "no marks"
             color = .secondary
         } else if vaulted {
@@ -270,7 +274,7 @@ struct SpeedrunStatusView: View {
         }
         return HStack {
             Text("Page \(index + 1)").font(.subheadline)
-            Text(entry.marks == 1 ? "1 mark" : "\(entry.marks) marks")
+            Text(entry.marks == 0 ? (due == nil ? "" : "with the page before") : (entry.marks == 1 ? "1 mark" : "\(entry.marks) marks"))
                 .font(.caption)
                 .foregroundColor(.secondary)
             Spacer()
