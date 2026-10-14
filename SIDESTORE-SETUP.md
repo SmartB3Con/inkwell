@@ -71,7 +71,12 @@ If you ever see "app no longer available", just open SideStore and tap **Refresh
 
 ## Good to know
 - **Limits:** free Apple IDs allow **3 sideloaded apps** at once. SideStore and Inkwell use 2 of them.
-- **New versions of Inkwell:** download the new `Inkwell.ipa`, then in SideStore tap **+** and pick it again. It installs over the old one and keeps your notes.
+- **New versions of Inkwell, in one tap:** add Inkwell's source to SideStore once, then updates show up there.
+  1. SideStore → **Sources** → **+** → paste `https://gist.githubusercontent.com/bond-anant32/5b7edd58e52f80d2a2e60b93878e8ac8/raw/source.json`
+  2. Whenever there's a new build: **My Apps** → **Update** on Inkwell. It installs over the old one and keeps your notes.
+  - It's a secret link: not listed anywhere, and only works if you have it. Anyone with it can download the app (not your code or notes), so don't share it.
+  - Each build is put there with `python tools/publish-update.py Inkwell.ipa "what's new"`.
+- **Or by hand:** download the new `Inkwell.ipa`, then in SideStore tap **+** and pick it again. It installs over the old one and keeps your notes.
   - The latest build is always at github.com/bond-anant32/inkwell → Actions → newest run → Artifacts.
 - **After an iPadOS update**, SideStore may say the pairing file is invalid. Plug into the PC and run iloader again (step 6 onwards) to make a fresh one.
 - **Moving notes from the Swift Playgrounds version:**

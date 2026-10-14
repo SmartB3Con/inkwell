@@ -266,10 +266,14 @@ The full list of your instructions, kept up to date as new ones come in.
 38. ✅ **Export Inkwell.ipa from inside Swift Playgrounds** (Riley Testut's method) – in Settings.
 39. ✅ **SideStore setup** guide (`SIDESTORE-SETUP.md`). It keeps the app alive with no PC after setup.
 40. ℹ️ Free sideloading means Developer Mode stays on and SideStore refreshes every 7 days.
-40b. 🔨 **Updating without the cable** (8 Oct). Your words: "is there a way to seamlessly push updates from my laptop only instead of me having to delete the file in my ipad while connected with a cable using apple devices app and then addd the updated file".
+40b. ✅ **Updating without the cable** (8 Oct). Your words: "is there a way to seamlessly push updates from my laptop only instead of me having to delete the file in my ipad while connected with a cable using apple devices app and then addd the updated file".
     - Works now: the new Inkwell.ipa lands in Desktop\Inkwell, which OneDrive syncs. On the iPad: SideStore › My Apps › + › Browse › OneDrive › Desktop › Inkwell › Inkwell.ipa. It installs over the old one and keeps your notes. No cable, nothing to delete.
-    - One-tap updates in SideStore (an "Update" button) need a SideStore source: a public link to a small list and the .ipa. Waiting for your OK, because the app file would be downloadable by anyone with the link (the code stays private).
-    - Asked (10 Oct): "also is it possible to put the source on a link that requires authentication so that doing update is seamless jus 1 button". SideStore can't sign in to a link, so the closest is a secret link (long, unguessable, not listed anywhere). Waiting for your OK.
+    - One-tap updates in SideStore (an "Update" button) need a SideStore source: a link to a small list and the .ipa. Anyone with the link can download the app file (the code stays private).
+    - Asked (10 Oct): "also is it possible to put the source on a link that requires authentication so that doing update is seamless jus 1 button". SideStore can't sign in to a link, so the closest is a secret link (long, unguessable, not listed anywhere).
+    - ✅ **One-tap updates set up** (14 Oct, build 3.0.43). You asked "how to do one tap updates", then said "yes".
+      - The source is a secret GitHub Gist (link in SIDESTORE-SETUP.md). Every build is numbered (3.0.<build>) so SideStore sees it as newer, and each build is published there with tools/publish-update.py.
+      - From now on every build I send you also goes to the source, so the Update button appears by itself.
+      - You: SideStore › Sources › + › paste the link, once. Then My Apps › Update.
 40a. ℹ️ **Selling it on the App Store for about $5/year** (asked, not started).
     - Blockers:
       - The ChatGPT web-view pane (OpenAI's terms and App Review rule 5.2.2).
