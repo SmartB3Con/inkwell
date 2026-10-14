@@ -35,6 +35,16 @@ jobs:
           }
           EOF
 
+      - name: Number the version (3.0.<build>), so SideStore sees each build as an update
+        run: |
+          sed -i '' \
+            -e 's/CFBundleShortVersionString: "3.0"/CFBundleShortVersionString: "3.0.${{ github.run_number }}"/' \
+            -e 's/CFBundleVersion: "1"/CFBundleVersion: "${{ github.run_number }}"/' \
+            -e 's/MARKETING_VERSION: "3.0"/MARKETING_VERSION: "3.0.${{ github.run_number }}"/' \
+            -e 's/CURRENT_PROJECT_VERSION: "1"/CURRENT_PROJECT_VERSION: "${{ github.run_number }}"/' \
+            project.yml
+          grep -n "3.0.${{ github.run_number }}" project.yml
+
       - name: Generate the Xcode project
         run: xcodegen generate
 
