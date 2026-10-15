@@ -80,6 +80,8 @@ The full list of your instructions, kept up to date as new ones come in.
     - ✅ **Still can't drag things across pages** (13 Oct, build e2f16ab). Your words: "cant drag stuff across  pages".
       - Drag near the top or bottom of the screen and the pages scroll, so the next page comes to you. A lasso can reach over the border, and a selection on two pages moves together.
 17b. ✅ **When a new page is auto-added, leave the notepad undisturbed.** The page is added in the background, with no reload, jump or flicker.
+17d. 🔨 **The note jumps to the top when your hand moves a certain way** (15 Oct). Your words: "for some reason it like teleports to the top when i move my hand in a way idk".
+    - Cause (most likely): iPad scrolls to the top when the status bar (clock, battery) is tapped, so a hand brushing it sent the note back to page 1. That's now off for the pages. First Page in the page menu still works.
 18. ✅ **Time spent working on each page.** Shown under each page in the pages sidebar and in the timer panel.
     - ✅ **Check it counts accurately, and it must not be wiped when you exit the note** (6 Oct). Saved every 20 seconds and on close; labels show seconds too, so short sessions no longer look like zero.
 18b. ✅ **On the left of the top bar: a live timer of the time accumulated on the page you're on** (6 Oct). Green dot = counting now. Tap it for this page / today / all time.

@@ -101,6 +101,11 @@ final class NotePDFView: PDFView {
         if scroll.panGestureRecognizer.minimumNumberOfTouches != touches {
             scroll.panGestureRecognizer.minimumNumberOfTouches = touches
         }
+        // A hand brushing the status bar (clock, battery) would otherwise send the note flying
+        // back to page 1. First Page in the page menu still goes there.
+        if scroll.scrollsToTop {
+            scroll.scrollsToTop = false
+        }
     }
 
     /// Breadth-first search so we find PDFView's own scroll view first.
