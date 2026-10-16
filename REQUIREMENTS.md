@@ -91,7 +91,7 @@ The full list of your instructions, kept up to date as new ones come in.
       - Saving adds new time on top of what's already saved, instead of overwriting it, so closing and reopening quickly can't lose time.
     - ✅ **A red AFK timer next to it: how long you've been away** (13 Oct, build e2f16ab). Your words: "for the stopwatch on each page like it should also have a red afk timer of how long ive been afk".
       - Shows once nothing has happened for 30 seconds, counting from your last touch.
-    - 🔨 **A cumulative AFK tally** (16 Oct). Your words: "also time on note there should be a tally for how much time afk so cumulative time".
+    - ✅ **A cumulative AFK tally** (16 Oct, build 3.0.48). Your words: "also time on note there should be a tally for how much time afk so cumulative time".
       - Tap the page timer: AFK on this page, in this note today, and in this note all time (red, under the study time). Also in Note Info.
       - AFK = the note open but not counted as studying: a break longer than a thinking pause (3 min, 5 on PDF pages) after its first 30 seconds, and the wait before you leave the note. Short pauses you carry on from count as studying, so study time + AFK = time the note was open.
       - Saved with the note, so it adds up for good, like the page times.
