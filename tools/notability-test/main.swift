@@ -399,6 +399,27 @@ func checkDates() {
     check(ImportDates.titleDate("Lecture 3 – Organic") == nil, "an ordinary title has no date")
     check(ImportDates.titleDate("Notes on the 2026 syllabus") == nil, "a title that only mentions a year has no date")
 
+    // Sorting by the date in the title (Library › Sort › Date in Title).
+    func on(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
+    }
+    let madeOn = on(2026, 10, 5, 9)
+    check(ImportDates.dateInTitle("Note 2 October 2026") == day, "sort: “Note 2 October 2026”")
+    check(ImportDates.dateInTitle("2nd of October 2026 – electric fields") == day, "sort: a date at the start")
+    check(ImportDates.dateInTitle("Physics CW 2 Oct", made: madeOn) == day, "sort: no year, so the one nearest when it was made")
+    check(ImportDates.dateInTitle("HW 30 Dec", made: on(2027, 1, 2)) == on(2026, 12, 30), "sort: no year, last year when that's nearer")
+    check(ImportDates.dateInTitle("CW 2 Oct") == nil, "sort: no year and no idea when it was made, no date")
+    check(ImportDates.dateInTitle("Oct 2, 2026 at 2:05 pm").map { calendar.component(.hour, from: $0) } == 14, "sort: a time in the title")
+    check(ImportDates.dateInTitle("HW 2/10/26", dayFirst: true) == day, "sort: 2/10/26 written day first")
+    check(ImportDates.dateInTitle("HW 10/2/26", dayFirst: false) == day, "sort: 10/2/26 written month first")
+    check(ImportDates.dateInTitle("Notes 25/10/2026", dayFirst: false) == on(2026, 10, 25), "sort: 25 can only be the day")
+    check(ImportDates.dateInTitle("2026-10-02 lesson") == day, "sort: 2026-10-02")
+    check(ImportDates.dateInTitle("WPH11 June 2019") == on(2019, 6, 1), "sort: a past paper's session, the 1st of the month")
+    check(ImportDates.dateInTitle("Note 31 February 2026") == nil, "sort: not a real day")
+    for plain in ["WMA11/01 Pure 1", "Lecture 3 – Organic", "Exercise 3.4.12", "Unit 1 marks", "Topic 5 may help", "Q3/4 and 11/01"] {
+        check(ImportDates.dateInTitle(plain, made: madeOn) == nil, "sort: “\(plain)” has no date")
+    }
+
     let base = Date(timeIntervalSince1970: 1_790_000_000)
     let made = (0..<8).map { base.addingTimeInterval(-Double($0) * 9 * 86_400) }
     let stamped = (0..<8).map { ImportDates.DatedNote(modified: base.addingTimeInterval(Double($0) * 3), created: made[$0]) }

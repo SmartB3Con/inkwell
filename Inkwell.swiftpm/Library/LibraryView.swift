@@ -10,7 +10,7 @@ enum LibraryFilter: Hashable {
 }
 
 enum NoteSort: String, CaseIterable, Identifiable {
-    case modified, created, title
+    case modified, created, titleDate, title
 
     var id: String { rawValue }
 
@@ -18,6 +18,7 @@ enum NoteSort: String, CaseIterable, Identifiable {
         switch self {
         case .modified: return "Date Modified"
         case .created: return "Date Created"
+        case .titleDate: return "Date in Title"
         case .title: return "Title"
         }
     }
@@ -47,7 +48,7 @@ struct LibraryView: View {
 
     @State private var filter: LibraryFilter = .all
     @State private var search = ""
-    @State private var sort: NoteSort = .modified
+    @AppStorage("Inkwell.librarySort") private var sort: NoteSort = .modified
     @AppStorage("Inkwell.libraryLayout") private var layout = "grid"
     @State private var openNote: OpenNote?
     @State private var showSidebar = true
@@ -115,7 +116,18 @@ struct LibraryView: View {
         switch sort {
         case .modified: list.sort { $0.modifiedAt != $1.modifiedAt ? $0.modifiedAt > $1.modifiedAt : $0.createdAt > $1.createdAt }
         case .created: list.sort { $0.createdAt > $1.createdAt }
-        case .title: list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .titleDate:
+            // Newest first by the day in the title ("Note 2 October 2026", "CW 3 Oct", "3/10/26");
+            // notes without one go by the day they were made. The same day: the newer one first.
+            let calendar = Calendar.current
+            let keyed = list.map { note -> (note: NoteMeta, day: Date) in
+                let written = ImportDates.dateInTitle(note.title, made: note.createdAt) ?? note.createdAt
+                return (note, calendar.startOfDay(for: written))
+            }
+            list = keyed.sorted { $0.day != $1.day ? $0.day > $1.day : $0.note.createdAt > $1.note.createdAt }.map { $0.note }
+        case .title:
+            // "Note 2" before "Note 10".
+            list.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         }
         // Favourites come first (except in search results, which go by how well they match).
         if query.isEmpty {

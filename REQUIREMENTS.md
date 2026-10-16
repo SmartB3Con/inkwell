@@ -229,6 +229,10 @@ The full list of your instructions, kept up to date as new ones come in.
       - Sorting by Date Modified breaks ties by Date Created.
     - Notes already imported are fixed when the app opens, if you haven't changed them in Inkwell.
     - For the best dates, run Restore or Import from Notability on the same backup again. It reads the ink times and puts the dates right ("Put right the dates of N notes").
+    - 🔨 **Sort by the date in the title, newest first** (16 Oct). Your words: "yeah so are you even doing the sorting thing like it should be able to be sorted by newest first like based on the title which says the date".
+      - Library › Sort (↑↓) › **Date in Title**. It reads the date anywhere in a title: "Note 2 October 2026", "CW 2 Oct", "Oct 2, 2026", "2/10/26", "2026-10-02", or a session like "June 2019".
+      - Without a year, the year nearest to when the note was made. Notes with no date in the title go by the day they were made. Favourites stay on top.
+      - The sort you pick is remembered. Title sort now puts "Note 2" before "Note 10".
 32g. ✅ **Past papers file themselves by module code** (10 Oct, build d0c6231). Your words: "also if a past paper says  say WMA11/01 like ok basically for all math further math chemistry and physics modules i want it to be able to recognise the module and then put it into that unit Past papers so like for chem if i have wch11 written on the first page it should put it on chemistry AS u1 PP Like automatically" and "file names will not have that no".
     - Pearson Edexcel IAL codes: maths (WMA11–14 P1–P4, WMA01/02 C12/C34, WME01–03, WST01–03, WDM11), further maths (WFM01–03), chemistry (WCH11–16 and WCH01–06), physics (WPH…) and biology (WBI…).
     - It goes in your subject for that unit's past papers if you have one (e.g. "U1 PP" in Chemistry, or Chem › AS › "Unit 1 past papers"). Otherwise it makes one: Chemistry › AS U1 PP.
