@@ -626,10 +626,15 @@ struct TimerStats: View {
             statRow("This page", seconds: pageID.map { activity.seconds(for: $0) } ?? 0, symbol: "doc")
             statRow("This note today", seconds: activity.todaySeconds, symbol: "sun.max")
             statRow("This note, all time", seconds: activity.totalSeconds, symbol: "books.vertical")
+            Divider()
+            // AFK adds up too: the note open with nothing happening.
+            statRow("AFK on this page", seconds: pageID.map { activity.awaySeconds(for: $0) } ?? 0, symbol: "moon.zzz", away: true)
+            statRow("AFK in this note today", seconds: activity.todayAwaySeconds, symbol: "moon.zzz", away: true)
+            statRow("AFK in this note, all time", seconds: activity.totalAwaySeconds, symbol: "moon.zzz.fill", away: true)
         }
     }
 
-    private func statRow(_ title: String, seconds: Double, symbol: String) -> some View {
+    private func statRow(_ title: String, seconds: Double, symbol: String, away: Bool = false) -> some View {
         HStack {
             Label(title, systemImage: symbol)
                 .font(.subheadline)
@@ -637,6 +642,7 @@ struct TimerStats: View {
             Text(ActivityStore.format(seconds))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
         }
+        .foregroundColor(away ? Color.red.opacity(0.88) : nil)
     }
 }
 

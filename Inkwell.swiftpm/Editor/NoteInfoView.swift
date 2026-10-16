@@ -41,6 +41,8 @@ struct NoteInfoView: View {
                 }
                 row("clock", "Study time",
                     ActivityStore.format(session.activity.totalSeconds) + " · today " + ActivityStore.format(session.activity.todaySeconds))
+                row("moon.zzz", "AFK time",
+                    ActivityStore.format(session.activity.totalAwaySeconds) + " · today " + ActivityStore.format(session.activity.todayAwaySeconds))
             }
 
             Divider()
@@ -165,7 +167,7 @@ struct PageTimeBadge: View {
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                 TimerStats(activity: activity, pageID: pageID)
                 Divider()
-                Text("Counts while you're actually studying: writing, touching or scrolling the page, or hovering the Pencil over it. A pause to think or read still counts once you carry on (up to 3 minutes, or 5 on PDF pages). Longer breaks, leaving the note and switching apps don't count.\n\nEach page's time keeps adding up for good – closing the note, leaving the app or a new day never resets it. Only “This note today” starts again each day.")
+                Text("Counts while you're actually studying: writing, touching or scrolling the page, or hovering the Pencil over it. A pause to think or read still counts once you carry on (up to 3 minutes, or 5 on PDF pages). Longer breaks, leaving the note and switching apps don't count.\n\nAFK (red) adds up the rest of the time the note was open: longer breaks after their first 30 seconds, and the wait before you left the note.\n\nEach page's time keeps adding up for good – closing the note, leaving the app or a new day never resets it. Only “This note today” starts again each day.")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

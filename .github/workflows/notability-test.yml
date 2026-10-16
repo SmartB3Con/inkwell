@@ -14,6 +14,7 @@ on:
       - 'Inkwell.swiftpm/Services/PaperRenderer.swift'
       - 'Inkwell.swiftpm/Ink/InkModel.swift'
       - 'Inkwell.swiftpm/Model/Models.swift'
+      - 'Inkwell.swiftpm/Editor/StudyTime.swift'
       - 'tools/notability-test/**'
       - '.github/workflows/notability-test.yml'
 
@@ -68,6 +69,7 @@ jobs:
             Inkwell.swiftpm/Services/PaperRenderer.swift \
             Inkwell.swiftpm/Ink/InkModel.swift \
             Inkwell.swiftpm/Model/Models.swift \
+            Inkwell.swiftpm/Editor/StudyTime.swift \
             -o nbtest
 
       - name: Start a simulator

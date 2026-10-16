@@ -91,6 +91,10 @@ The full list of your instructions, kept up to date as new ones come in.
       - Saving adds new time on top of what's already saved, instead of overwriting it, so closing and reopening quickly can't lose time.
     - ✅ **A red AFK timer next to it: how long you've been away** (13 Oct, build e2f16ab). Your words: "for the stopwatch on each page like it should also have a red afk timer of how long ive been afk".
       - Shows once nothing has happened for 30 seconds, counting from your last touch.
+    - 🔨 **A cumulative AFK tally** (16 Oct). Your words: "also time on note there should be a tally for how much time afk so cumulative time".
+      - Tap the page timer: AFK on this page, in this note today, and in this note all time (red, under the study time). Also in Note Info.
+      - AFK = the note open but not counted as studying: a break longer than a thinking pause (3 min, 5 on PDF pages) after its first 30 seconds, and the wait before you leave the note. Short pauses you carry on from count as studying, so study time + AFK = time the note was open.
+      - Saved with the note, so it adds up for good, like the page times.
 18c. ✅ **A strokes-per-minute meter at the top, with its log viewable** (13 Oct, build e2f16ab). Your words: "also include metering at the top for strokes per minute" and "have that logging and shit viewable too".
     - A small speedometer in the top bar: green with the needle left when slow, yellow mid, red right when flat out; scaled for joined-up writing (green under 15 a minute, red above 35). Tap it for today minute by minute, the last two weeks and records.
     - Asked: "is this shit lowk doing too much for a study app" – answered in chat.
@@ -229,7 +233,7 @@ The full list of your instructions, kept up to date as new ones come in.
       - Sorting by Date Modified breaks ties by Date Created.
     - Notes already imported are fixed when the app opens, if you haven't changed them in Inkwell.
     - For the best dates, run Restore or Import from Notability on the same backup again. It reads the ink times and puts the dates right ("Put right the dates of N notes").
-    - 🔨 **Sort by the date in the title, newest first** (16 Oct). Your words: "yeah so are you even doing the sorting thing like it should be able to be sorted by newest first like based on the title which says the date".
+    - ✅ **Sort by the date in the title, newest first** (16 Oct, build 3.0.48). Your words: "yeah so are you even doing the sorting thing like it should be able to be sorted by newest first like based on the title which says the date".
       - Library › Sort (↑↓) › **Date in Title**. It reads the date anywhere in a title: "Note 2 October 2026", "CW 2 Oct", "Oct 2, 2026", "2/10/26", "2026-10-02", or a session like "June 2019".
       - Without a year, the year nearest to when the note was made. Notes with no date in the title go by the day they were made. Favourites stay on top.
       - The sort you pick is remembered. Title sort now puts "Note 2" before "Note 10".

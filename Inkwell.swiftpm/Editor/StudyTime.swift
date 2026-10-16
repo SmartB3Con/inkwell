@@ -27,9 +27,14 @@ final class ActivityStore: ObservableObject {
     @Published private(set) var revision = 0
     private(set) var pages: [UUID: PageActivity] = [:]
     private(set) var days: [String: Double] = [:]
+    /// AFK: seconds each page sat open with nothing happening (see `EngagementTracker`), and per day.
+    private(set) var awayPages: [UUID: Double] = [:]
+    private(set) var awayDays: [String: Double] = [:]
     /// Added since the last save (seconds and sessions are amounts to add, `last` the newest time).
     private var unsavedPages: [UUID: PageActivity] = [:]
     private var unsavedDays: [String: Double] = [:]
+    private var unsavedAwayPages: [UUID: Double] = [:]
+    private var unsavedAwayDays: [String: Double] = [:]
     private let url: URL
 
     /// Every note's activity file is written on this one queue, so saves never overlap.
@@ -39,6 +44,9 @@ final class ActivityStore: ObservableObject {
         var version: Int
         var pages: [String: PageActivity]
         var days: [String: Double]
+        /// AFK per page and per day (version 3; older files don't have them).
+        var awayPages: [String: Double]?
+        var awayDays: [String: Double]?
     }
 
     init(paths: NotePaths) {
@@ -49,6 +57,11 @@ final class ActivityStore: ObservableObject {
             pages[id] = value
         }
         days = stored.days
+        for (key, value) in stored.awayPages ?? [:] {
+            guard let id = UUID(uuidString: key) else { continue }
+            awayPages[id] = value
+        }
+        awayDays = stored.awayDays ?? [:]
     }
 
     static func url(for paths: NotePaths) -> URL {
@@ -82,6 +95,17 @@ final class ActivityStore: ObservableObject {
         revision &+= 1
     }
 
+    /// Adds AFK time to a page (and to that day's AFK).
+    func addAway(_ seconds: Double, to pageID: UUID, at time: Double) {
+        guard seconds > 0 else { return }
+        awayPages[pageID, default: 0] += seconds
+        unsavedAwayPages[pageID, default: 0] += seconds
+        let day = Self.dayKey(Date(timeIntervalSinceReferenceDate: time))
+        awayDays[day, default: 0] += seconds
+        unsavedAwayDays[day, default: 0] += seconds
+        revision &+= 1
+    }
+
     /// You did something on this page now (starts a new session after a 10-minute break).
     func touch(pageID: UUID, at time: Double) {
         var activity = pages[pageID] ?? PageActivity()
@@ -96,7 +120,9 @@ final class ActivityStore: ObservableObject {
         unsavedPages[pageID] = unsaved
     }
 
-    var hasUnsavedTime: Bool { !unsavedPages.isEmpty || !unsavedDays.isEmpty }
+    var hasUnsavedTime: Bool {
+        !unsavedPages.isEmpty || !unsavedDays.isEmpty || !unsavedAwayPages.isEmpty || !unsavedAwayDays.isEmpty
+    }
 
     /// Adds the time since the last save to the file (in the background, or before returning
     /// with `wait`), then refreshes the totals here from it.
@@ -104,24 +130,40 @@ final class ActivityStore: ObservableObject {
         guard hasUnsavedTime else { return }
         let pageDeltas = unsavedPages
         let dayDeltas = unsavedDays
+        let awayPageDeltas = unsavedAwayPages
+        let awayDayDeltas = unsavedAwayDays
         unsavedPages = [:]
         unsavedDays = [:]
+        unsavedAwayPages = [:]
+        unsavedAwayDays = [:]
         // If the file can't be read, write everything known here rather than just the new time.
         var everything: [String: PageActivity] = [:]
         for (id, value) in pages { everything[id.uuidString] = value }
-        let fallback = Stored(version: 2, pages: everything, days: days)
+        var everythingAway: [String: Double] = [:]
+        for (id, value) in awayPages { everythingAway[id.uuidString] = value }
+        let fallback = Stored(version: 3, pages: everything, days: days, awayPages: everythingAway, awayDays: awayDays)
         let url = self.url
         let work = {
             var stored: Stored
             if let onDisk = Self.load(url) {
                 stored = onDisk
-                stored.version = 2
+                stored.version = 3
                 for (id, delta) in pageDeltas {
                     stored.pages[id.uuidString] = Self.adding(delta, to: stored.pages[id.uuidString])
                 }
                 for (day, seconds) in dayDeltas {
                     stored.days[day, default: 0] += seconds
                 }
+                var awayPages = stored.awayPages ?? [:]
+                for (id, seconds) in awayPageDeltas {
+                    awayPages[id.uuidString, default: 0] += seconds
+                }
+                stored.awayPages = awayPages
+                var awayDays = stored.awayDays ?? [:]
+                for (day, seconds) in awayDayDeltas {
+                    awayDays[day, default: 0] += seconds
+                }
+                stored.awayDays = awayDays
             } else {
                 stored = fallback
             }
@@ -158,9 +200,23 @@ final class ActivityStore: ObservableObject {
         for (day, seconds) in unsavedDays {
             mergedDays[day, default: 0] += seconds
         }
-        guard merged != pages || mergedDays != days else { return }
+        var mergedAway: [UUID: Double] = [:]
+        for (key, value) in stored.awayPages ?? [:] {
+            guard let id = UUID(uuidString: key) else { continue }
+            mergedAway[id] = value
+        }
+        for (id, seconds) in unsavedAwayPages {
+            mergedAway[id, default: 0] += seconds
+        }
+        var mergedAwayDays = stored.awayDays ?? [:]
+        for (day, seconds) in unsavedAwayDays {
+            mergedAwayDays[day, default: 0] += seconds
+        }
+        guard merged != pages || mergedDays != days || mergedAway != awayPages || mergedAwayDays != awayDays else { return }
         pages = merged
         days = mergedDays
+        awayPages = mergedAway
+        awayDays = mergedAwayDays
         revision &+= 1
     }
 
@@ -174,6 +230,18 @@ final class ActivityStore: ObservableObject {
 
     var todaySeconds: Double {
         days[Self.dayKey(Date())] ?? 0
+    }
+
+    func awaySeconds(for pageID: UUID) -> Double {
+        awayPages[pageID] ?? 0
+    }
+
+    var totalAwaySeconds: Double {
+        awayPages.values.reduce(0, +)
+    }
+
+    var todayAwaySeconds: Double {
+        awayDays[Self.dayKey(Date())] ?? 0
     }
 
     func pagesWorked(since date: Date) -> Set<UUID> {
@@ -246,6 +314,8 @@ final class ActivityStore: ObservableObject {
 ///   for longer than that, you'd stopped: only those first 30 seconds count.
 /// - Leaving the note, switching apps or locking the iPad stops the clock at once.
 /// - The time goes to the page you were on (the page under the Pencil when writing).
+/// - With the note open, the time that doesn't count is AFK: a longer break after its first
+///   30 seconds, and the time before you leave the note. AFK adds up for good too.
 final class EngagementTracker: ObservableObject {
     enum Kind {
         case writing, reading, readingPDF
@@ -277,6 +347,7 @@ final class EngagementTracker: ObservableObject {
     /// Something happened on a page.
     func note(_ kind: Kind, pageID: UUID?, now: Double = EngagementTracker.now) {
         guard let pageID = pageID ?? self.pageID else { return }
+        noteAway(until: now, leaving: false)
         credit(until: now, confirmed: true)
         last = now
         creditedUntil = max(creditedUntil, now)
@@ -298,9 +369,19 @@ final class EngagementTracker: ObservableObject {
     /// The note was closed or the app went to the background.
     func pause(now: Double = EngagementTracker.now) {
         credit(until: now, confirmed: false)
+        noteAway(until: now, leaving: true)
         if idleSince == nil, last != nil { idleSince = min(now, last.map { $0 + Self.liveWindow } ?? now) }
         last = nil
         if isLive { isLive = false }
+    }
+
+    /// A break just ended (you came back, or left the note): the part that didn't count as
+    /// studying was AFK. A pause you carry on from within the grace counts as studying instead.
+    private func noteAway(until now: Double, leaving: Bool) {
+        guard let last = last, let pageID = pageID else { return }
+        let gap = now - last
+        guard leaving || gap > Self.grace(for: kind) else { return }
+        activity.addAway(gap - Self.liveWindow, to: pageID, at: now)
     }
 
     private func credit(until now: Double, confirmed: Bool) {

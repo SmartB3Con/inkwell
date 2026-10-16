@@ -443,6 +443,51 @@ func checkDates() {
           "never in the future")
 }
 
+// MARK: - Study time and AFK (Editor/StudyTime.swift)
+
+func checkAway() {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("away-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let paths = NotePaths(dir: dir)
+    let page = UUID()
+    let activity = ActivityStore(paths: paths)
+    let tracker = EngagementTracker(activity: activity)
+    let start = 800_000_000.0
+    func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.001 }
+
+    tracker.note(.writing, pageID: page, now: start)
+    tracker.note(.writing, pageID: page, now: start + 120)
+    check(activity.awaySeconds(for: page) == 0, "AFK: a 2-minute pause you carry on from isn't AFK")
+    check(near(activity.seconds(for: page), 120), "AFK: … it counts as studying")
+    tracker.note(.writing, pageID: page, now: start + 720)
+    check(near(activity.awaySeconds(for: page), 570), "AFK: 10 minutes away is 9½ minutes AFK (\(activity.awaySeconds(for: page)))")
+    check(near(activity.seconds(for: page), 150), "AFK: … and its first 30 seconds count as studying")
+    tracker.pause(now: start + 810)
+    check(near(activity.totalAwaySeconds, 630), "AFK: leaving 1½ minutes after the last stroke adds a minute")
+    tracker.pause(now: start + 5_000)
+    check(near(activity.totalAwaySeconds, 630), "AFK: time with the note closed isn't AFK")
+    tracker.note(.reading, pageID: page, now: start + 6_000)
+    check(near(activity.totalAwaySeconds, 630), "AFK: coming back to the note isn't AFK either")
+
+    activity.save(wait: true)
+    let reopened = ActivityStore(paths: paths)
+    check(near(reopened.totalAwaySeconds, 630), "AFK: the tally is saved with the note")
+    check(near(reopened.seconds(for: page), activity.seconds(for: page)), "AFK: study time still saves alongside it")
+
+    // A note from before AFK was kept still loads, and starts its tally.
+    let oldDir = FileManager.default.temporaryDirectory.appendingPathComponent("away-old-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: oldDir, withIntermediateDirectories: true)
+    let oldPaths = NotePaths(dir: oldDir)
+    let old = #"{"version":2,"pages":{"\#(page.uuidString)":{"seconds":50,"last":5,"sessions":1}},"days":{"2026-10-01":50}}"#
+    try? Data(old.utf8).write(to: ActivityStore.url(for: oldPaths))
+    let upgraded = ActivityStore(paths: oldPaths)
+    check(near(upgraded.seconds(for: page), 50) && upgraded.totalAwaySeconds == 0, "AFK: an older note's study time loads")
+    upgraded.addAway(40, to: page, at: start)
+    upgraded.save(wait: true)
+    let again = ActivityStore(paths: oldPaths)
+    check(near(again.seconds(for: page), 50) && near(again.totalAwaySeconds, 40), "AFK: … and keeps it when AFK is added")
+}
+
 // MARK: - Past papers (Services/PastPaperSorter.swift)
 
 /// Runs an async check from this (synchronous) test runner.
@@ -595,6 +640,8 @@ print("\n== other")
 checkGarbage()
 print("\n== dates")
 checkDates()
+print("\n== AFK")
+checkAway()
 print("\n== past papers")
 checkPastPapers()
 print("\n== marks")
