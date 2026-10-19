@@ -289,6 +289,10 @@ The full list of your instructions, kept up to date as new ones come in.
       - The source is a secret GitHub Gist (link in SIDESTORE-SETUP.md). Every build is numbered (3.0.<build>) so SideStore sees it as newer, and each build is published there with tools/publish-update.py.
       - From now on every build I send you also goes to the source, so the Update button appears by itself.
       - You: SideStore › Sources › + › paste the link, once. Then My Apps › Update.
+40c. 🔨 **GitHub's free build allowance ran out** (19 Oct). Your words: "ive used up all github actions i think".
+    - Right: about 213 Mac minutes this month, which GitHub counts 10× (2,130 of the 2,000 free minutes for a private repo). Old builds' app files also filled 1.9 GB of the 500 MB free storage, which is what stopped build 50 (it compiled, then couldn't save the app).
+    - Fixed: builds only run when the app itself changes (not for notes like this file), a newer push cancels an older build, and the app goes on one "Latest build" release that each build replaces, instead of a new 50 MB copy kept for a month.
+    - Waiting for you: make the repo public (free, unlimited builds), wait for the monthly reset, or build in Swift Playgrounds on the iPad.
 40a. ℹ️ **Selling it on the App Store for about $5/year** (asked, not started).
     - Blockers:
       - The ChatGPT web-view pane (OpenAI's terms and App Review rule 5.2.2).

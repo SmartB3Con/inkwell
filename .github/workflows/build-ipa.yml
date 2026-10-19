@@ -19,6 +19,10 @@ concurrency:
   group: build-ipa
   cancel-in-progress: true
 
+# To put the app on the "Latest build" release.
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -79,9 +83,15 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/Inkwell.app Payload/
           zip -qry Inkwell.ipa Payload
 
-      - name: Upload Inkwell.ipa
-        uses: actions/upload-artifact@v4
-        with:
-          name: Inkwell-ipa
-          path: Inkwell.ipa
-          retention-days: 30
+      # A release file, not an artifact: artifacts count against the free plan's 500 MB of
+      # storage, and each build used to keep a 50 MB copy for a month. This one is replaced.
+      - name: Put Inkwell.ipa on the "Latest build" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view latest-build > /dev/null 2>&1 || \
+            gh release create latest-build --prerelease --target "$GITHUB_SHA" \
+              --title "Latest build" --notes "Inkwell.ipa from the newest build."
+          gh release upload latest-build Inkwell.ipa --clobber
+          gh release edit latest-build --notes "Inkwell 3.0.${{ github.run_number }}, from $(git rev-parse --short HEAD)."
