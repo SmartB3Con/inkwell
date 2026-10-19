@@ -1559,8 +1559,18 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     private var speedrunTimer: Timer?
 
     func startSpeedrun(_ run: Speedrun) {
+        var run = run
+        // Each page's time counts from now: its page timer as it stands is the starting point.
+        for index in run.pages.indices {
+            run.pages[index].before = activity.seconds(for: run.pages[index].page)
+        }
         updateLabels { $0.speedrun = run }
         startSpeedrunClock()
+    }
+
+    /// Seconds on a page's timer right now (the time spent on it).
+    func pageSeconds(_ page: UUID) -> Double {
+        activity.seconds(for: page)
     }
 
     /// The unlock button: every page opens and the speedrun ends.
@@ -1573,6 +1583,17 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     private func startSpeedrunClock() {
         guard meta.speedrun != nil, speedrunTimer == nil else { return }
+        // A run started before pages were timed one by one: their time counts from now.
+        if meta.speedrun?.pages.contains(where: { $0.before == nil }) == true {
+            updateLabels { meta in
+                guard var run = meta.speedrun else { return }
+                for index in run.pages.indices where run.pages[index].before == nil {
+                    run.pages[index].before = activity.seconds(for: run.pages[index].page)
+                    run.pages[index].vaulted = nil
+                }
+                meta.speedrun = run
+            }
+        }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.speedrunTick() }
         RunLoop.main.add(timer, forMode: .common)
         speedrunTimer = timer
@@ -1585,10 +1606,21 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             return
         }
         let now = Date()
-        guard now < run.end else {
+        guard !run.isOver(at: now, pagesInNote: Set(meta.pages.map { $0.id })) else {
             endSpeedrun()
             store.banner = "Speedrun over: every page is open again"
             return
+        }
+        // Pages that have just used up their own time lock now.
+        let due = run.due(pageSeconds: activity.seconds(for:))
+        if !due.isEmpty {
+            updateLabels { meta in
+                guard var run = meta.speedrun else { return }
+                for index in run.pages.indices where due.contains(run.pages[index].page) {
+                    run.pages[index].vaulted = now
+                }
+                meta.speedrun = run
+            }
         }
         speedrunClock = now
         refreshVault(now: now)

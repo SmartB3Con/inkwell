@@ -488,6 +488,36 @@ func checkAway() {
     check(near(again.seconds(for: page), 50) && near(again.totalAwaySeconds, 40), "AFK: … and keeps it when AFK is added")
 }
 
+// MARK: - Speedrun (Model/Models.swift): each page's own time
+
+func checkSpeedrun() {
+    let cover = UUID(), first = UUID(), second = UUID()
+    let started = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    var run = Speedrun(started: started, marksPerMinute: 2, pages: [
+        Speedrun.PageMarks(page: cover, marks: 0, before: 0),
+        Speedrun.PageMarks(page: first, marks: 4, before: 100),
+        Speedrun.PageMarks(page: second, marks: 6, before: 0),
+    ], vaultMinutes: 60)
+    let all: Set<UUID> = [cover, first, second]
+    check(run.allowance(run.pages[1]) == 120, "speedrun: 4 marks at 2 a minute gets 2 minutes")
+    var seconds: [UUID: Double] = [cover: 5_000, first: 100 + 119, second: 30]
+    check(run.due { seconds[$0] ?? 0 }.isEmpty, "speedrun: 1:59 on a 2-minute page, still open; the cover never locks")
+    check(run.left(run.pages[2], pageSeconds: 30) == 150, "speedrun: page 3 only used its own 30 s (2:30 left of 3:00)")
+    seconds[first] = 220
+    check(run.due { seconds[$0] ?? 0 } == [first], "speedrun: 2:00 on it and it locks, whatever the clock says")
+    let locked = started.addingTimeInterval(3 * 3_600)
+    run.pages[1].vaulted = locked
+    check(run.vaulted(at: locked.addingTimeInterval(59 * 60)) == [first], "speedrun: it stays locked for the vault time")
+    check(run.vaulted(at: locked.addingTimeInterval(61 * 60)).isEmpty, "speedrun: … then opens again")
+    check(run.due { seconds[$0] ?? 0 }.isEmpty, "speedrun: … and doesn't lock a second time")
+    check(!run.isOver(at: locked.addingTimeInterval(61 * 60), pagesInNote: all), "speedrun: not over while a page still has time")
+    run.pages[2].vaulted = locked
+    check(run.isOver(at: locked.addingTimeInterval(61 * 60), pagesInNote: all), "speedrun: over once every timed page has had its time")
+    check(run.isOver(at: locked, pagesInNote: [cover]), "speedrun: deleted pages don't keep it going")
+    let old = try? JSONDecoder().decode(Speedrun.self, from: Data(#"{"started":0,"marksPerMinute":1,"vaultMinutes":30,"pages":[{"page":"\#(first.uuidString)","marks":3}]}"#.utf8))
+    check(old?.pages.first?.marks == 3 && old?.pages.first?.before == nil, "speedrun: a run saved by an older Inkwell still loads")
+}
+
 // MARK: - Past papers (Services/PastPaperSorter.swift)
 
 /// Runs an async check from this (synchronous) test runner.
@@ -642,6 +672,8 @@ print("\n== dates")
 checkDates()
 print("\n== AFK")
 checkAway()
+print("\n== speedrun")
+checkSpeedrun()
 print("\n== past papers")
 checkPastPapers()
 print("\n== marks")

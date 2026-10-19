@@ -143,12 +143,17 @@ The full list of your instructions, kept up to date as new ones come in.
     - Why: multiple-choice questions print only "(Total for Question 1 = 1 mark)", and the counter ignored totals whenever a paper also had part marks like "(2)", so every MCQ counted 0.
     - Now it goes question by question: a question's total fills in whatever its part marks don't show.
     - Checked on real June 2023 IAL papers: physics units 1, 2 and 4 (80, 80, 90), chemistry unit 1 (80), biology unit 1 (80), maths P1 and M1 (75 each) all add up to the total on their front page. Before, physics came to 57–75 and chemistry to 64. GitHub now reads these papers with the iPad's own PDF reader on every change.
-    - Pages with no marks of their own (more answer space, "Question 1 continued") now lock with the page before.
+    - (Superseded by 24c: pages with no marks aren't timed now.)
 24a. ✅ **Speedrun mode: pages get vaulted at a marks-per-minute pace** (13 Oct, build e2f16ab). Your words: "Add a speedrun mode wherein i can like vault pages for an hour after some set amount of time has been set. for example like basically it should be capable of counting marks in a paper and i should be able to set it that its like this vault thing must be such that at a pace that i need to be doing the number of marks per minute that i set right e.g. could be 2 marks per minute each minute (Can turn off the vault by clicking on a unlock on the top bar)".
     - How: the ⚡ button in the top bar. Marks per page are read from the paper (change any with − / +); pick the pace and how long pages stay vaulted (default 1 hour). The top bar shows the time left on your page; the red unlock ends it.
     - Inkwell counts the marks on each page of the paper. You set a pace (e.g. 2 marks a minute). When a page's time is up at that pace, the page is vaulted: locked so you can't write on it, for an hour.
     - An unlock button in the top bar turns the vault off.
     - Your words: "like basically vaulting the pages ive done/am on counting the marks per page and so by that pacing like 4 marks on a page after 2 mins or whaytever my ratio is it gets vaulted".
+24c. 🔨 **Vault by the time spent on each page, not one countdown for the whole paper** (19 Oct). Your words: "vaulting should be based on how much time being spent on each page man not this bs system where its all counting down".
+    - Each page with marks gets its own time: its marks at your pace (4 marks at 2 a minute = 2 minutes).
+    - Only time spent on that page counts: its page timer (top left), from when the speedrun started. Time on other pages, AFK and time with the note closed don't use it up.
+    - When a page has used up its time it vaults for your vault time, then opens again for good. The run ends when every timed page has had its time, or with the red unlock.
+    - The top bar shows the page's own time left ("P3 01:42"), with ⏸ while it isn't counting. Pages with no marks aren't timed (add marks with + to time one).
 25. ✅ **When the timer finishes, share the note to ChatGPT for marking.**
 26. ✅ **Select something, then "Ask ChatGPT":**
     - It's shared to ChatGPT and **ChatGPT's response appears in a side pane**.

@@ -53,25 +53,48 @@ struct SpeedrunBarItem: View {
     }
 
     private func pill(_ run: Speedrun) -> some View {
-        let page = chrome.currentPageIndex < session.meta.pages.count ? session.meta.pages[chrome.currentPageIndex].id : nil
-        let now = session.speedrunClock
+        // Like the page timer: the page the time is going to while it's counting, else the one on screen.
+        let tracker = session.tracker
+        let onScreen = chrome.currentPageIndex < session.meta.pages.count ? session.meta.pages[chrome.currentPageIndex].id : nil
+        let page = (tracker.isLive ? tracker.pageID : nil) ?? onScreen
+        let number = page.flatMap { id in session.meta.pages.firstIndex { $0.id == id } }.map { $0 + 1 }
+            ?? chrome.currentPageIndex + 1
+        let entry = page.flatMap { run.entry(for: $0) }
         let vaulted = page.map { session.vaultedPages.contains($0) } ?? false
-        // The page you're on, or the next one with marks.
-        let due = page.flatMap { run.deadlines[$0] }.flatMap { $0 > now ? $0 : nil }
-            ?? run.deadlines.values.filter { $0 > now }.min()
-        let left = due.map { $0.timeIntervalSince(now) } ?? 0
-        let color: Color = vaulted ? .red : (left < 30 ? .orange : Theme.accent)
+        let left = entry.flatMap { run.left($0, pageSeconds: session.pageSeconds($0.page)) }
+        let counting = tracker.isLive && tracker.pageID == page
+        let text: String
+        let symbol: String
+        let color: Color
+        if vaulted {
+            text = "P\(number) vaulted"
+            symbol = "lock.fill"
+            color = .red
+        } else if let left = left {
+            text = "P\(number) " + StudyTimer.clock(left)
+            symbol = counting ? "bolt.fill" : "pause.fill"
+            color = left < 30 ? .orange : Theme.accent
+        } else if entry?.vaulted != nil {
+            text = "P\(number) done"
+            symbol = "checkmark"
+            color = Theme.success
+        } else {
+            text = "P\(number) not timed"
+            symbol = "bolt.slash"
+            color = .secondary
+        }
         return HStack(spacing: 5) {
-            Image(systemName: vaulted ? "lock.fill" : "bolt.fill")
+            Image(systemName: symbol)
                 .font(.system(size: 12, weight: .bold))
-            Text(vaulted ? "P\(chrome.currentPageIndex + 1) vaulted" : StudyTimer.clock(left))
+            Text(text)
                 .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
         }
         .foregroundColor(color)
         .padding(.horizontal, 10)
         .frame(minHeight: 44)
         .background(Capsule().fill(color.opacity(0.12)).frame(height: 32))
-        .accessibilityLabel(vaulted ? "This page is vaulted" : "Speedrun: \(ActivityStore.format(left)) left on this page")
+        .accessibilityLabel(vaulted ? "Page \(number) is vaulted"
+            : left.map { "Speedrun: \(ActivityStore.format($0)) left on page \(number)" } ?? "Speedrun: page \(number) isn't timed")
     }
 }
 
@@ -96,7 +119,7 @@ struct SpeedrunSetupView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Speedrun", systemImage: "bolt.fill")
                     .font(.headline)
-                Text("Each page locks (vaults) once its time is up at your pace. Time you save on a page carries over to the next.")
+                Text("Each page gets its own time: its marks at your pace. Only time spent on that page counts (its page timer, top left), and once it's used up the page locks (vaults).")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -181,7 +204,7 @@ struct SpeedrunSetupView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            Text("Pages with no marks of their own (more answer space) lock with the page before.")
+            Text("Pages with no marks (the cover, extra answer space) aren't timed. Add marks with + to time one.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -231,17 +254,15 @@ struct SpeedrunStatusView: View {
             if let run = session.meta.speedrun {
                 Label("Speedrun · \(paceText(run.marksPerMinute))", systemImage: "bolt.fill")
                     .font(.headline)
-                let now = session.speedrunClock
-                let deadlines = run.deadlines
                 ScrollView {
                     VStack(spacing: 6) {
                         ForEach(Array(run.pages.enumerated()), id: \.offset) { index, entry in
-                            row(index: index, entry: entry, due: deadlines[entry.page], now: now, run: run)
+                            row(index: index, entry: entry, run: run)
                         }
                     }
                 }
                 .frame(maxHeight: 280)
-                Text("Pages open again \(run.vaultMinutes) min after they're vaulted, or tap the red unlock in the top bar.")
+                Text("Only time spent on a page counts (its page timer, top left), so another page's time isn't touched while you're here. A page that's used up its time locks, and opens again \(run.vaultMinutes) min later; or tap the red unlock in the top bar.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -255,26 +276,26 @@ struct SpeedrunStatusView: View {
         String(format: "%g", pace) + (pace == 1 ? " mark a minute" : " marks a minute")
     }
 
-    private func row(index: Int, entry: Speedrun.PageMarks, due: Date?, now: Date, run: Speedrun) -> some View {
+    private func row(index: Int, entry: Speedrun.PageMarks, run: Speedrun) -> some View {
         let vaulted = session.vaultedPages.contains(entry.page)
         let status: String
         let color: Color
-        if due == nil {
-            status = "no marks"
+        if entry.marks == 0 {
+            status = "not timed"
             color = .secondary
         } else if vaulted {
             status = "vaulted · opens " + (run.opens(entry.page)?.formatted(date: .omitted, time: .shortened) ?? "")
             color = .red
-        } else if let due = due, due > now {
-            status = StudyTimer.clock(due.timeIntervalSince(now)) + " left"
-            color = due.timeIntervalSince(now) < 30 ? .orange : .primary
+        } else if let left = run.left(entry, pageSeconds: session.pageSeconds(entry.page)) {
+            status = StudyTimer.clock(left) + " of " + StudyTimer.clock(run.allowance(entry))
+            color = left < 30 ? .orange : .primary
         } else {
-            status = "open again"
+            status = "done · open again"
             color = Theme.success
         }
         return HStack {
             Text("Page \(index + 1)").font(.subheadline)
-            Text(entry.marks == 0 ? (due == nil ? "" : "with the page before") : (entry.marks == 1 ? "1 mark" : "\(entry.marks) marks"))
+            Text(entry.marks == 0 ? "" : (entry.marks == 1 ? "1 mark" : "\(entry.marks) marks"))
                 .font(.caption)
                 .foregroundColor(.secondary)
             Spacer()

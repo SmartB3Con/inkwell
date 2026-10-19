@@ -547,13 +547,18 @@ struct ImportedNote: Identifiable, Equatable {
 
 // MARK: - Speedrun
 
-/// Speedrun: work through a paper at a pace (marks per minute). Each page's time is up once,
-/// at that pace, you'd have done every mark up to the end of it; then the page is vaulted
-/// (locked) for a while. Time saved on one page carries over to the next.
+/// Speedrun: work through a paper at a pace (marks per minute). Each page gets its own time,
+/// its marks at that pace, and only time spent on that page counts (its page timer, from when
+/// the run started). Once a page has had its time it's vaulted (locked) for a while, then
+/// opens again for good. Pages with no marks aren't timed.
 struct Speedrun: Codable, Equatable {
     struct PageMarks: Codable, Equatable {
         var page: UUID
         var marks: Int
+        /// The page timer's seconds when the run started (nil: runs from before page times).
+        var before: Double?
+        /// When its time ran out and it was vaulted.
+        var vaulted: Date?
     }
 
     var started: Date
@@ -585,37 +590,49 @@ struct Speedrun: Codable, Equatable {
 
     var totalMarks: Int { pages.reduce(0) { $0 + $1.marks } }
 
-    /// When each page runs out of time. A page with no marks of its own (more answer space,
-    /// "Question 1 continued") goes with the page before; pages before the first marks (the
-    /// cover) never do.
-    var deadlines: [UUID: Date] {
-        var done = 0
-        var last: Date?
-        var result: [UUID: Date] = [:]
-        for entry in pages {
-            done += entry.marks
-            if entry.marks > 0 {
-                last = started.addingTimeInterval(Double(done) / marksPerMinute * 60)
-            }
-            if let due = last { result[entry.page] = due }
-        }
-        return result
+    private var hold: TimeInterval { Double(vaultMinutes) * 60 }
+
+    func entry(for page: UUID) -> PageMarks? {
+        pages.first { $0.page == page }
+    }
+
+    /// Seconds a page gets: its marks at the pace.
+    func allowance(_ entry: PageMarks) -> TimeInterval {
+        Double(entry.marks) / marksPerMinute * 60
+    }
+
+    /// Seconds spent on a page since the run started, given its page timer now.
+    func spent(_ entry: PageMarks, pageSeconds: Double) -> TimeInterval {
+        max(0, pageSeconds - (entry.before ?? pageSeconds))
+    }
+
+    /// Seconds left on a page (nil: it isn't timed, or its time is already up).
+    func left(_ entry: PageMarks, pageSeconds: Double) -> TimeInterval? {
+        guard entry.marks > 0, entry.vaulted == nil else { return nil }
+        return max(0, allowance(entry) - spent(entry, pageSeconds: pageSeconds))
+    }
+
+    /// Pages that have just used up their time (`pageSeconds`: each page's timer now).
+    func due(pageSeconds: (UUID) -> Double) -> [UUID] {
+        pages.filter { entry in
+            entry.marks > 0 && entry.vaulted == nil && spent(entry, pageSeconds: pageSeconds(entry.page)) >= allowance(entry)
+        }.map { $0.page }
     }
 
     /// The pages locked right now.
     func vaulted(at now: Date) -> Set<UUID> {
-        let hold = Double(vaultMinutes) * 60
-        return Set(deadlines.filter { now >= $0.value && now < $0.value.addingTimeInterval(hold) }.map { $0.key })
+        Set(pages.filter { entry in entry.vaulted.map { now < $0.addingTimeInterval(hold) } ?? false }.map { $0.page })
     }
 
     /// When a vaulted page opens again.
     func opens(_ page: UUID) -> Date? {
-        deadlines[page].map { $0.addingTimeInterval(Double(vaultMinutes) * 60) }
+        entry(for: page)?.vaulted.map { $0.addingTimeInterval(hold) }
     }
 
-    /// When the last page opens again (the run is over).
-    var end: Date {
-        (deadlines.values.max() ?? started).addingTimeInterval(Double(vaultMinutes) * 60)
+    /// Every timed page (of those still in the note) has had its time and opened again.
+    func isOver(at now: Date, pagesInNote: Set<UUID>) -> Bool {
+        let timed = pages.filter { $0.marks > 0 && pagesInNote.contains($0.page) }
+        return timed.allSatisfy { entry in entry.vaulted.map { now >= $0.addingTimeInterval(hold) } ?? false }
     }
 
     /// "1 h 15 min", "37 min 30 s".
