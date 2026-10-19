@@ -18,6 +18,11 @@ on:
       - 'tools/notability-test/**'
       - '.github/workflows/notability-test.yml'
 
+# A newer push replaces a check that's still waiting or running.
+concurrency:
+  group: notability-test
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: macos-latest

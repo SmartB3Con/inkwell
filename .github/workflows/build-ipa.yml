@@ -7,6 +7,17 @@ on:
   workflow_dispatch:
   push:
     branches: [main, master]
+    # Only changes to the app itself. Docs, notes and tools don't need a new build (Mac minutes
+    # cost 10x on GitHub's free plan).
+    paths:
+      - 'Inkwell.swiftpm/**'
+      - 'project.yml'
+      - '.github/workflows/build-ipa.yml'
+
+# A newer push replaces a build that's still waiting or running.
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
 
 jobs:
   build:
