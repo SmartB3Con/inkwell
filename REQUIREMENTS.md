@@ -292,7 +292,9 @@ The full list of your instructions, kept up to date as new ones come in.
 40c. 🔨 **GitHub's free build allowance ran out** (19 Oct). Your words: "ive used up all github actions i think".
     - Right: about 213 Mac minutes this month, which GitHub counts 10× (2,130 of the 2,000 free minutes for a private repo). Old builds' app files also filled 1.9 GB of the 500 MB free storage, which is what stopped build 50 (it compiled, then couldn't save the app).
     - Fixed: builds only run when the app itself changes (not for notes like this file), a newer push cancels an older build, and the app goes on one "Latest build" release that each build replaces, instead of a new 50 MB copy kept for a month.
-    - Waiting for you: make the repo public (free, unlimited builds), wait for the monthly reset, or build in Swift Playgrounds on the iPad.
+    - You chose to **wait for the monthly reset** and keep the repo private (other options were: make it public, or build in Swift Playgrounds on the iPad).
+    - Until then, nothing is pushed in a way that starts a build. After the reset: one build (by hand) with everything since, published to the SideStore source.
+    - Build 50 (per-page speedrun, 24c) already compiled fine; only saving the app file failed.
 40a. ℹ️ **Selling it on the App Store for about $5/year** (asked, not started).
     - Blockers:
       - The ChatGPT web-view pane (OpenAI's terms and App Review rule 5.2.2).
