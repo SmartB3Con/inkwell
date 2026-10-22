@@ -1,0 +1,341 @@
+import SwiftUI
+import PDFKit
+
+/// A selection basket survives navigating back and forth between different papers.
+struct TopicalQuestionsView: View {
+    @ObservedObject var store: NoteStore
+    let subject: Folder
+    let onCreated: (UUID) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection: [TopicalQuestion] = []
+    @State private var title = ""
+    @State private var search = ""
+    @State private var allSubjects = false
+    @State private var answerPages = false
+    @State private var creating = false
+    @State private var failure: String?
+
+    private var papers: [NoteMeta] {
+        store.notes.filter { note in
+            (allSubjects || note.folderID == subject.id)
+                && note.pages.contains { $0.kind == .imported }
+                && (search.isEmpty || note.title.localizedCaseInsensitiveContains(search))
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    TextField("Document title, e.g. Integration practice", text: $title)
+                    Toggle("Add working page after each question", isOn: $answerPages)
+                } header: { Text("New topical document") }
+
+                Section {
+                    NavigationLink {
+                        review
+                    } label: {
+                        Label("Selected questions (\(selection.count))", systemImage: "checklist")
+                    }
+                    Toggle("Browse papers from all subjects", isOn: $allSubjects)
+                } footer: {
+                    Text("Pick questions from several papers, then review their order. The new document will be saved in \(subject.name).")
+                }
+
+                Section {
+                    if papers.isEmpty {
+                        Text("No imported papers found. Import your past paper PDFs into this subject, or browse all subjects.")
+                            .foregroundColor(.secondary)
+                    }
+                    ForEach(papers) { paper in
+                        NavigationLink {
+                            TopicalPaperView(note: paper, url: store.paths(for: paper.id).pdf, selection: $selection)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "doc.text").foregroundColor(Theme.accent)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(paper.title).lineLimit(2)
+                                    Text("\(paper.pages.count) pages").font(.caption).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                let count = selection.filter { $0.noteID == paper.id }.count
+                                if count > 0 {
+                                    Text("\(count) selected").font(.caption.weight(.semibold)).foregroundColor(Theme.accent)
+                                }
+                            }
+                            .padding(.vertical, 5)
+                        }
+                    }
+                } header: { Text("Past papers") }
+            }
+            .searchable(text: $search, prompt: "Find a past paper")
+            .navigationTitle("Topical Questions")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(creating)
+                }
+            }
+            .safeAreaInset(edge: .bottom) { createBar }
+            .disabled(creating)
+            .overlay { if creating { ProgressView("Creating document…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
+            .alert("Couldn't create document", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(failure ?? "") }
+        }
+        .interactiveDismissDisabled(creating)
+        .onAppear { if title.isEmpty { title = "\(subject.name) — Topical Questions" } }
+    }
+
+    private var review: some View {
+        List {
+            Section {
+                if selection.isEmpty { Text("Choose questions from the past papers first.").foregroundColor(.secondary) }
+                ForEach(selection) { question in
+                    NavigationLink {
+                        QuestionCropView(url: store.paths(for: question.noteID).pdf,
+                                         pageCount: store.notes.first { $0.id == question.noteID }?.pages.count ?? 1,
+                                         question: question) { updated in
+                            if let index = selection.firstIndex(where: { $0.id == updated.id }) { selection[index] = updated }
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(question.label).font(.headline)
+                            Text(question.paperTitle).font(.subheadline)
+                            Text(question.pageLabel).font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                }
+                .onDelete { selection.remove(atOffsets: $0) }
+                .onMove { selection.move(fromOffsets: $0, toOffset: $1) }
+            } footer: { Text("Open a question to adjust its crop. Tap Edit to reorder, or swipe to remove.") }
+        }
+        .navigationTitle("Selected Questions")
+        .toolbar { ToolbarItem(placement: .primaryAction) { EditButton() } }
+    }
+
+    private var createBar: some View {
+        Button(action: create) {
+            Label("Create Document · \(selection.count) questions", systemImage: "doc.badge.plus")
+                .font(.headline)
+                .frame(maxWidth: .infinity, minHeight: 48)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(selection.isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || creating)
+        .padding()
+        .background(.regularMaterial)
+    }
+
+    private func create() {
+        creating = true
+        let questions = selection
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extraPages = answerPages
+        let sources = Dictionary(uniqueKeysWithValues: Set(questions.map { $0.noteID }).map { ($0, store.paths(for: $0).pdf) })
+        Task { @MainActor in
+            do {
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try TopicalQuestions.pdf(questions: questions, sources: sources, title: name, answerPages: extraPages)
+                }.value
+                let note = try store.createTopicalDocument(data: data, title: name, folderID: subject.id)
+                onCreated(note.id)
+            } catch {
+                failure = error.localizedDescription
+            }
+            creating = false
+        }
+    }
+}
+
+private struct TopicalPaperView: View {
+    let note: NoteMeta
+    let url: URL
+    @Binding var selection: [TopicalQuestion]
+    @State private var questions: [TopicalQuestion] = []
+    @State private var reading = true
+    @State private var pageCount = 0
+    @State private var unavailable = false
+
+    var body: some View {
+        List {
+            Section {
+                Text("Select whole questions with +. Open a question to check or adjust its crop before adding it.")
+                    .font(.subheadline).foregroundColor(.secondary)
+                if pageCount > 0 {
+                    NavigationLink {
+                        QuestionCropView(url: url, pageCount: pageCount, question: manualQuestion) { add($0) }
+                    } label: { Label("Select pages / crop a question", systemImage: "crop") }
+                }
+            }
+            Section {
+                if reading { ProgressView("Finding questions…") }
+                else if unavailable {
+                    Text("This paper couldn't be opened. It may be missing or password protected.").foregroundColor(.secondary)
+                } else if questions.isEmpty {
+                    Text("No whole-question boundaries found. Use the page and crop picker above for scans or other paper layouts.")
+                        .foregroundColor(.secondary)
+                }
+                ForEach(questions) { question in
+                    HStack {
+                        Button {
+                            if let index = selection.firstIndex(where: { $0.id == question.id }) { selection.remove(at: index) }
+                            else { selection.append(question) }
+                        } label: {
+                            Image(systemName: selection.contains { $0.id == question.id } ? "checkmark.circle.fill" : "plus.circle")
+                                .font(.title2).foregroundColor(Theme.accent).frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Select or deselect \(question.label)")
+                        NavigationLink {
+                            QuestionCropView(url: url, pageCount: pageCount,
+                                             question: selection.first { $0.id == question.id } ?? question) { add($0) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(question.label).font(.headline)
+                                Text(question.pageLabel).font(.caption).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                }
+            } header: { Text("Questions") }
+        }
+        .navigationTitle(note.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            guard reading else { return }
+            let sourceNote = note
+            let paperURL = url
+            let result = await Task.detached(priority: .userInitiated) { () -> ([TopicalQuestion], Int) in
+                guard let doc = PDFDocument(url: paperURL), !doc.isLocked else { return ([], 0) }
+                return (TopicalQuestions.detect(in: doc, note: sourceNote), doc.pageCount)
+            }.value
+            questions = result.0
+            pageCount = result.1
+            unavailable = pageCount == 0
+            reading = false
+        }
+    }
+
+    private var manualQuestion: TopicalQuestion {
+        TopicalQuestion(id: UUID().uuidString, noteID: note.id, paperTitle: note.title,
+                        label: "Selected question", portions: [QuestionPortion(page: 0)])
+    }
+
+    private func add(_ question: TopicalQuestion) {
+        if let index = selection.firstIndex(where: { $0.id == question.id }) { selection[index] = question }
+        else { selection.append(question) }
+    }
+}
+
+/// A question can run across pages; trim the first and last without losing its middle pages.
+private struct QuestionCropView: View {
+    let url: URL
+    let pageCount: Int
+    let question: TopicalQuestion
+    let onAdd: (TopicalQuestion) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var label: String
+    @State private var first: Int
+    @State private var last: Int
+    @State private var top: Double
+    @State private var bottom: Double
+    @State private var previewPage: Int
+    @State private var preview: UIImage?
+    @State private var loadingPreview = true
+
+    init(url: URL, pageCount: Int, question: TopicalQuestion, onAdd: @escaping (TopicalQuestion) -> Void) {
+        self.url = url
+        self.pageCount = pageCount
+        self.question = question
+        self.onAdd = onAdd
+        let start = question.portions.first ?? QuestionPortion(page: 0)
+        let end = question.portions.last ?? start
+        _label = State(initialValue: question.label)
+        _first = State(initialValue: start.page)
+        _last = State(initialValue: end.page)
+        _top = State(initialValue: start.top)
+        _bottom = State(initialValue: end.bottom)
+        _previewPage = State(initialValue: start.page)
+    }
+
+    private var valid: Bool { first < last || bottom - top >= 0.02 }
+    private var previewTop: Double { previewPage == first ? top : 0 }
+    private var previewBottom: Double { previewPage == last ? bottom : 1 }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                TextField("Question name", text: $label).textFieldStyle(.roundedBorder)
+                Stepper("First page: \(first + 1)", value: $first, in: 0...last)
+                    .onChange(of: first) { value in previewPage = value }
+                Stepper("Last page: \(last + 1)", value: $last, in: first...(pageCount - 1))
+                    .onChange(of: last) { value in previewPage = value }
+                Text("Crop the first and last page. The highlighted area is kept, including every page between them.")
+                    .font(.footnote).foregroundColor(.secondary)
+                VStack(alignment: .leading) {
+                    Text("Top of first page: \(Int(top * 100))%")
+                    Slider(value: $top, in: 0...0.98).onChange(of: top) { _ in previewPage = first }
+                    Text("Bottom of last page: \(Int(bottom * 100))%")
+                    Slider(value: $bottom, in: 0.02...1).onChange(of: bottom) { _ in previewPage = last }
+                }
+                .font(.subheadline)
+                Stepper("Preview page: \(previewPage + 1)", value: $previewPage, in: first...last)
+                if let image = preview {
+                    Image(uiImage: image)
+                        .resizable().aspectRatio(contentMode: .fit)
+                        .overlay {
+                            GeometryReader { geometry in
+                                ZStack(alignment: .top) {
+                                    VStack(spacing: 0) {
+                                        Color.black.opacity(0.5).frame(height: geometry.size.height * previewTop)
+                                        Color.clear.frame(height: geometry.size.height * max(0, previewBottom - previewTop))
+                                        Color.black.opacity(0.5)
+                                    }
+                                    Rectangle().stroke(Theme.accent, lineWidth: 2)
+                                        .frame(height: geometry.size.height * max(0, previewBottom - previewTop))
+                                        .offset(y: geometry.size.height * previewTop)
+                                }
+                            }
+                            .allowsHitTesting(false)
+                        }
+                } else if loadingPreview { ProgressView().frame(maxWidth: .infinity, minHeight: 200) }
+                else { Text("Couldn't preview this page. Return to the paper and try again.").foregroundColor(.secondary) }
+                if !valid { Text("Move the bottom below the top to keep part of the question.").foregroundColor(.red) }
+            }
+            .padding()
+        }
+        .background(Theme.inset)
+        .navigationTitle("Preview & Crop")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            Button {
+                var added = question
+                added.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                added.portions = (first...last).map { index in
+                    QuestionPortion(page: index, top: index == first ? top : 0, bottom: index == last ? bottom : 1)
+                }
+                onAdd(added)
+                dismiss()
+            } label: {
+                Label("Add / Update Question", systemImage: "checkmark.circle.fill")
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!valid || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || preview == nil)
+            .padding().background(.regularMaterial)
+        }
+        .task(id: previewPage) {
+            preview = nil
+            loadingPreview = true
+            let index = previewPage
+            let paperURL = url
+            let image = await Task.detached(priority: .userInitiated) {
+                PDFDocument(url: paperURL)?.page(at: index)?.thumbnail(of: CGSize(width: 850, height: 1200), for: .cropBox)
+            }.value
+            if !Task.isCancelled {
+                preview = image
+                loadingPreview = false
+            }
+        }
+    }
+}

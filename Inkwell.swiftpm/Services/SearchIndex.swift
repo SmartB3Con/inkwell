@@ -222,6 +222,33 @@ final class SearchIndexer {
     private let work = DispatchQueue(label: "inkwell.search.work", qos: .utility)
     private var cache: [UUID: NoteSearchIndex] = [:]
     private var pending: [UUID: Int] = [:]
+    private struct DiskRequest {
+        let meta: NoteMeta
+        let paths: NotePaths
+        let urgent: Bool
+    }
+    private struct DeferredPages {
+        let paths: NotePaths
+        var jobs: [UUID: PageJob]
+        var urgent: Bool
+    }
+    private var diskRequests: [UUID: DiskRequest] = [:]
+    private var queuedDisk = Set<UUID>()
+    private var checkedRevision: [UUID: Date] = [:]
+    private var deferredPages: [UUID: DeferredPages] = [:]
+    private var urgentNotes = Set<UUID>()
+    private var energyObserver: NSObjectProtocol?
+
+    init() {
+        _ = EnergyPolicy.shared
+        energyObserver = NotificationCenter.default.addObserver(forName: EnergyPolicy.didChange, object: nil, queue: .main) { [weak self] _ in
+            self?.resumeDeferredWork()
+        }
+    }
+
+    deinit {
+        if let energyObserver = energyObserver { NotificationCenter.default.removeObserver(energyObserver) }
+    }
 
     /// The note's index (loaded from disk the first time).
     func index(noteID: UUID, paths: NotePaths) -> NoteSearchIndex {
@@ -246,13 +273,21 @@ final class SearchIndexer {
     }
 
     func forget(noteID: UUID) {
-        state.sync { cache[noteID] = nil }
+        state.sync {
+            cache[noteID] = nil
+            checkedRevision[noteID] = nil
+            diskRequests[noteID] = nil
+            deferredPages[noteID] = nil
+            urgentNotes.remove(noteID)
+        }
     }
 
     /// Throws away a note's readings so every page is read again.
     func reset(noteID: UUID, paths: NotePaths) {
         state.sync {
             cache[noteID] = NoteSearchIndex()
+            checkedRevision[noteID] = nil
+            deferredPages[noteID] = nil
             try? FileManager.default.removeItem(at: paths.searchIndex)
         }
     }
@@ -260,18 +295,88 @@ final class SearchIndexer {
     /// Reads the given pages (skipping any whose ink hasn't changed).
     func submit(noteID: UUID, paths: NotePaths, jobs: [PageJob], urgent: Bool) {
         guard !jobs.isEmpty else { return }
+        guard EnergyPolicy.shared.snapshot.allowsRecognition(urgent: urgent) else {
+            deferPages(noteID: noteID, paths: paths, jobs: jobs, urgent: urgent)
+            return
+        }
         begin(noteID)
         work.async(qos: urgent ? .userInitiated : .utility) {
-            self.process(noteID: noteID, paths: paths, jobs: jobs, pdf: nil)
+            self.process(noteID: noteID, paths: paths, jobs: jobs, pdf: nil, urgent: urgent)
         }
     }
 
     /// Indexes a note straight from disk (notes that aren't open). Up-to-date notes are skipped quickly.
-    func indexFromDisk(meta: NoteMeta, paths: NotePaths) {
-        begin(meta.id)
-        work.async(qos: .utility) {
-            self.indexFromDiskNow(meta: meta, paths: paths)
+    func indexFromDisk(meta: NoteMeta, paths: NotePaths, urgent: Bool = false) {
+        if urgent {
+            let waiting = state.sync { () -> DeferredPages? in
+                urgentNotes.insert(meta.id)
+                return deferredPages.removeValue(forKey: meta.id)
+            }
+            if let waiting = waiting { submit(noteID: meta.id, paths: waiting.paths, jobs: Array(waiting.jobs.values), urgent: true) }
         }
+        let allowed = EnergyPolicy.shared.snapshot.allowsRecognition(urgent: urgent)
+        let enqueue = state.sync { () -> Bool in
+            guard checkedRevision[meta.id] != meta.modifiedAt else {
+                diskRequests[meta.id] = nil
+                if (pending[meta.id] ?? 0) == 0, deferredPages[meta.id] == nil { urgentNotes.remove(meta.id) }
+                return false
+            }
+            let requested = urgent || diskRequests[meta.id]?.urgent == true
+            diskRequests[meta.id] = DiskRequest(meta: meta, paths: paths, urgent: requested)
+            guard allowed, queuedDisk.insert(meta.id).inserted else { return false }
+            return true
+        }
+        guard enqueue else {
+            // A power notification may have arrived just before the request was recorded.
+            if !allowed, EnergyPolicy.shared.snapshot.allowsRecognition(urgent: urgent) {
+                indexFromDisk(meta: meta, paths: paths, urgent: urgent)
+            }
+            return
+        }
+        work.async(qos: urgent ? .userInitiated : .utility) {
+            let request = self.state.sync { () -> DiskRequest? in
+                guard let request = self.diskRequests[meta.id],
+                      EnergyPolicy.shared.snapshot.allowsRecognition(urgent: request.urgent) else {
+                    self.queuedDisk.remove(meta.id)
+                    return nil
+                }
+                return self.diskRequests.removeValue(forKey: meta.id)
+            }
+            guard let request = request else { return }
+            self.begin(meta.id)
+            self.indexFromDiskNow(meta: request.meta, paths: request.paths, urgent: request.urgent)
+            let next = self.state.sync { () -> DiskRequest? in
+                self.checkedRevision[meta.id] = request.meta.modifiedAt
+                self.queuedDisk.remove(meta.id)
+                return self.diskRequests[meta.id]
+            }
+            if let next = next { self.indexFromDisk(meta: next.meta, paths: next.paths, urgent: next.urgent) }
+        }
+    }
+
+    /// Merge by page so a long Low Power Mode session keeps only the newest ink snapshot.
+    private func deferPages(noteID: UUID, paths: NotePaths, jobs: [PageJob], urgent: Bool) {
+        state.sync {
+            var request = deferredPages[noteID] ?? DeferredPages(paths: paths, jobs: [:], urgent: urgent)
+            request.urgent = request.urgent || urgent
+            for job in jobs where (request.jobs[job.pageID]?.stamp ?? -.infinity) <= job.stamp {
+                request.jobs[job.pageID] = job
+            }
+            deferredPages[noteID] = request
+        }
+        if EnergyPolicy.shared.snapshot.allowsRecognition(urgent: urgent) { resumeDeferredWork() }
+    }
+
+    private func resumeDeferredWork() {
+        let policy = EnergyPolicy.shared.snapshot
+        let ready = state.sync { () -> ([DiskRequest], [(UUID, DeferredPages)]) in
+            let disks = diskRequests.values.filter { policy.allowsRecognition(urgent: $0.urgent) }
+            let pages = deferredPages.filter { policy.allowsRecognition(urgent: $0.value.urgent) }
+            for id in pages.keys { deferredPages[id] = nil }
+            return (disks, pages.map { ($0.key, $0.value) })
+        }
+        for disk in ready.0 { indexFromDisk(meta: disk.meta, paths: disk.paths, urgent: disk.urgent) }
+        for (id, request) in ready.1 { submit(noteID: id, paths: request.paths, jobs: Array(request.jobs.values), urgent: request.urgent) }
     }
 
     private func begin(_ noteID: UUID) {
@@ -281,7 +386,7 @@ final class SearchIndexer {
         }
     }
 
-    private func indexFromDiskNow(meta: NoteMeta, paths: NotePaths) {
+    private func indexFromDiskNow(meta: NoteMeta, paths: NotePaths, urgent: Bool) {
         let current = index(noteID: meta.id, paths: paths)
         let indexDate = Self.modified(paths.searchIndex)
         var jobs: [PageJob] = []
@@ -308,15 +413,23 @@ final class SearchIndexer {
                 stamp: inkDate?.timeIntervalSinceReferenceDate ?? 0
             ))
         }
-        process(noteID: meta.id, paths: paths, jobs: jobs, pdf: document)
+        process(noteID: meta.id, paths: paths, jobs: jobs, pdf: document, urgent: urgent)
     }
 
-    private func process(noteID: UUID, paths: NotePaths, jobs: [PageJob], pdf: PDFDocument?) {
+    private func process(noteID: UUID, paths: NotePaths, jobs: [PageJob], pdf: PDFDocument?, urgent: Bool) {
         let current = index(noteID: noteID, paths: paths)
         var document = pdf
         var results: [(String, IndexedPage)] = []
 
-        for job in jobs {
+        var remaining: [PageJob] = []
+        for (offset, job) in jobs.enumerated() {
+            let requested = urgent || state.sync { urgentNotes.contains(noteID) }
+            // Stop between pages when drawing or power conditions change. A running Vision
+            // request finishes normally; already completed pages are written in one batch.
+            if !EnergyPolicy.shared.snapshot.allowsRecognition(urgent: requested) {
+                remaining = Array(jobs[offset...])
+                break
+            }
             let key = job.pageID.uuidString
             var page = current.pages[key]
             if let existing = page, existing.stamp > job.stamp { continue }
@@ -361,6 +474,12 @@ final class SearchIndexer {
         if let updated = updated, FileManager.default.fileExists(atPath: paths.dir.path),
            let data = try? JSONEncoder().encode(updated) {
             try? data.write(to: paths.searchIndex, options: .atomic)
+        }
+        if !remaining.isEmpty {
+            let requested = urgent || state.sync { urgentNotes.contains(noteID) }
+            submit(noteID: noteID, paths: paths, jobs: remaining, urgent: requested)
+        } else {
+            state.sync { _ = urgentNotes.remove(noteID) }
         }
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.didUpdate, object: nil, userInfo: ["note": noteID])
@@ -431,6 +550,7 @@ final class SearchIndexer {
     /// Vision text reading. `area` is the part of the page (in page points) the picture shows.
     private static func readText(in cgImage: CGImage, area: CGRect) -> [[IndexedWord]] {
         let request = VNRecognizeTextRequest()
+        request.preferBackgroundProcessing = true
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
         request.recognitionLanguages = ["en-US"]

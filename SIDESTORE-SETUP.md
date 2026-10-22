@@ -74,7 +74,7 @@ If you ever see "app no longer available", just open SideStore and tap **Refresh
 - **New versions of Inkwell, in one tap:** add Inkwell's source to SideStore once, then updates show up there.
   1. SideStore → **Sources** → **+** → paste `https://gist.githubusercontent.com/bond-anant32/5b7edd58e52f80d2a2e60b93878e8ac8/raw/source.json`
   2. Whenever there's a new build: **My Apps** → **Update** on Inkwell. It installs over the old one and keeps your notes.
-  - It's a secret link: not listed anywhere, and only works if you have it. Anyone with it can download the app (not your code or notes), so don't share it.
+  - Keep using this same source URL after updates. Anyone with it can download the app. You authorised making the Inkwell source repository public on 22 October 2026; this link is documented there. Your personal notes are stored on your iPad and aren't part of the source repository.
   - Each build is put there with `python tools/publish-update.py Inkwell.ipa "what's new"`.
 - **Or by hand:** download the new `Inkwell.ipa`, then in SideStore tap **+** and pick it again. It installs over the old one and keeps your notes.
   - The latest build is always at github.com/bond-anant32/inkwell → Releases → Latest build.

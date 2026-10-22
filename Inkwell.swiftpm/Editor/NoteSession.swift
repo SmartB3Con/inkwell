@@ -84,6 +84,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     private let openedMeta: NoteMeta
     private var contentEdited = false
     private var finished = false
+    private var isVisible = true
     private(set) var discarded = false
 
     // Writing across the page border: the page currently continuing the stroke, and every page it reached.
@@ -195,6 +196,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             .sink { [weak self] _ in
                 guard let self = self, !self.finished else { return }
                 self.tools.endSqueeze()
+                self.pauseRuntime()
                 self.tracker.pause()
                 self.rememberPage()
                 self.saveNow(final: true)
@@ -204,7 +206,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in
                 guard let self = self, !self.finished else { return }
-                self.noteReading()
+                self.resumeRuntime()
             }
             .store(in: &cancellables)
 
@@ -225,6 +227,14 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             .sink { [weak self] notification in
                 guard let self = self, notification.userInfo?["note"] as? UUID == self.meta.id else { return }
                 self.searchIndexChanged()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: EnergyPolicy.didChange)
+            .sink { [weak self] _ in
+                guard let self = self, !self.finished, self.isVisible,
+                      EnergyPolicy.shared.snapshot.allowsAutomaticWork else { return }
+                self.indexDirtyPages(urgent: false)
             }
             .store(in: &cancellables)
     }
@@ -295,15 +305,19 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     }
 
     private func startEngagementClock() {
+        guard engagementClock == nil, isVisible, !finished, EnergyPolicy.shared.snapshot.isActive else { return }
         let clock = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.engagementTick() }
+        clock.tolerance = 0.1
         RunLoop.main.add(clock, forMode: .common)
         engagementClock = clock
     }
 
     /// Every second: count the live time (so the page timer moves) and save it now and then.
     private func engagementTick() {
-        guard !finished else { return }
+        guard !finished, isVisible, EnergyPolicy.shared.snapshot.isActive else { return }
         tracker.flush()
+        // Share one wakeup for engagement and the page's speedrun clock.
+        if meta.speedrun != nil { speedrunTick() }
         let now = Date().timeIntervalSinceReferenceDate
         guard now - activitySavedAt > 20, activity.hasUnsavedTime else { return }
         activitySavedAt = now
@@ -356,10 +370,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func finishEditing() {
         guard !finished else { return }
         tools.endSqueeze()
-        stopAutoscroll()
-        strokeMeter.stop()
-        speedrunTimer?.invalidate()
-        speedrunTimer = nil
+        pauseRuntime()
         tracker.pause()
         rememberPage()
         if isUntouchedNewNote() {
@@ -375,9 +386,32 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     /// The note went off screen (replay over it, or it was replaced): stop the clock and save.
     func suspend() {
         guard !finished else { return }
+        isVisible = false
+        pauseRuntime()
         tracker.pause()
         rememberPage()
         saveNow(final: true)
+    }
+
+    func resume() {
+        isVisible = true
+        resumeRuntime()
+    }
+
+    private func pauseRuntime() {
+        engagementClock?.invalidate()
+        engagementClock = nil
+        stopAutoscroll()
+        strokeMeter.stop()
+        EnergyPolicy.shared.setWriting(false)
+    }
+
+    private func resumeRuntime() {
+        guard !finished, isVisible, EnergyPolicy.shared.snapshot.isActive else { return }
+        startEngagementClock()
+        noteReading()
+        startSpeedrunClock()
+        indexDirtyPages(urgent: false)
     }
 
     private func isUntouchedNewNote() -> Bool {
@@ -582,6 +616,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     func inkCanvasDidBeginInput(_ canvas: InkCanvasView, grabbingSelection: Bool) -> Bool {
         inputActive = true
+        EnergyPolicy.shared.setWriting(true)
         activeCanvas = canvas
         noteWriting(on: canvas.pageID)
         // Only one selection at a time: touching a page lets go of anything selected elsewhere
@@ -711,6 +746,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         }
         guard autoscrollLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(autoscrollTick))
+        let rate: Float = EnergyPolicy.shared.snapshot.reduceEffects ? 30 : 60
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: rate, preferred: rate)
         link.add(to: .main, forMode: .common)
         autoscrollLink = link
     }
@@ -793,6 +830,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     func inkCanvasDidEndInput(_ canvas: InkCanvasView, cancelled: Bool) {
         inputActive = false
+        EnergyPolicy.shared.setWriting(false)
         let carried = carriedCanvases
         carriedCanvases.removeAll()
         carryTarget = nil
@@ -1214,6 +1252,9 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         indexWork?.cancel()
         indexWork = nil
         guard !searchDirty.isEmpty else { return }
+        // Keep only page IDs while maintenance is deferred. The ink is already autosaved;
+        // retaining a full snapshot of every edited page through Low Power Mode wastes memory.
+        guard EnergyPolicy.shared.snapshot.allowsRecognition(urgent: urgent) else { return }
         let stamp = Date().timeIntervalSinceReferenceDate
         var jobs: [SearchIndexer.PageJob] = []
         for (number, info) in meta.pages.enumerated() where searchDirty.contains(info.id) {
@@ -1233,6 +1274,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     private func searchActivationChanged(_ active: Bool) {
         if active {
+            SearchIndexer.shared.indexFromDisk(meta: meta, paths: paths, urgent: true)
             indexDirtyPages(urgent: true)
             search.isReading = SearchIndexer.shared.isBusy(noteID: meta.id)
         }
@@ -1554,9 +1596,6 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     /// Pages locked right now because their speedrun time is up.
     @Published private(set) var vaultedPages = Set<UUID>()
-    /// Moves on once a second while a speedrun is on (the top-bar clock).
-    @Published private(set) var speedrunClock = Date()
-    private var speedrunTimer: Timer?
 
     func startSpeedrun(_ run: Speedrun) {
         var run = run
@@ -1575,14 +1614,12 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     /// The unlock button: every page opens and the speedrun ends.
     func endSpeedrun() {
-        speedrunTimer?.invalidate()
-        speedrunTimer = nil
         updateLabels { $0.speedrun = nil }
         refreshVault()
     }
 
     private func startSpeedrunClock() {
-        guard meta.speedrun != nil, speedrunTimer == nil else { return }
+        guard meta.speedrun != nil else { return }
         // A run started before pages were timed one by one: their time counts from now.
         if meta.speedrun?.pages.contains(where: { $0.before == nil }) == true {
             updateLabels { meta in
@@ -1594,9 +1631,6 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
                 meta.speedrun = run
             }
         }
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.speedrunTick() }
-        RunLoop.main.add(timer, forMode: .common)
-        speedrunTimer = timer
         speedrunTick()
     }
 
@@ -1622,7 +1656,6 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
                 meta.speedrun = run
             }
         }
-        speedrunClock = now
         refreshVault(now: now)
     }
 

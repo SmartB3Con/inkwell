@@ -645,6 +645,145 @@ func checkRealPapers(_ folder: String) {
     }
 }
 
+// MARK: - Topical worksheets
+
+func checkTopicalQuestions() {
+    let bounds = CGRect(x: 0, y: 0, width: 595, height: 842)
+    let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 14)]
+    func text(_ value: String, _ x: CGFloat, _ y: CGFloat) {
+        (value as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: attributes)
+    }
+    func meta(_ title: String) -> NoteMeta {
+        NoteMeta(id: UUID(), title: title, createdAt: Date(), modifiedAt: Date(), folderID: nil,
+                 isFavorite: false, paperStyle: .blank, paperColor: .white, pageSize: .a4,
+                 pages: [], objects: [])
+    }
+    let first = meta("Paper A")
+    let data = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
+        context.beginPage()
+        text("Answer all questions", 60, 50)
+        text("1 Find the derivative.", 60, 100)
+        text("(Total for Question 1 = 3 marks)", 250, 220)
+        text("2", 60, 350) // a standalone question number, as PDFKit often extracts it
+        text("A question continuing onto the next page.", 85, 350)
+        text("(a) First part", 85, 380)
+        context.beginPage()
+        text("2 (continued)", 60, 80)
+        text("(b) Second part", 85, 120)
+        text("(Total for Question 2 = 8 marks)", 250, 500)
+        text("3 A multiple choice question", 60, 620)
+        text("(Total for Question 3 = 1 mark)", 250, 740)
+    }
+    guard let document = PDFDocument(data: data) else { check(false, "topical fixture opens"); return }
+    let questions = TopicalQuestions.detect(in: document, note: first)
+    check(questions.map(\.label) == ["Question 1", "Question 2", "Question 3"], "detects whole questions, including a standalone number")
+    check(questions.map { $0.portions.count } == [1, 2, 1], "question spanning pages keeps both portions, without duplicating its continuation")
+    guard questions.count == 3 else { return }
+    check(questions[0].portions[0].bottom < questions[1].portions[0].top, "two questions sharing a page have separate crops")
+    check(questions[1].portions[0].bottom == 1 && questions[1].portions[1].top == 0, "a multi-page question keeps the end and start of its continuation pages")
+
+    let other = meta("Paper B")
+    let otherData = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
+        context.beginPage()
+        text("1 A question from another paper", 60, 100)
+        text("(Total for Question 1 is 4 marks)", 250, 300)
+    }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("topical-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    do {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let a = dir.appendingPathComponent("a.pdf"), b = dir.appendingPathComponent("b.pdf")
+        try data.write(to: a)
+        try otherData.write(to: b)
+        let otherQuestions = TopicalQuestions.detect(in: PDFDocument(data: otherData)!, note: other)
+        check(otherQuestions.count == 1, "recognises the 'is' question-total variant")
+        guard let otherQuestion = otherQuestions.first else { return }
+        let sources = [first.id: a, other.id: b]
+        let selected = [questions[2], questions[1], otherQuestion]
+        let output = try TopicalQuestions.pdf(questions: selected, sources: sources, title: "Practice", answerPages: true)
+        let result = PDFDocument(data: output)!
+        check(result.pageCount == 7, "cross-paper worksheet contains only the four selected portions plus three working pages")
+        check(result.page(at: 0)?.string?.contains("1. Question 3") == true, "worksheet preserves the chosen question order")
+        check(result.page(at: 5)?.string?.contains("Paper B") == true, "worksheet labels the other source paper")
+        check(result.page(at: 1)?.string?.contains("working space") == true, "working page follows the first question")
+        check(near(result.page(at: 0)!.bounds(for: .mediaBox).width, 595), "worksheet is writable A4 paper")
+        check(try Data(contentsOf: a) == data, "assembling questions leaves the original paper unchanged")
+        let noWorking = try TopicalQuestions.pdf(questions: selected, sources: sources, title: "Practice", answerPages: false)
+        check(PDFDocument(data: noWorking)?.pageCount == 4, "optional working pages can be turned off")
+        do {
+            _ = try TopicalQuestions.pdf(questions: selected, sources: [first.id: a], title: "Practice", answerPages: false)
+            check(false, "missing source rejects the entire worksheet")
+        } catch { check(true, "missing source rejects the entire worksheet") }
+        var invalid = otherQuestion
+        invalid.portions = [QuestionPortion(page: 0, top: 0.8, bottom: 0.2)]
+        do {
+            _ = try TopicalQuestions.pdf(questions: [invalid], sources: sources, title: "Practice", answerPages: false)
+            check(false, "an inverted crop is rejected")
+        } catch { check(true, "an inverted crop is rejected") }
+
+        // Image-only papers still support manually selected regions; rotation is respected.
+        let scanData = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
+            context.beginPage()
+            context.cgContext.setFillColor(UIColor.blue.cgColor)
+            context.cgContext.fill(CGRect(x: 50, y: 100, width: 150, height: 150))
+        }
+        let scan = PDFDocument(data: scanData)!
+        scan.page(at: 0)!.rotation = 90
+        check(TopicalQuestions.detect(in: scan, note: other).isEmpty, "scans fall back to manual selection")
+        let scannedURL = dir.appendingPathComponent("scan.pdf")
+        check(scan.write(to: scannedURL), "rotated scan fixture writes")
+        let manual = TopicalQuestion(id: "manual", noteID: other.id, paperTitle: "Scan", label: "My question",
+                                     portions: [QuestionPortion(page: 0, top: 0.1, bottom: 0.9)])
+        let manualData = try TopicalQuestions.pdf(questions: [manual], sources: [other.id: scannedURL], title: "Scan practice", answerPages: false)
+        check(PDFDocument(data: manualData)?.pageCount == 1, "manual cropping accepts image-only and rotated pages")
+    } catch { check(false, "topical worksheet: \(error)") }
+}
+
+// MARK: - Energy policy and subject ordering
+
+func checkEnergyAndOrdering() {
+    for active in [false, true] {
+        for lowPower in [false, true] {
+            for hot in [false, true] {
+                for writing in [false, true] {
+                    let state = EnergyState(isActive: active, lowPower: lowPower, hot: hot, writing: writing)
+                    if !active {
+                        check(!state.allowsRecognition(urgent: false) && !state.allowsRecognition(urgent: true), "no OCR when the app is inactive")
+                    } else if lowPower || hot || writing {
+                        check(!state.allowsAutomaticWork && state.allowsRecognition(urgent: true), "deferred maintenance still permits an explicit foreground search")
+                    } else {
+                        check(state.allowsAutomaticWork, "maintenance resumes when active, cool and not writing")
+                    }
+                }
+            }
+        }
+    }
+    let divider = UUID(), otherDivider = UUID()
+    let a = Folder(id: UUID(), name: "A", colorIndex: 0, dividerID: divider)
+    let other = Folder(id: UUID(), name: "Other", colorIndex: 1, dividerID: otherDivider)
+    let b = Folder(id: UUID(), name: "B", colorIndex: 2, dividerID: divider)
+    let c = Folder(id: UUID(), name: "C", colorIndex: 3, dividerID: divider)
+    let original = [a, other, b, c]
+    let handles = SubjectOrdering.reordering(original, in: divider, from: IndexSet(integer: 0), to: 3)
+    check(handles.map(\.name) == ["B", "Other", "C", "A"], "reorder handles move to the final slot while preserving another divider's position")
+    let handleMulti = SubjectOrdering.reordering(original, in: divider, from: IndexSet([0, 2]), to: 3)
+    check(handleMulti.filter { $0.dividerID == divider }.map(\.name) == ["B", "A", "C"], "reorder handles support multiple selected offsets")
+    let above = SubjectOrdering.moving(original, ids: [c.id], into: divider, before: a.id)
+    check(above.filter { $0.dividerID == divider }.map(\.name) == ["C", "A", "B"], "subjects reorder within their divider")
+    check(above.filter { $0.dividerID == otherDivider } == [other], "reordering preserves other dividers")
+    let bottom = SubjectOrdering.moving(above, ids: [c.id], into: divider)
+    check(bottom.filter { $0.dividerID == divider }.map(\.name) == ["A", "B", "C"], "subjects can move to the bottom")
+    let across = SubjectOrdering.moving(original, ids: [other.id], into: divider, before: b.id)
+    check(across.filter { $0.dividerID == divider }.map(\.name) == ["A", "Other", "B", "C"], "cross-divider drops use the requested insertion position")
+    let multi = SubjectOrdering.moving(original, ids: [c.id, a.id, a.id], into: otherDivider, before: other.id)
+    check(multi.filter { $0.dividerID == otherDivider }.map(\.name) == ["A", "C", "Other"], "multiple subjects keep their relative order without duplicates")
+    check(SubjectOrdering.moving(original, ids: [a.id], into: divider, before: a.id) == original, "dropping a subject on itself is harmless")
+    do {
+        let data = try NoteJSON.encoder.encode(across)
+        check(try NoteJSON.decoder.decode([Folder].self, from: data) == across, "subject order survives saving and reloading")
+    } catch { check(false, "subject order roundtrip: \(error)") }
+}
+
 // MARK: - Run
 
 let started = Date()
@@ -678,6 +817,10 @@ print("\n== past papers")
 checkPastPapers()
 print("\n== marks")
 checkMarks()
+print("\n== topical questions")
+checkTopicalQuestions()
+print("\n== energy and subject ordering")
+checkEnergyAndOrdering()
 if let folder = paperFolder {
     print("\n== real papers")
     checkRealPapers(folder)

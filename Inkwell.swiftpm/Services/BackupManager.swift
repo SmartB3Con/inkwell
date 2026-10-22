@@ -30,6 +30,8 @@ final class BackupManager: ObservableObject {
     }
 
     private let queue = DispatchQueue(label: "inkwell.backup", qos: .utility)
+    private var pendingAutomatic = false
+    private var energyObserver: NSObjectProtocol?
     /// The library, reloaded after a restore.
     weak var library: NoteStore?
 
@@ -42,6 +44,29 @@ final class BackupManager: ObservableObject {
         automatic = UserDefaults.standard.object(forKey: Keys.automatic) as? Bool ?? true
         lastBackup = UserDefaults.standard.object(forKey: Keys.last) as? Date
         folderName = resolveFolder()?.lastPathComponent
+        _ = EnergyPolicy.shared
+        energyObserver = NotificationCenter.default.addObserver(forName: EnergyPolicy.didChange, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self, self.pendingAutomatic, EnergyPolicy.shared.snapshot.allowsAutomaticWork else { return }
+            self.backUp()
+        }
+    }
+
+    deinit {
+        if let energyObserver = energyObserver { NotificationCenter.default.removeObserver(energyObserver) }
+    }
+
+    private final class Cancellation {
+        private let lock = NSLock()
+        private var cancelled = false
+        private let respectsPower: Bool
+        init(respectsPower: Bool) { self.respectsPower = respectsPower }
+        func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+        var isCancelled: Bool {
+            lock.lock()
+            let expired = cancelled
+            lock.unlock()
+            return expired || (respectsPower && EnergyPolicy.shared.snapshot.reduceEffects)
+        }
     }
 
     var isConfigured: Bool { folderName != nil }
@@ -88,15 +113,22 @@ final class BackupManager: ObservableObject {
     /// "automatically" switch (the Back Up Now button).
     func backUp(force: Bool = false) {
         guard force || automatic, !isWorking, let folder = resolveFolder() else { return }
+        if !force, EnergyPolicy.shared.snapshot.reduceEffects {
+            pendingAutomatic = true
+            return
+        }
+        pendingAutomatic = false
         isWorking = true
+        let cancellation = Cancellation(respectsPower: !force)
         var task = UIBackgroundTaskIdentifier.invalid
         task = UIApplication.shared.beginBackgroundTask(withName: "Inkwell backup") {
+            cancellation.cancel()
             UIApplication.shared.endBackgroundTask(task)
             task = .invalid
         }
         let source = Self.libraryRoot
         queue.async {
-            let result = Self.mirror(from: source, into: folder)
+            let result = Self.mirror(from: source, into: folder, cancellation: cancellation)
             DispatchQueue.main.async {
                 self.isWorking = false
                 switch result {
@@ -105,6 +137,7 @@ final class BackupManager: ObservableObject {
                     self.lastBackup = now
                     UserDefaults.standard.set(now, forKey: Keys.last)
                 case .failure(let error):
+                    if !force { self.pendingAutomatic = true }
                     if force { self.message = "Backup failed: \(error.localizedDescription)" }
                 }
                 if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
@@ -127,7 +160,7 @@ final class BackupManager: ObservableObject {
 
     private static let stampName = ".inkwell-backup-stamp"
 
-    private static func mirror(from source: URL, into folder: URL) -> Result<Int, Error> {
+    private static func mirror(from source: URL, into folder: URL, cancellation: Cancellation) -> Result<Int, Error> {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
 
@@ -141,20 +174,23 @@ final class BackupManager: ObservableObject {
                 let notesTarget = target.appendingPathComponent("Notes", isDirectory: true)
                 try fm.createDirectory(at: notesTarget, withIntermediateDirectories: true)
                 for name in ["folders.json", "dividers.json"] {
+                    if cancellation.isCancelled { throw CocoaError(.userCancelled) }
                     let file = source.appendingPathComponent(name)
                     guard fm.fileExists(atPath: file.path) else { continue }
                     let destination = target.appendingPathComponent(name)
+                    if fm.contents(atPath: file.path) == fm.contents(atPath: destination.path) { continue }
                     try? fm.removeItem(at: destination)
                     try fm.copyItem(at: file, to: destination)
                 }
                 let notes = (try? fm.contentsOfDirectory(at: source.appendingPathComponent("Notes", isDirectory: true),
                                                          includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
                 for note in notes where note.hasDirectoryPath {
+                    if cancellation.isCancelled { throw CocoaError(.userCancelled) }
                     guard fm.fileExists(atPath: note.appendingPathComponent("note.json").path) else { continue }
                     let destination = notesTarget.appendingPathComponent(note.lastPathComponent, isDirectory: true)
                     let newest = newestChange(in: note)
                     if newest <= stamp(of: destination) { continue }
-                    try copyNote(note, to: destination, stamp: newest)
+                    try copyNote(note, to: destination, stamp: newest, cancellation: cancellation)
                     copied += 1
                 }
             } catch {
@@ -171,6 +207,8 @@ final class BackupManager: ObservableObject {
         let keys: [URLResourceKey] = [.contentModificationDateKey]
         guard let enumerator = FileManager.default.enumerator(at: note, includingPropertiesForKeys: keys) else { return 0 }
         for case let url as URL in enumerator {
+            // OCR is reconstructable; a refreshed search index alone doesn't require a backup.
+            if url.lastPathComponent == "search.json" { continue }
             if url.lastPathComponent == "versions" {
                 enumerator.skipDescendants()
                 continue
@@ -186,16 +224,18 @@ final class BackupManager: ObservableObject {
         return Double(text) ?? 0
     }
 
-    private static func copyNote(_ note: URL, to destination: URL, stamp: Double) throws {
+    private static func copyNote(_ note: URL, to destination: URL, stamp: Double, cancellation: Cancellation) throws {
         let fm = FileManager.default
         let staging = destination.deletingLastPathComponent()
             .appendingPathComponent(".copying-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         do {
             for item in try fm.contentsOfDirectory(at: note, includingPropertiesForKeys: nil) where item.lastPathComponent != "versions" {
+                if cancellation.isCancelled { throw CocoaError(.userCancelled) }
                 try fm.copyItem(at: item, to: staging.appendingPathComponent(item.lastPathComponent))
             }
             try String(stamp).write(to: staging.appendingPathComponent(stampName), atomically: true, encoding: .utf8)
+            if cancellation.isCancelled { throw CocoaError(.userCancelled) }
             if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
             try fm.moveItem(at: staging, to: destination)
         } catch {

@@ -5,6 +5,7 @@ The full list of your instructions, kept up to date as new ones come in.
 **Status key**
 - ✅ = in the latest build
 - 🔨 = code written, being built and tested now
+- 🛠️ = implemented locally; build and device checks pending
 - ⏳ = to do
 - ℹ️ = answered or not possible (reason given)
 
@@ -68,6 +69,17 @@ The full list of your instructions, kept up to date as new ones come in.
     - Boxes grow as you type. Return on a bullet starts the next one; return on an empty bullet ends the list.
     - A new text box starts with the font, size and colour you used last.
     - Exports, thumbnails and PDFs show the styling.
+
+14c. 🛠️ **Optimise the app for battery as much as practical, backed by research** (22 Oct). Your words: "Optimise the app for battery to the best extent and do research on how to make it optimised".
+    - Researched Apple's [timer guidance](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/MinimizeTimerUse.html), [file I/O guidance](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/MinimizeIO.html), [Low Power Mode guidance](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/LowPowerMode.html) and [WWDC22 battery session](https://developer.apple.com/videos/play/wwdc2022/10083/). Main findings: eliminate unnecessary wakeups, batch file access, stop invisible work, adapt optional work to power/thermal conditions and avoid unnecessary high refresh rates.
+    - The study timer now checks once a second instead of four times. Its display ticker stops when the app is inactive, while its stored timestamps keep the countdown/stopwatch accurate across leaving the app. Timers have scheduling tolerance.
+    - The editor's study tracking and speedrun share one clock. It stops while hidden, during replay, and while the app is inactive; resuming restores study tracking. Speedrun updates refresh its own views instead of publishing a change to the whole editor every second.
+    - The writing gauge stops its timer when its displayed rate reaches zero; its optional updates slow in Low Power Mode/thermal pressure. Replay requests 30 fps normally, 15 while saving power, and pauses on leaving the app. Selection autoscroll requests at most 60/30 fps; live Pencil rendering is untouched.
+    - Automatic search indexing pauses between pages while the app is inactive, during writing (until a two-second pause), in Low Power Mode or under serious/critical thermal pressure. Deferred work resumes from notifications, keeps the latest page snapshots, and avoids rechecking unchanged notes. An explicit foreground search can still request recognition. Vision is told to prefer background processing.
+    - Library study/progress results are cached per note and refreshed when the note/activity changes. Thumbnail caches now have memory budgets, replacing the unlimited page-background cache.
+    - Automatic backups wait during Low Power Mode or overheating, then retry when maintenance is allowed; Back Up Now overrides this. Local autosaving continues normally. Backup jobs stop between files if iOS expires their background time, skip unchanged subject/divider metadata, and don't recopy a whole note just because its reconstructable search index changed.
+    - Status: code and simulator checks for power-state decisions/subject-order persistence are written locally; whitespace checks pass. iOS compilation, simulator execution and actual battery measurements are pending (#40c). No percentage improvement is claimed.
+    - Device verification after the build: compare the previous and new builds with Instruments Energy/Power, CPU, Core Animation and File Activity at the same screen brightness, paper and workload. Check idle reading, continuous writing, a large library scan, speedrun, replay, leaving/reopening the app, Low Power Mode on/off and thermal transitions. Check countdown accuracy, saved study/AFK totals, search completion after deferral and backup recovery.
 
 ## Pages
 15. ✅ **Auto-add pages:** writing on page n of n adds page n+1.
@@ -192,11 +204,23 @@ The full list of your instructions, kept up to date as new ones come in.
     - Deleting a divider keeps what's in it; its subjects and dividers move up one level.
     - Counts and "last touched" include everything inside.
 31d. ✅ **Favourites at the top of a subject** (13 Oct, build e2f16ab). Your words: "and favourited should be at the top of that subject".
-    - In every subject (and All Notes); not in search results.
+    - In every subject; not in search results.
+    - 🛠️ **Don't pin favourites in All Notes** (22 Oct). All Notes now follows the selected sort without moving favourites to the top. Favourites stay pinned inside individual subjects. Implemented locally; awaiting a build.
 31e. ✅ **A ring on each note showing how much of it you've done** (13 Oct, build e2f16ab). Your words: "also on the page of the subjects there should be a like circle showing what percentage of the pages ive touched and there should be indication if something is not changed yet/ not much drawing footprint on it (indicate i havent solved much yet)" and "esp if new".
     - The ring counts pages with writing on them. Labels: New (just arrived, untouched), Not started, Barely started (under a quarter). Tap the ring, or use the ✓ in the note's top bar or the card's menu, to mark it complete: full and green.
     - Your words: "the ring will be green if marked as complete and full, and there should be option to mark as complete, seamless".
 31a. ✅ **"Last touched" date beside every subject and divider**, plus **a calendar** of your study days and what you worked on (6 Oct). Library sidebar → Study Calendar.
+
+31f. 🛠️ **Create topical question documents from multiple past papers** (21 Oct; implemented locally; build/publication authorised 22 Oct). Your words: "make it possible to make topical questions from multiple past papers like i should be able to in the subject click a button and go into past papers and select questions i want that should be added in a new document".
+    - Each subject has a **Topical Questions** button. Browse its imported papers (or all subjects), select questions across papers, preview and adjust crops, then review, reorder or remove selections.
+    - Edexcel whole questions are detected from their printed question numbers and totals, including questions spanning pages. Scans and other layouts have a manual first/last page and crop picker.
+    - Create a named, writable A4 document in the starting subject and open it immediately. Each question keeps its source paper/page label; optional blank working pages go after each question. The original papers are untouched, and Inkwell ink/answers aren't copied.
+    - No paid services or network needed. Simulator regression checks added for question boundaries, continuation pages, cross-paper ordering, working pages, missing sources, invalid crops and rotated scans. These checks and iOS compilation/device checks remain unrun on Windows; GitHub build/publication is now authorised (#40c).
+
+31g. 🛠️ **Properly order subjects inside dividers** (22 Oct). Your words: "should be able to properly oirder subjects inside dividers".
+    - Divider menu > **Reorder Subjects** opens a list with drag handles. The order is saved immediately and survives reopening the app.
+    - Drop one subject onto another to insert it immediately above that subject, including when moving between dividers. Drop on a divider's tab to append to its subjects.
+    - A subject's long-press menu and accessibility actions also offer **Move Up / Move Down**. Other dividers keep their own order. Implemented locally; simulator/build checks remain pending.
 
 ## Getting files in and out
 32. ✅ Import notes (PDF, images, .inkwell) and share notes (PDF, images, .inkwell).
@@ -292,9 +316,10 @@ The full list of your instructions, kept up to date as new ones come in.
 40c. 🔨 **GitHub's free build allowance ran out** (19 Oct). Your words: "ive used up all github actions i think".
     - Right: about 213 Mac minutes this month, which GitHub counts 10× (2,130 of the 2,000 free minutes for a private repo). Old builds' app files also filled 1.9 GB of the 500 MB free storage, which is what stopped build 50 (it compiled, then couldn't save the app).
     - Fixed: builds only run when the app itself changes (not for notes like this file), a newer push cancels an older build, and the app goes on one "Latest build" release that each build replaces, instead of a new 50 MB copy kept for a month.
-    - You chose to **wait for the monthly reset** and keep the repo private (other options were: make it public, or build in Swift Playgrounds on the iPad).
-    - Until then, nothing is pushed in a way that starts a build. After the reset: one build (by hand) with everything since, published to the SideStore source.
+    - Initially chose to **wait for the monthly reset** and keep the repo private. **Superseded on 22 Oct:** you explicitly authorised making the repo public, compiling the pending changes and updating the existing GitHub Gist source so SideStore can install the update.
+    - Current instruction (22 Oct): "make it public and compile it and update it to the github gists link so i can update". The build pause is lifted. Visibility change, push, compilation/checks and publication are being prepared; GitHub authentication is currently required before remote operations can proceed.
     - Build 50 (per-page speedrun, 24c) already compiled fine; only saving the app file failed.
+    - ℹ️ **Asked whether the repo can be unlisted to use Actions** (22 Oct). GitHub has no unlisted repository setting. Standard GitHub-hosted Actions runners are free for public repos. After explaining that public exposes the code/history, you explicitly chose public and authorised the build/publication above. Keep the existing Gist source URL for SideStore.
 40a. ℹ️ **Selling it on the App Store for about $5/year** (asked, not started).
     - Blockers:
       - The ChatGPT web-view pane (OpenAI's terms and App Review rule 5.2.2).

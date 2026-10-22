@@ -19,7 +19,19 @@ final class ThumbnailStore: ObservableObject {
 
     private let queue = DispatchQueue(label: "inkwell.thumbnails", qos: .utility)
     private let cache = NSCache<NSString, UIImage>()
-    private var backgrounds: [String: UIImage] = [:]
+    private let backgrounds = NSCache<NSString, UIImage>()
+    private var backgroundRevisions: [UUID: Int] = [:]
+
+    init() {
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 48
+        backgrounds.totalCostLimit = 16 * 1024 * 1024
+        backgrounds.countLimit = 24
+    }
+
+    private static func cost(_ image: UIImage) -> Int {
+        image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+    }
 
     func revision(_ id: UUID) -> Int {
         revisions[id] ?? 0
@@ -32,8 +44,7 @@ final class ThumbnailStore: ObservableObject {
 
     /// The page background (paper, PDF, images, text boxes) changed.
     func pageChanged(_ id: UUID) {
-        let prefix = id.uuidString
-        backgrounds = backgrounds.filter { !$0.key.hasPrefix(prefix) }
+        backgroundRevisions[id, default: 0] += 1
         revisions[id, default: 0] += 1
     }
 
@@ -49,9 +60,9 @@ final class ThumbnailStore: ObservableObject {
             return
         }
 
-        let backgroundKey = "\(pageID.uuidString)-\(Int(width))"
+        let backgroundKey = "\(pageID.uuidString)-\(backgroundRevisions[pageID] ?? 0)-\(Int(width))" as NSString
         let background: UIImage
-        if let existing = backgrounds[backgroundKey] {
+        if let existing = backgrounds.object(forKey: backgroundKey) {
             background = existing
         } else {
             background = NoteExporter.thumbnail(
@@ -61,7 +72,7 @@ final class ThumbnailStore: ObservableObject {
                 paths: session.paths,
                 width: width
             )
-            backgrounds[backgroundKey] = background
+            backgrounds.setObject(background, forKey: backgroundKey, cost: Self.cost(background))
         }
 
         let strokes = inputs.strokes
@@ -76,7 +87,7 @@ final class ThumbnailStore: ObservableObject {
                 InkGeometry.draw(strokes, in: ctx.cgContext)
             }
             DispatchQueue.main.async {
-                self.cache.setObject(image, forKey: key)
+                self.cache.setObject(image, forKey: key, cost: Self.cost(image))
                 completion(image)
             }
         }

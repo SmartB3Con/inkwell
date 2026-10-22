@@ -29,6 +29,7 @@ final class StudyTimer: ObservableObject {
     private var accumulated: TimeInterval = 0
     private var ticker: Timer?
     private var restoring = false
+    private var observers: [NSObjectProtocol] = []
 
     private static let storageKey = "Inkwell.StudyTimer.v1"
 
@@ -50,6 +51,16 @@ final class StudyTimer: ObservableObject {
     var currentLap: TimeInterval { max(0, elapsed - (laps.last ?? 0)) }
 
     init() {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.ticker?.invalidate()
+            self?.ticker = nil
+        })
+        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self, self.isRunning else { return }
+            self.tick() // elapsed time comes from dates, including time spent outside the app
+            if self.isRunning { self.startTicker() }
+        })
         guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
         restoring = true
@@ -70,6 +81,11 @@ final class StudyTimer: ObservableObject {
         }
     }
 
+    deinit {
+        ticker?.invalidate()
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
     func start() {
         if startedAt == nil { startedAt = Date() }
         resumedAt = Date()
@@ -83,6 +99,7 @@ final class StudyTimer: ObservableObject {
         bank()
         isRunning = false
         ticker?.invalidate()
+        ticker = nil
         persist()
     }
 
@@ -119,7 +136,10 @@ final class StudyTimer: ObservableObject {
 
     private func startTicker() {
         ticker?.invalidate()
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        ticker = nil
+        guard UIApplication.shared.applicationState != .background else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        timer.tolerance = 0.1
         RunLoop.main.add(timer, forMode: .common)
         ticker = timer
     }
@@ -133,6 +153,7 @@ final class StudyTimer: ObservableObject {
             elapsed = duration
             isRunning = false
             ticker?.invalidate()
+            ticker = nil
             finished = true
             persist()
             AudioServicesPlaySystemSound(1005)

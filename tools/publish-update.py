@@ -1,7 +1,7 @@
 """Publishes an Inkwell build to its SideStore source, so SideStore shows an Update button.
 
-The source is a secret GitHub Gist (tools/update-source.json says which): an unlisted link
-that only works if you have it. Each run replaces what's in it with this build: Inkwell.ipa,
+The source is the existing GitHub Gist (tools/update-source.json says which). Its URL stays
+the same across updates. Each run replaces what's in it with this build: Inkwell.ipa,
 the app icon, and source.json (the list SideStore reads).
 
     python tools/publish-update.py Inkwell.ipa "What's new in this build"
@@ -91,10 +91,11 @@ def main():
 
     work = tempfile.mkdtemp(prefix='inkwell-source-')
     try:
-        run('gh', 'auth', 'setup-git')   # git signs in to gist.github.com with the gh login
         run('git', 'init', '-q', work)
         run('git', 'config', 'user.name', 'Inkwell builds', cwd=work)
         run('git', 'config', 'user.email', 'builds@inkwell.invalid', cwd=work)
+        # Only configure this temporary checkout; publishing mustn't rewrite global Git settings.
+        run('git', 'config', 'credential.https://gist.github.com.helper', '!gh auth git-credential', cwd=work)
         run('git', 'remote', 'add', 'origin', f'https://gist.github.com/{gist}.git', cwd=work)
         heads = run('git', 'ls-remote', '--symref', 'origin', 'HEAD', cwd=work)
         branch = re.search(r'ref: refs/heads/(\S+)\s+HEAD', heads).group(1)

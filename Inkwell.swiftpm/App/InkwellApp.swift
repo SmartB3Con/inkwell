@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct InkwellApp: App {
+    // Start lifecycle/power observations on main before any background workers are created.
+    private let energy = EnergyPolicy.shared
     @StateObject private var store = NoteStore()
     @Environment(\.scenePhase) private var scenePhase
 

@@ -8,8 +8,15 @@ import PDFKit
 struct SpeedrunBarItem: View {
     @ObservedObject var session: NoteSession
     @ObservedObject var chrome: EditorChrome
+    @ObservedObject private var activity: ActivityStore
     @State private var showSetup = false
     @State private var confirmUnlock = false
+
+    init(session: NoteSession, chrome: EditorChrome) {
+        self.session = session
+        self.chrome = chrome
+        self.activity = session.activity
+    }
 
     var body: some View {
         if let run = session.meta.speedrun {
@@ -248,6 +255,12 @@ struct SpeedrunSetupView: View {
 /// While a speedrun is on: each page's time, and which are vaulted.
 struct SpeedrunStatusView: View {
     @ObservedObject var session: NoteSession
+    @ObservedObject private var activity: ActivityStore
+
+    init(session: NoteSession) {
+        self.session = session
+        self.activity = session.activity
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

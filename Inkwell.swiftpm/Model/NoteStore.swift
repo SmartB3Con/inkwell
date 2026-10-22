@@ -45,6 +45,16 @@ final class NoteStore: ObservableObject {
     private let foldersURL: URL
     private let dividersURL: URL
     private let thumbCache = NSCache<NSString, UIImage>()
+    private let statsQueue = DispatchQueue(label: "inkwell.library.stats", qos: .utility)
+    private var statsGeneration = 0
+    // Accessed only on statsQueue. Reopening the library needn't reread every ink file.
+    private struct CachedStats {
+        let meta: NoteMeta
+        let activityDate: Date?
+        let summary: StudySummary
+        let progress: NoteProgress
+    }
+    private var statsCache: [UUID: CachedStats] = [:]
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -79,7 +89,7 @@ final class NoteStore: ObservableObject {
         tidyLibrary()
         corpusCache = [:]
         thumbCache.removeAllObjects()
-        refreshStudyStats()
+        refreshStudyStats(invalidate: true)
         indexLibraryInBackground()
     }
 
@@ -239,6 +249,34 @@ final class NoteStore: ObservableObject {
         return meta
     }
 
+    /// A locally assembled worksheet: save all files before publishing it to the library.
+    /// It isn't a fresh blank note, so closing it without writing must never delete it.
+    func createTopicalDocument(data: Data, title: String, folderID: UUID) throws -> NoteMeta {
+        guard let document = PDFDocument(data: data), document.pageCount > 0 else {
+            throw TopicalQuestions.Failure.invalidSelection
+        }
+        let id = UUID()
+        let target = paths(for: id)
+        let now = Date()
+        let meta = NoteMeta(id: id, title: title, createdAt: now, modifiedAt: now,
+                            folderID: folderID, isFavorite: false, paperStyle: .blank,
+                            paperColor: .white, pageSize: .a4,
+                            pages: (0..<document.pageCount).map { _ in PageInfo(id: UUID(), kind: .imported) },
+                            objects: [], tag: NoteTag(kind: .worksheet))
+        do {
+            try FileManager.default.createDirectory(at: target.dir, withIntermediateDirectories: true)
+            try data.write(to: target.pdf, options: .atomic)
+            try NoteJSON.encoder.encode(meta).write(to: target.meta, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: target.dir)
+            throw error
+        }
+        publish(meta)
+        regenerateThumbnail(for: meta)
+        SearchIndexer.shared.indexFromDisk(meta: meta, paths: target)
+        return meta
+    }
+
     func delete(_ id: UUID) {
         try? FileManager.default.removeItem(at: paths(for: id).dir)
         BackupManager.shared.noteDeleted(id)
@@ -343,8 +381,31 @@ final class NoteStore: ObservableObject {
     }
 
     func moveFolder(_ id: UUID, toDivider dividerID: UUID?) {
-        guard let index = folders.firstIndex(where: { $0.id == id }) else { return }
-        folders[index].dividerID = dividerID
+        guard let folder = folders.first(where: { $0.id == id }), folder.dividerID != dividerID else { return }
+        placeFolders([id], in: dividerID)
+    }
+
+    func placeFolders(_ ids: [UUID], in dividerID: UUID?, before target: UUID? = nil) {
+        guard dividerID == nil || dividers.contains(where: { $0.id == dividerID }) else { return }
+        let ordered = SubjectOrdering.moving(folders, ids: ids, into: dividerID, before: target)
+        guard ordered != folders else { return }
+        folders = ordered
+        persistFolders()
+    }
+
+    func moveFolder(_ id: UUID, by offset: Int) {
+        guard let folder = folders.first(where: { $0.id == id }) else { return }
+        let siblings = folders(in: folder.dividerID)
+        guard let index = siblings.firstIndex(where: { $0.id == id }), siblings.indices.contains(index + offset) else { return }
+        let target = offset < 0 ? siblings[index + offset].id
+            : (siblings.indices.contains(index + offset + 1) ? siblings[index + offset + 1].id : nil)
+        placeFolders([id], in: folder.dividerID, before: target)
+    }
+
+    func reorderFolders(in dividerID: UUID?, from offsets: IndexSet, to destination: Int) {
+        let ordered = SubjectOrdering.reordering(folders, in: dividerID, from: offsets, to: destination)
+        guard ordered != folders else { return }
+        folders = ordered
         persistFolders()
     }
 
@@ -1549,18 +1610,34 @@ final class NoteStore: ObservableObject {
 
     // MARK: Study time
 
-    func refreshStudyStats() {
+    func refreshStudyStats(invalidate: Bool = false) {
+        statsGeneration += 1
+        let generation = statsGeneration
         let items = notes.map { ($0, paths(for: $0.id)) }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        statsQueue.async { [weak self] in
+            guard let self = self else { return }
+            if invalidate { self.statsCache.removeAll() }
+            let kept = Set(items.map { $0.0.id })
+            self.statsCache = self.statsCache.filter { kept.contains($0.key) }
             var result: [UUID: StudySummary] = [:]
             var written: [UUID: NoteProgress] = [:]
             for (meta, paths) in items {
-                result[meta.id] = ActivityStore.summary(paths: paths)
-                written[meta.id] = Self.progress(of: meta, paths: paths)
+                let date = (try? ActivityStore.url(for: paths).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                if let cached = self.statsCache[meta.id], cached.meta == meta, cached.activityDate == date {
+                    result[meta.id] = cached.summary
+                    written[meta.id] = cached.progress
+                } else {
+                    let summary = ActivityStore.summary(paths: paths)
+                    let progress = Self.progress(of: meta, paths: paths)
+                    result[meta.id] = summary
+                    written[meta.id] = progress
+                    self.statsCache[meta.id] = CachedStats(meta: meta, activityDate: date, summary: summary, progress: progress)
+                }
             }
             DispatchQueue.main.async {
-                self?.study = result
-                if self?.progress != written { self?.progress = written }
+                guard self.statsGeneration == generation else { return }
+                if self.study != result { self.study = result }
+                if self.progress != written { self.progress = written }
             }
         }
     }
@@ -1608,9 +1685,9 @@ final class NoteStore: ObservableObject {
 
     /// Reads the handwriting in every note that isn't indexed yet, quietly in the background.
     /// Notes that are already up to date are skipped in a few milliseconds.
-    func indexLibraryInBackground() {
+    func indexLibraryInBackground(urgent: Bool = false) {
         for meta in notes.sorted(by: { $0.modifiedAt > $1.modifiedAt }) where meta.id != openNoteID {
-            SearchIndexer.shared.indexFromDisk(meta: meta, paths: paths(for: meta.id))
+            SearchIndexer.shared.indexFromDisk(meta: meta, paths: paths(for: meta.id), urgent: urgent)
         }
     }
 

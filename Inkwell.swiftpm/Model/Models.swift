@@ -469,6 +469,38 @@ struct Folder: Codable, Identifiable, Equatable {
     var dividerID: UUID?
 }
 
+/// The persisted folder array is also the display order; no migration or new sort field.
+enum SubjectOrdering {
+    static func reordering(_ folders: [Folder], in dividerID: UUID?, from offsets: IndexSet, to destination: Int) -> [Folder] {
+        let positions = folders.indices.filter { folders[$0].dividerID == dividerID }
+        let siblings = positions.map { folders[$0] }
+        guard !offsets.isEmpty, offsets.allSatisfy({ siblings.indices.contains($0) }),
+              (0...siblings.count).contains(destination) else { return folders }
+        let moved = offsets.map { siblings[$0] }
+        var reordered = siblings.enumerated().filter { !offsets.contains($0.offset) }.map { $0.element }
+        let insertion = destination - offsets.filter { $0 < destination }.count
+        reordered.insert(contentsOf: moved, at: insertion)
+        var result = folders
+        for (position, folder) in zip(positions, reordered) { result[position] = folder }
+        return result
+    }
+
+    static func moving(_ folders: [Folder], ids: [UUID], into dividerID: UUID?, before target: UUID? = nil) -> [Folder] {
+        let selected = Set(ids)
+        let moving = folders.filter { selected.contains($0.id) }.map { folder -> Folder in
+            var moved = folder
+            moved.dividerID = dividerID
+            return moved
+        }
+        guard !moving.isEmpty, target.map({ !selected.contains($0) }) ?? true else { return folders }
+        var remaining = folders.filter { !selected.contains($0.id) }
+        let position = target.flatMap { id in remaining.firstIndex { $0.id == id && $0.dividerID == dividerID } }
+            ?? remaining.lastIndex(where: { $0.dividerID == dividerID }).map { $0 + 1 } ?? remaining.endIndex
+        remaining.insert(contentsOf: moving, at: position)
+        return remaining
+    }
+}
+
 /// A Notability-style divider: a collapsible group of subjects (and other dividers).
 struct SubjectDivider: Codable, Identifiable, Equatable {
     var id: UUID

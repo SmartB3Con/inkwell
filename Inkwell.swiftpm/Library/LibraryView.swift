@@ -67,6 +67,9 @@ struct LibraryView: View {
     @State private var showCalendar = false
     @State private var showNotability = false
     @State private var infoNote: NoteMeta?
+    @State private var topicalSubject: Folder?
+    @State private var openAfterTopical: UUID?
+    @State private var orderingDivider: SubjectDivider?
     /// "Open Note" in the import sheet: opens once the sheet has gone.
     @State private var openAfterReview: UUID?
 
@@ -129,8 +132,8 @@ struct LibraryView: View {
             // "Note 2" before "Note 10".
             list.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         }
-        // Favourites come first (except in search results, which go by how well they match).
-        if query.isEmpty {
+        // Favourites are pinned inside a subject. All Notes follows the selected sort exactly.
+        if query.isEmpty, filter != .all {
             list = list.filter { $0.isFavorite } + list.filter { !$0.isFavorite }
         }
         return list
@@ -202,6 +205,12 @@ struct LibraryView: View {
                 BackupManager.shared.backUp()
             }
         }
+        .task(id: search) {
+            guard !SearchQuery(search).isEmpty else { return }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            store.indexLibraryInBackground(urgent: true)
+        }
         .modifier(LibraryTimerAlert(timer: StudyTimer.shared, active: openNote == nil))
         .sheet(isPresented: $showCalendar) {
             StudyCalendarView(store: store) { id in openNote = OpenNote(id: id) }
@@ -223,6 +232,20 @@ struct LibraryView: View {
         }
         .sheet(item: $infoNote) { note in
             LibraryNoteInfo(note: note, store: store)
+        }
+        .sheet(item: $orderingDivider) { divider in
+            SubjectOrderView(store: store, divider: divider)
+        }
+        .sheet(item: $topicalSubject, onDismiss: {
+            if let id = openAfterTopical {
+                openAfterTopical = nil
+                openNote = OpenNote(id: id)
+            }
+        }) { subject in
+            TopicalQuestionsView(store: store, subject: subject) { id in
+                openAfterTopical = id
+                topicalSubject = nil
+            }
         }
         .overlay(alignment: .top) {
             BannerView(store: store)
@@ -628,6 +651,11 @@ struct LibraryView: View {
 
                 Menu {
                     Button {
+                        orderingDivider = divider
+                    } label: {
+                        Label("Reorder Subjects", systemImage: "arrow.up.arrow.down")
+                    }
+                    Button {
                         promptText = ""
                         prompt = .newFolder(divider.id)
                     } label: {
@@ -736,7 +764,7 @@ struct LibraryView: View {
             return !store.divider(target, isInside: dragged)
         }
         guard !subjects.isEmpty || !inner.isEmpty else { return false }
-        subjects.forEach { store.moveFolder($0, toDivider: dividerID) }
+        if !subjects.isEmpty { store.placeFolders(subjects, in: dividerID) }
         inner.forEach { store.moveDivider($0, into: dividerID) }
         if let id = dividerID, store.dividers.first(where: { $0.id == id })?.isCollapsed == true {
             store.toggleDivider(id)
@@ -793,6 +821,11 @@ struct LibraryView: View {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .stroke(targeted ? color : Color.clear, lineWidth: 1.5)
             )
+            .overlay(alignment: .top) {
+                if targeted {
+                    Capsule().fill(color).frame(height: 3).padding(.horizontal, 8)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -808,7 +841,7 @@ struct LibraryView: View {
             .frame(height: 44)
             .background(Capsule().fill(Color(red: 0.13, green: 0.13, blue: 0.2)))
         }
-        // Notes dropped here move into the subject; a subject dropped here joins this subject's divider.
+        // Notes enter this subject; subjects are inserted immediately above it in its divider.
         .dropDestination(for: String.self) { items, _ in
             let notes = noteIDs(items)
             if !notes.isEmpty {
@@ -818,11 +851,20 @@ struct LibraryView: View {
             }
             let subjects = subjectIDs(items).filter { $0 != folder.id }
             guard !subjects.isEmpty else { return false }
-            subjects.forEach { store.moveFolder($0, toDivider: folder.dividerID) }
+            store.placeFolders(subjects, in: folder.dividerID, before: folder.id)
             haptic()
             return true
         } isTargeted: { setDropTarget(key, $0) }
         .contextMenu {
+            Button {
+                store.moveFolder(folder.id, by: -1)
+            } label: { Label("Move Up", systemImage: "arrow.up") }
+            .disabled(store.folders(in: folder.dividerID).first?.id == folder.id)
+            Button {
+                store.moveFolder(folder.id, by: 1)
+            } label: { Label("Move Down", systemImage: "arrow.down") }
+            .disabled(store.folders(in: folder.dividerID).last?.id == folder.id)
+            Divider()
             Button {
                 promptText = folder.name
                 prompt = .renameFolder(folder.id)
@@ -864,6 +906,8 @@ struct LibraryView: View {
                 Label("Delete Subject (keeps notes)", systemImage: "trash")
             }
         }
+        .accessibilityAction(named: Text("Move Up")) { store.moveFolder(folder.id, by: -1) }
+        .accessibilityAction(named: Text("Move Down")) { store.moveFolder(folder.id, by: 1) }
     }
 
     private func countBadge(_ count: Int, highlighted: Bool) -> some View {
@@ -990,6 +1034,19 @@ struct LibraryView: View {
             }
 
             searchField
+            if let subject = currentFolder {
+                Button {
+                    topicalSubject = subject
+                } label: {
+                    Label("Topical Questions", systemImage: "text.badge.plus")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(Theme.accent.opacity(0.1), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(Theme.accent)
+            }
         }
         .padding(.horizontal, sizeClass == .compact ? 8 : 24)
         .padding(.top, 16)

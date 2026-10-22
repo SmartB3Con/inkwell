@@ -181,6 +181,7 @@ struct NoteEditorView: View {
         }
         // Also fires when a full-screen replay covers the note, so this only pauses and saves;
         // closing (and removing an untouched new note) happens on the Library button.
+        .onAppear { session.resume() }
         .onDisappear { session.suspend() }
     }
 

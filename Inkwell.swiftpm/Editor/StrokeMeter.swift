@@ -25,6 +25,7 @@ final class StrokeMeter: ObservableObject {
     private var level = 0.0
     private var lastUpdate = Date().timeIntervalSinceReferenceDate
     private var timer: Timer?
+    private var tickerInterval = 0.25
 
     deinit {
         timer?.invalidate()
@@ -36,8 +37,12 @@ final class StrokeMeter: ObservableObject {
         fade(to: now)
         level += Double(count)
         publish()
-        guard timer == nil else { return }
-        let ticker = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        let interval = EnergyPolicy.shared.snapshot.reduceEffects ? 0.5 : 0.25
+        guard timer == nil || tickerInterval != interval else { return }
+        timer?.invalidate()
+        tickerInterval = interval
+        let ticker = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.tick() }
+        ticker.tolerance = interval * 0.2
         RunLoop.main.add(ticker, forMode: .common)
         timer = ticker
     }
@@ -45,12 +50,15 @@ final class StrokeMeter: ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
+        level = 0
+        if perSecond != 0 { perSecond = 0 }
     }
 
     private func tick() {
         fade(to: Date().timeIntervalSinceReferenceDate)
         publish()
-        if level < 0.02 {
+        // Once the rounded display is zero there is no remaining visible decay to animate.
+        if perSecond == 0 {
             level = 0
             publish()
             stop()
@@ -149,6 +157,7 @@ final class StrokeMeter: ObservableObject {
 /// A speedometer for writing pace: green with the needle on the left when slow, yellow in the
 /// middle, red with the needle over on the right when you're writing flat out.
 struct StrokeGauge: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Strokes a second.
     let rate: Double
     var size: CGFloat = 36
@@ -164,7 +173,7 @@ struct StrokeGauge: View {
             GaugeArc(start: fast, end: 1).stroke(StrokeMeter.red, style: StrokeStyle(lineWidth: line, lineCap: .round))
             GaugeNeedle(value: min(1, rate / StrokeMeter.scale))
                 .stroke(Color.primary, style: StrokeStyle(lineWidth: max(1.5, line * 0.55), lineCap: .round))
-                .animation(.spring(response: 0.45, dampingFraction: 0.7), value: rate)
+                .animation(reduceMotion || EnergyPolicy.shared.snapshot.reduceEffects ? nil : .spring(response: 0.45, dampingFraction: 0.7), value: rate)
             GaugeHub()
                 .fill(Color.primary)
                 .frame(width: line * 1.8, height: line * 1.8)

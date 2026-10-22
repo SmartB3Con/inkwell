@@ -37,6 +37,7 @@ final class ReplayPlayer: NSObject, ObservableObject {
     private static let pickupPause: Double = 2.5    // seconds the "picked up again" card shows
     private var link: CADisplayLink?
     private var lastTick: CFTimeInterval = 0
+    private var observers: [NSObjectProtocol] = []
 
     init(session: NoteSession, pageID: UUID) {
         let events = session.historyEvents(for: pageID).sorted { $0.time < $1.time }
@@ -84,10 +85,14 @@ final class ReplayPlayer: NSObject, ObservableObject {
             background = nil
         }
         super.init()
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.pause() })
+        observers.append(center.addObserver(forName: EnergyPolicy.didChange, object: nil, queue: .main) { [weak self] _ in self?.configureFrameRate() })
     }
 
     deinit {
         link?.invalidate()
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
     // MARK: Playback
@@ -102,8 +107,14 @@ final class ReplayPlayer: NSObject, ObservableObject {
         lastTick = 0
         link?.invalidate()
         let displayLink = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        displayLink.add(to: .main, forMode: .common)
         link = displayLink
+        configureFrameRate()
+        displayLink.add(to: .main, forMode: .common)
+    }
+
+    private func configureFrameRate() {
+        let rate: Float = EnergyPolicy.shared.snapshot.reduceEffects ? 15 : 30
+        link?.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: rate, preferred: rate)
     }
 
     func pause() {
