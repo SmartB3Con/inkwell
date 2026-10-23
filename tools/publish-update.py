@@ -84,6 +84,9 @@ def main():
     with open(CONFIG, encoding='utf-8') as file:
         config = json.load(file)
     gist, owner = config['gist'], config['owner']
+    login = run('gh', 'api', 'user', '--jq', '.login')
+    if login.lower() != owner.lower():
+        sys.exit(f'The source belongs to {owner}, but GitHub is signed in as {login}. No Gist was changed.')
     raw = f'https://gist.githubusercontent.com/{owner}/{gist}/raw'
     info = app_info(ipa)
     if info['CFBundleShortVersionString'] == '3.0':
@@ -95,7 +98,8 @@ def main():
         run('git', 'config', 'user.name', 'Inkwell builds', cwd=work)
         run('git', 'config', 'user.email', 'builds@inkwell.invalid', cwd=work)
         # Only configure this temporary checkout; publishing mustn't rewrite global Git settings.
-        run('git', 'config', 'credential.https://gist.github.com.helper', '!gh auth git-credential', cwd=work)
+        run('git', 'config', 'credential.https://gist.github.com.helper', '', cwd=work)
+        run('git', 'config', '--add', 'credential.https://gist.github.com.helper', '!gh auth git-credential', cwd=work)
         run('git', 'remote', 'add', 'origin', f'https://gist.github.com/{gist}.git', cwd=work)
         heads = run('git', 'ls-remote', '--symref', 'origin', 'HEAD', cwd=work)
         branch = re.search(r'ref: refs/heads/(\S+)\s+HEAD', heads).group(1)
@@ -120,6 +124,10 @@ def main():
         run('git', 'commit', '-q', '-m', 'Source for ' + info['CFBundleShortVersionString'], cwd=work)
         run('git', 'push', '-q', '-f', 'origin', branch, cwd=work)
     finally:
+        resolved_work = os.path.realpath(work)
+        if (os.path.dirname(resolved_work) != os.path.realpath(tempfile.gettempdir())
+                or not os.path.basename(resolved_work).startswith('inkwell-source-')):
+            raise RuntimeError('Refusing to remove an unexpected publication checkout: ' + resolved_work)
         shutil.rmtree(work, ignore_errors=True)
 
     print(f'Published Inkwell {info["CFBundleShortVersionString"]} ({info["CFBundleVersion"]}).')

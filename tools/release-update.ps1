@@ -78,7 +78,7 @@ if (!(Test-Path -LiteralPath (Join-Path $Checkout '.git'))) {
 foreach ($program in @('gh', 'git', 'python')) { Get-Command $program -ErrorAction Stop | Out-Null }
 & gh auth status
 if ($LASTEXITCODE -ne 0) {
-    Invoke-Checked -Program gh -Arguments @('auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web', '--scopes', 'repo,workflow')
+    Invoke-Checked -Program gh -Arguments @('auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web', '--scopes', 'repo,workflow,gist')
 }
 
 $dirty = & git -C $Checkout status --porcelain
@@ -141,7 +141,8 @@ print('Verified IPA:', info['CFBundleShortVersionString'])
 Invoke-Checked -Program python -Arguments @('-c', $verify, $ipa, $expected)
 $localIpa = Join-Path $workspace 'Inkwell.ipa'
 Copy-Item -LiteralPath $ipa -Destination $localIpa -Force
+Invoke-Checked -Program python -Arguments @((Join-Path $PSScriptRoot 'publish-update.py'), $localIpa, "Inkwell $expected")
 Write-Host "Built and verified Inkwell $expected in private repository $repo."
 Write-Host "Saved: $localIpa"
-Write-Host 'In SideStore: My Apps > + > select Inkwell.ipa to install over the existing app.'
+Write-Host 'In SideStore: refresh the Inkwell source, then My Apps > Update.'
 Write-Host "Private build: https://github.com/$repo/actions/runs/$($build.databaseId)"

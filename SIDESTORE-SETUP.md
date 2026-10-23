@@ -72,12 +72,12 @@ If you ever see "app no longer available", just open SideStore and tap **Refresh
 ## Good to know
 - **Limits:** free Apple IDs allow **3 sideloaded apps** at once. SideStore and Inkwell use 2 of them.
 - **New versions of Inkwell, in one tap:** add Inkwell's source to SideStore once, then updates show up there.
-  1. SideStore → **Sources** → **+** → paste `https://gist.githubusercontent.com/bond-anant32/5b7edd58e52f80d2a2e60b93878e8ac8/raw/source.json`
+  1. SideStore → **Sources** → **+** → paste `https://gist.githubusercontent.com/SmartB3Con/2e3db10bb675dc614b18160b52364d4f/raw/source.json`
   2. Whenever there's a new build: **My Apps** → **Update** on Inkwell. It installs over the old one and keeps your notes.
-  - Keep using this same source URL after updates. Anyone with it can download the app. You authorised making the Inkwell source repository public on 22 October 2026; this link is documented there. Your personal notes are stored on your iPad and aren't part of the source repository.
+  - If you added the old `bond-anant32` source, remove that source and add this replacement once. Keep using this new URL for future updates. Anyone with it can download the app; the app's source-code repository stays private. Your personal notes are stored on your iPad and aren't part of the download.
   - Each build is put there with `python tools/publish-update.py Inkwell.ipa "what's new"`.
 - **Or by hand:** download the new `Inkwell.ipa`, then in SideStore tap **+** and pick it again. It installs over the old one and keeps your notes.
-  - The latest build is always at github.com/bond-anant32/inkwell → Releases → Latest build.
+  - The private build release is at github.com/SmartB3Con/inkwell → Releases → Latest build (sign-in required). The SideStore source above works without signing in.
 - **After an iPadOS update**, SideStore may say the pairing file is invalid. Plug into the PC and run iloader again (step 6 onwards) to make a fresh one.
 - **Moving notes from the Swift Playgrounds version:**
   1. In Playgrounds, long-press a note → Share → **Inkwell Note** → Save to Files.
