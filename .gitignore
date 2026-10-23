@@ -5,4 +5,5 @@ build/
 Payload/
 *.ipa
 Inkwell.zip
+GitHub-build-failure.log
 .DS_Store

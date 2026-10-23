@@ -10,13 +10,13 @@ $workspace = Split-Path -Parent $PSScriptRoot
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
     & $Program @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Program failed (exit $LASTEXITCODE). Build stopped." }
+    if ($LASTEXITCODE -ne 0) { throw "$Program $($Arguments -join ' ') failed (exit $LASTEXITCODE). Build stopped." }
 }
 
 function Get-CheckedText {
     param([string]$Program, [string[]]$Arguments)
     $lines = & $Program @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Program failed (exit $LASTEXITCODE). No empty response will be processed." }
+    if ($LASTEXITCODE -ne 0) { throw "$Program $($Arguments -join ' ') failed (exit $LASTEXITCODE). No empty response will be processed." }
     $value = [string]::Join("`n", [string[]]@($lines))
     if ([string]::IsNullOrWhiteSpace($value)) { throw "$Program returned an empty response." }
     return $value.Trim()
@@ -32,6 +32,36 @@ function Find-Run {
         Start-Sleep -Seconds 5
     }
     throw "No $Workflow run appeared for $Commit. Build stopped."
+}
+
+function Watch-Run {
+    param($Run, [string]$Workflow)
+    & gh run watch ([string]$Run.databaseId) --repo $repo --exit-status
+    $watchExit = $LASTEXITCODE
+    if ($watchExit -eq 0) { return }
+
+    $report = @("Repository: $repo", "Workflow: $Workflow", "Run: $($Run.databaseId)")
+    # The summary includes annotations when a job cannot start, e.g. a quota limit.
+    # The failed steps include Swift compile errors when the job does start.
+    foreach ($viewArguments in @(
+        @('run', 'view', [string]$Run.databaseId, '--repo', $repo),
+        @('run', 'view', [string]$Run.databaseId, '--repo', $repo, '--log-failed')
+    )) {
+        try {
+            $details = & gh @viewArguments 2>&1
+            $detailsExit = $LASTEXITCODE
+            $report += @($details | ForEach-Object { [string]$_ })
+            if ($detailsExit -ne 0) { $report += "Couldn't retrieve these details (exit $detailsExit)." }
+        } catch {
+            $report += "Couldn't retrieve these details: $($_.Exception.Message)"
+        }
+    }
+    $reportPath = Join-Path $workspace 'GitHub-build-failure.log'
+    $report | Set-Content -LiteralPath $reportPath -Encoding UTF8
+    $report | Select-String -Pattern 'error:|failed|billing|payment|quota|annotation' |
+        Select-Object -First 80 | ForEach-Object { Write-Host $_.Line }
+    Write-Host "Run: https://github.com/$repo/actions/runs/$($Run.databaseId)"
+    throw "$Workflow did not finish successfully (exit $watchExit). Details saved to $reportPath. The existing IPA was not replaced."
 }
 
 if (!(Test-Path -LiteralPath (Join-Path $Checkout '.git'))) {
@@ -83,8 +113,8 @@ Invoke-Checked -Program git -Arguments @('-C', $Checkout, '-c', 'credential.http
 
 $build = Find-Run -Workflow 'build-ipa.yml' -Commit $commit
 $checks = Find-Run -Workflow 'notability-test.yml' -Commit $commit
-Invoke-Checked -Program gh -Arguments @('run', 'watch', [string]$build.databaseId, '--repo', $repo, '--exit-status')
-Invoke-Checked -Program gh -Arguments @('run', 'watch', [string]$checks.databaseId, '--repo', $repo, '--exit-status')
+Watch-Run -Run $build -Workflow 'Build Inkwell app (.ipa)'
+Watch-Run -Run $checks -Workflow 'Simulator checks'
 
 $expected = '3.1.' + $build.number
 $download = Join-Path ([System.IO.Path]::GetTempPath()) ('inkwell-download-' + [guid]::NewGuid().ToString())
