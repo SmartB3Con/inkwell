@@ -25,10 +25,17 @@ function Get-CheckedText {
 function Find-Run {
     param([string]$Workflow, [string]$Commit)
     for ($attempt = 0; $attempt -lt 24; $attempt++) {
-        $runs = & gh run list --repo $repo --workflow $Workflow --commit $Commit --limit 1 --json databaseId,number
-        if ($LASTEXITCODE -ne 0) { throw "Couldn't read GitHub Actions runs." }
-        $items = @($runs | ConvertFrom-Json)
+        $runs = Get-CheckedText -Program gh -Arguments @('run', 'list', '--repo', $repo, '--workflow', $Workflow, '--commit', $Commit, '--limit', '1', '--json', 'databaseId,number')
+        $parsed = ConvertFrom-Json -InputObject $runs
+        # Expand the parsed array separately: Windows PowerShell can otherwise treat []
+        # as one item and return an empty run with no databaseId.
+        $items = @($parsed | Where-Object { $_ -and $_.databaseId -gt 0 })
         if ($items.Count -gt 0) { return $items[0] }
+        if ($attempt -eq 0) {
+            # A docs/tools-only push is excluded by the workflows' path filters.
+            Write-Host "No $Workflow run for this commit; starting it on main."
+            Invoke-Checked -Program gh -Arguments @('workflow', 'run', $Workflow, '--repo', $repo, '--ref', 'main') | Out-Host
+        }
         Start-Sleep -Seconds 5
     }
     throw "No $Workflow run appeared for $Commit. Build stopped."
@@ -36,6 +43,7 @@ function Find-Run {
 
 function Watch-Run {
     param($Run, [string]$Workflow)
+    if (!$Run -or !$Run.databaseId) { throw "No valid run ID for $Workflow. Build stopped." }
     & gh run watch ([string]$Run.databaseId) --repo $repo --exit-status
     $watchExit = $LASTEXITCODE
     if ($watchExit -eq 0) { return }
