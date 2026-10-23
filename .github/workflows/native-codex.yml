@@ -1,0 +1,64 @@
+name: Build native Codex component
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'NativeCodex/**'
+      - '.github/workflows/native-codex.yml'
+permissions:
+  contents: write
+concurrency:
+  group: native-codex
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned Apache-licensed Codex sources
+        run: |
+          git init upstream
+          git -C upstream remote add origin https://github.com/openai/codex.git
+          git -C upstream fetch --depth=1 origin be2951ea34f0d295ed0becf97079f92fa5f6950e
+          git -C upstream checkout FETCH_HEAD
+          cp -R NativeCodex upstream/codex-rs/inkwell-native
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('upstream/codex-rs/Cargo.toml')
+          text = path.read_text()
+          assert 'members = [' in text
+          path.write_text(text.replace('members = [', 'members = [\n    "inkwell-native",', 1))
+          PY
+      - name: Install the pinned Rust toolchain and iOS targets
+        working-directory: upstream/codex-rs
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - name: Build the native library for iPad and simulator
+        working-directory: upstream/codex-rs
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+          CARGO_PROFILE_RELEASE_DEBUG: 'false'
+        run: |
+          cargo build --release -p inkwell-native-codex --target aarch64-apple-ios
+          cargo build --release -p inkwell-native-codex --target aarch64-apple-ios-sim
+      - name: Package framework and report size
+        run: |
+          xcodebuild -create-xcframework \
+            -library upstream/codex-rs/target/aarch64-apple-ios/release/libinkwell_native_codex.a -headers NativeCodex/include \
+            -library upstream/codex-rs/target/aarch64-apple-ios-sim/release/libinkwell_native_codex.a -headers NativeCodex/include \
+            -output InkwellCodex.xcframework
+          du -sh InkwellCodex.xcframework
+          tar -czf InkwellCodex.xcframework.tar.gz InkwellCodex.xcframework
+          shasum -a 256 InkwellCodex.xcframework.tar.gz
+      - name: Save the native prototype (replace previous copy)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view native-codex > /dev/null 2>&1 || \
+            gh release create native-codex --prerelease --target "$GITHUB_SHA" --title "Native Codex component" --notes "Experimental native iOS component; device operation and RAM unverified."
+          gh release upload native-codex InkwellCodex.xcframework.tar.gz --clobber
