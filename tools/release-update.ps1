@@ -1,17 +1,25 @@
 param(
-    [string]$Checkout = 'C:\Users\world\AppData\Local\Temp\inkwell-release-h00jcnca'
+    [string]$Checkout = 'C:\Users\world\AppData\Local\Temp\inkwell-release-h00jcnca',
+    [ValidatePattern('^[A-Za-z0-9_.-]+$')]
+    [string]$RepositoryName = 'inkwell'
 )
 
 $ErrorActionPreference = 'Stop'
-$repo = 'bond-anant32/inkwell'
 $workspace = Split-Path -Parent $PSScriptRoot
-$publisher = Join-Path $PSScriptRoot 'publish-update.py'
-$sourceConfig = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'update-source.json') -Raw | ConvertFrom-Json
 
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
     & $Program @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Program failed (exit $LASTEXITCODE). Publication stopped." }
+    if ($LASTEXITCODE -ne 0) { throw "$Program failed (exit $LASTEXITCODE). Build stopped." }
+}
+
+function Get-CheckedText {
+    param([string]$Program, [string[]]$Arguments)
+    $lines = & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Program failed (exit $LASTEXITCODE). No empty response will be processed." }
+    $value = [string]::Join("`n", [string[]]@($lines))
+    if ([string]::IsNullOrWhiteSpace($value)) { throw "$Program returned an empty response." }
+    return $value.Trim()
 }
 
 function Find-Run {
@@ -23,7 +31,7 @@ function Find-Run {
         if ($items.Count -gt 0) { return $items[0] }
         Start-Sleep -Seconds 5
     }
-    throw "No $Workflow run appeared for $Commit. Publication stopped."
+    throw "No $Workflow run appeared for $Commit. Build stopped."
 }
 
 if (!(Test-Path -LiteralPath (Join-Path $Checkout '.git'))) {
@@ -32,30 +40,53 @@ if (!(Test-Path -LiteralPath (Join-Path $Checkout '.git'))) {
 foreach ($program in @('gh', 'git', 'python')) { Get-Command $program -ErrorAction Stop | Out-Null }
 & gh auth status
 if ($LASTEXITCODE -ne 0) {
-    Invoke-Checked -Program gh -Arguments @('auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web', '--scopes', 'repo,workflow,gist')
+    Invoke-Checked -Program gh -Arguments @('auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web', '--scopes', 'repo,workflow')
 }
 
 $dirty = & git -C $Checkout status --porcelain
-if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'The prepared release checkout must be clean before publishing.' }
-$commit = (& git -C $Checkout rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0) { throw "Couldn't read the release commit." }
+if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'The prepared release checkout must be clean before uploading.' }
+$commit = Get-CheckedText -Program git -Arguments @('-C', $Checkout, 'rev-parse', 'HEAD')
 
-# Authorised by the owner: public repository, build the pending changes, update the existing Gist.
-$visibility = (& gh repo view $repo --json visibility --jq '.visibility').Trim()
-if ($LASTEXITCODE -ne 0) { throw "Couldn't read the repository visibility." }
-if ($visibility -ne 'PUBLIC') {
-    Invoke-Checked -Program gh -Arguments @('repo', 'edit', $repo, '--visibility', 'public', '--accept-visibility-change-consequences')
+# Use the account actually signed into gh. The original repo and Gist are unchanged.
+$login = Get-CheckedText -Program gh -Arguments @('api', 'user', '--jq', '.login')
+$targetFile = Join-Path $Checkout '.git\inkwell-build-target.json'
+$target = $null
+if (Test-Path -LiteralPath $targetFile) {
+    $target = Get-Content -LiteralPath $targetFile -Raw | ConvertFrom-Json
 }
-$visibility = (& gh repo view $repo --json visibility --jq '.visibility').Trim()
-if ($LASTEXITCODE -ne 0 -or $visibility -ne 'PUBLIC') { throw 'Public visibility could not be verified.' }
-Invoke-Checked -Program git -Arguments @('-C', $Checkout, '-c', 'credential.https://github.com.helper=!gh auth git-credential', 'push', 'origin', 'HEAD:main')
+if ($target -and $target.login -eq $login) {
+    $repo = [string]$target.repository
+} else {
+    $ownedText = Get-CheckedText -Program gh -Arguments @('repo', 'list', $login, '--limit', '1000', '--json', 'name')
+    $ownedNames = @($ownedText | ConvertFrom-Json | ForEach-Object { $_.name })
+    $name = $RepositoryName
+    $suffix = 2
+    while ($ownedNames -contains $name) {
+        $name = "$RepositoryName-$suffix"
+        $suffix++
+    }
+    $repo = "$login/$name"
+    Invoke-Checked -Program gh -Arguments @('repo', 'create', $repo, '--private', '--description', 'Inkwell iPad notes app and private IPA builds')
+    @{ login = $login; repository = $repo } | ConvertTo-Json | Set-Content -LiteralPath $targetFile -Encoding UTF8
+}
+$visibility = Get-CheckedText -Program gh -Arguments @('repo', 'view', $repo, '--json', 'visibility', '--jq', '.visibility')
+if ($visibility -ne 'PRIVATE') { throw "Refusing to upload: $repo is not private." }
+$remotes = & git -C $Checkout remote
+if ($LASTEXITCODE -ne 0) { throw "Couldn't read the prepared checkout's remotes." }
+if ($remotes -contains 'build-account') {
+    Invoke-Checked -Program git -Arguments @('-C', $Checkout, 'remote', 'set-url', 'build-account', "https://github.com/$repo.git")
+} else {
+    Invoke-Checked -Program git -Arguments @('-C', $Checkout, 'remote', 'add', 'build-account', "https://github.com/$repo.git")
+}
+Write-Host "Uploading the prepared code to private repository $repo."
+Invoke-Checked -Program git -Arguments @('-C', $Checkout, '-c', 'credential.https://github.com.helper=', '-c', 'credential.https://github.com.helper=!gh auth git-credential', 'push', 'build-account', 'HEAD:main')
 
 $build = Find-Run -Workflow 'build-ipa.yml' -Commit $commit
 $checks = Find-Run -Workflow 'notability-test.yml' -Commit $commit
 Invoke-Checked -Program gh -Arguments @('run', 'watch', [string]$build.databaseId, '--repo', $repo, '--exit-status')
 Invoke-Checked -Program gh -Arguments @('run', 'watch', [string]$checks.databaseId, '--repo', $repo, '--exit-status')
 
-$expected = '3.0.' + $build.number
+$expected = '3.1.' + $build.number
 $download = Join-Path ([System.IO.Path]::GetTempPath()) ('inkwell-download-' + [guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $download | Out-Null
 Invoke-Checked -Program gh -Arguments @('release', 'download', 'latest-build', '--repo', $repo, '--pattern', 'Inkwell.ipa', '--dir', $download)
@@ -72,14 +103,7 @@ print('Verified IPA:', info['CFBundleShortVersionString'])
 Invoke-Checked -Program python -Arguments @('-c', $verify, $ipa, $expected)
 $localIpa = Join-Path $workspace 'Inkwell.ipa'
 Copy-Item -LiteralPath $ipa -Destination $localIpa -Force
-Invoke-Checked -Program python -Arguments @($publisher, $localIpa, 'Topical questions across papers, battery improvements, subject reordering, and All Notes sorting.')
-
-$manifestText = & gh gist view $sourceConfig.gist --filename source.json
-if ($LASTEXITCODE -ne 0) { throw "Couldn't verify the published Gist." }
-$manifest = ($manifestText -join "`n") | ConvertFrom-Json
-$published = $manifest.apps[0].versions[0]
-if ($published.version -ne $expected -or $published.size -ne (Get-Item -LiteralPath $localIpa).Length) {
-    throw 'Published manifest does not match the verified IPA.'
-}
-Write-Host "Published Inkwell $expected. In SideStore: My Apps > Inkwell > Update."
-Write-Host $manifest.sourceURL
+Write-Host "Built and verified Inkwell $expected in private repository $repo."
+Write-Host "Saved: $localIpa"
+Write-Host 'In SideStore: My Apps > + > select Inkwell.ipa to install over the existing app.'
+Write-Host "Private build: https://github.com/$repo/actions/runs/$($build.databaseId)"

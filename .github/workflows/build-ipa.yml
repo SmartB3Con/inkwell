@@ -50,15 +50,18 @@ jobs:
           }
           EOF
 
-      - name: Number the version (3.0.<build>), so SideStore sees each build as an update
+      - name: Number the version (3.1.<run>), including a new repository's first build
         run: |
+          # A new account/repo starts at run 1. Keep both versions newer than existing 3.0 builds.
+          version="3.1.${{ github.run_number }}"
+          build_number=$((1000 + ${{ github.run_number }}))
           sed -i '' \
-            -e 's/CFBundleShortVersionString: "3.0"/CFBundleShortVersionString: "3.0.${{ github.run_number }}"/' \
-            -e 's/CFBundleVersion: "1"/CFBundleVersion: "${{ github.run_number }}"/' \
-            -e 's/MARKETING_VERSION: "3.0"/MARKETING_VERSION: "3.0.${{ github.run_number }}"/' \
-            -e 's/CURRENT_PROJECT_VERSION: "1"/CURRENT_PROJECT_VERSION: "${{ github.run_number }}"/' \
+            -e "s/CFBundleShortVersionString: \"3.0\"/CFBundleShortVersionString: \"$version\"/" \
+            -e "s/CFBundleVersion: \"1\"/CFBundleVersion: \"$build_number\"/" \
+            -e "s/MARKETING_VERSION: \"3.0\"/MARKETING_VERSION: \"$version\"/" \
+            -e "s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$build_number\"/" \
             project.yml
-          grep -n "3.0.${{ github.run_number }}" project.yml
+          grep -n "$version" project.yml
 
       - name: Generate the Xcode project
         run: xcodegen generate
@@ -94,4 +97,4 @@ jobs:
             gh release create latest-build --prerelease --target "$GITHUB_SHA" \
               --title "Latest build" --notes "Inkwell.ipa from the newest build."
           gh release upload latest-build Inkwell.ipa --clobber
-          gh release edit latest-build --notes "Inkwell 3.0.${{ github.run_number }}, from $(git rev-parse --short HEAD)."
+          gh release edit latest-build --notes "Inkwell 3.1.${{ github.run_number }}, from $(git rev-parse --short HEAD)."
