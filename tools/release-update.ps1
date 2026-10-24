@@ -82,8 +82,8 @@ $githubProxy = $env:HTTPS_PROXY
 if ([string]::IsNullOrWhiteSpace($githubProxy)) { $githubProxy = $env:HTTP_PROXY }
 if ([string]::IsNullOrWhiteSpace($githubProxy)) { $githubProxy = $env:ALL_PROXY }
 if ([string]::IsNullOrWhiteSpace($githubProxy)) {
-    $githubDns = [System.Net.Dns]::GetHostAddressesAsync('api.github.com')
     try {
+        $githubDns = [System.Net.Dns]::GetHostAddressesAsync('api.github.com')
         if (!$githubDns.Wait(5000)) { throw 'DNS lookup timed out.' }
         if (!$githubDns.Result.Count) { throw 'DNS lookup returned no addresses.' }
     } catch {
