@@ -19,14 +19,36 @@ jobs:
       archive_sha256: ${{ steps.ready.outputs.archive_sha256 }}
     steps:
       - uses: actions/checkout@v4
+      # Cache compilation separately from simulator verification. Bump v1 if the pinned
+      # upstream revision, Rust profile/toolchain or target settings below change.
+      - uses: actions/cache/restore@v4
+        id: compiled
+        with:
+          path: native-output
+          key: inkwell-native-v1-${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**') }}
       - name: Reuse an identical native component
         id: cache
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
+          COMPILED_HIT: ${{ steps.compiled.outputs.cache-hit }}
         run: |
           mkdir -p native-output
+          if [ "$COMPILED_HIT" = 'true' ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os
+          root = Path('native-output')
+          path = root / 'native-codex.json'
+          meta = json.loads(path.read_text())
+          assert meta['archiveSHA256'] == hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()
+          meta['componentKey'] = os.environ['COMPONENT_KEY']
+          path.write_text(json.dumps(meta, indent=2) + '\n')
+          PY
+            echo 'hit=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if gh release download native-codex --pattern 'native-codex.json' --pattern 'InkwellCodex.xcframework.tar.gz' --dir native-output; then
             if python3 - <<'PY'
           from pathlib import Path
@@ -96,6 +118,11 @@ jobs:
                   'archiveSHA256': hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()}
           (root / 'native-codex.json').write_text(json.dumps(meta, indent=2) + '\n')
           PY
+      - uses: actions/cache/save@v4
+        if: steps.compiled.outputs.cache-hit != 'true'
+        with:
+          path: native-output
+          key: ${{ steps.compiled.outputs.cache-primary-key }}
       - name: Exercise the native engine in the iOS simulator
         run: |
           mkdir -p native-smoke-framework
@@ -124,7 +151,6 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl spawn "$udid" "$PWD/native-smoke"
       - name: Save the native component (replace previous copy)
-        if: steps.cache.outputs.hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 private final class NativeMessages: @unchecked Sendable {
     let lock = NSLock()
@@ -13,6 +14,7 @@ private let messages = NativeMessages()
 private let callback: @convention(c) (UnsafePointer<CChar>?) -> Void = { pointer in
     guard let pointer = pointer, let data = String(cString: pointer).data(using: .utf8),
           let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+    if let error = value["nativeError"] as? String { fputs("native error: \(error)\n", stderr) }
     messages.append(value)
 }
 func require(_ test: @autoclosure () -> Bool, _ message: String) {
@@ -30,6 +32,8 @@ func send(_ value: [String: Any]) -> Bool {
     return String(decoding: data, as: UTF8.self).withCString { inkwell_codex_request($0) }
 }
 let home = FileManager.default.temporaryDirectory.appendingPathComponent("inkwell-native-smoke-" + UUID().uuidString)
+// Load UIKit before the Rust client reads UIDevice through Objective-C runtime lookup.
+print("Native smoke device: \(UIDevice.current.systemName)")
 try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
 require(home.path.withCString { inkwell_codex_start($0, callback) }, "native engine accepts startup")
 wait("native engine reaches ready state") { $0["nativeReady"] as? Bool == true }
