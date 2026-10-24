@@ -13,14 +13,12 @@ struct PaperTopicIndex: Codable {
 final class TopicQuestionIndex: ObservableObject {
     @Published private(set) var papers: [UUID: PaperTopicIndex] = [:]
     private var revision = 0
-    private var revision = 0
 
     func load(notes: [NoteMeta], urls: [UUID: URL]) async {
         let version = revision
         let worker = Task.detached(priority: .utility) { () -> [UUID: PaperTopicIndex] in
             var result: [UUID: PaperTopicIndex] = [:]
             for note in notes {
-                if Task.isCancelled { break }
                 if Task.isCancelled { break }
                 guard let url = urls[note.id], let data = try? Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent("topics.json")),
                       let index = try? JSONDecoder().decode(PaperTopicIndex.self, from: data),
@@ -108,7 +106,6 @@ final class TopicQuestionIndex: ObservableObject {
     private func save(_ index: PaperTopicIndex, noteID: UUID, url: URL) throws {
         let data = try JSONEncoder().encode(index)
         try data.write(to: url.deletingLastPathComponent().appendingPathComponent("topics.json"), options: .atomic)
-        revision += 1
         revision += 1
         papers[noteID] = index
     }
