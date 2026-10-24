@@ -36,7 +36,7 @@ struct ModuleTopicsEditor: View {
                 do {
                     draft.code = draft.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                     draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    onSave(try draft.validated()); dismiss()
+                    onSave(try draft.validated(allowEmptyTopics: true)); dismiss()
                 } catch { errorMessage = error.localizedDescription }
             }
         }

@@ -41,9 +41,9 @@ struct ModuleTopicCatalog: Codable, Equatable {
         }.map { $0.id }
     }
 
-    func validated() throws -> ModuleTopicCatalog {
+    func validated(allowEmptyTopics: Bool = false) throws -> ModuleTopicCatalog {
         guard !code.isEmpty, code.count <= 40, !name.isEmpty, name.count <= 160,
-              !topics.isEmpty, topics.count <= 100,
+              (allowEmptyTopics || !topics.isEmpty), topics.count <= 100,
               Set(topics.map { $0.id }).count == topics.count,
               topics.allSatisfy({ !$0.id.isEmpty && $0.id.count <= 80 && !$0.name.isEmpty && $0.name.count <= 160 && $0.keywords.count <= 40 }) else {
             throw TopicIndexFailure.invalidResponse

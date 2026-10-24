@@ -13,11 +13,14 @@ queue. Swift stops the engine on backgrounding, cancels failed work, and release
 session after a short idle period. Auth files live in protected, backup-excluded app support.
 
 `build-ipa.yml` calls `native-codex.yml` before compiling the app. An archive is reused only
-when the wrapper/workflow/smoke-test source key and archive SHA-256 match. The simulator
+when the wrapper/workflow source key and archive SHA-256 match. Compiled libraries are
+cached separately; the current simulator smoke test always runs. The simulator
 must exercise startup, an account request, forbidden command rejection, shutdown under
 queue pressure and restart. The IPA then links that exact verified static XCFramework.
 Swift Playgrounds builds keep the local/manual topic features without the native binary.
 
-Status: integration source is prepared. Rust/Swift compilation, native simulator execution,
-physical-iPad ChatGPT sign-in/classification and memory/battery measurements remain pending.
-Do not treat the component or the requested memory budget as verified until these checks run.
+Status: Rust/Swift compilation and native simulator startup, account read, command
+rejection, shutdown under queue pressure and restart passed on 25 October 2026
+(GitHub run 40141929091). The native component is included in the released IPA.
+Physical-iPad ChatGPT sign-in/classification and memory/battery measurements remain pending;
+the requested memory budget is not yet verified.
