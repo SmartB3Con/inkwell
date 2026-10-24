@@ -12,6 +12,11 @@ on:
       - 'Inkwell.swiftpm/Services/ImportDates.swift'
       - 'Inkwell.swiftpm/Services/PastPaperSorter.swift'
       - 'Inkwell.swiftpm/Services/TopicalQuestions.swift'
+      - 'Inkwell.swiftpm/Services/QuestionTopics.swift'
+      - 'Inkwell.swiftpm/Services/TopicClassifier.swift'
+      - 'Inkwell.swiftpm/Services/NativeCodex*.swift'
+      - 'Inkwell.swiftpm/Resources/TopicBridge/**'
+      - 'tools/test-topic-bridge.py'
       - 'Inkwell.swiftpm/App/EnergyPolicy.swift'
       - 'Inkwell.swiftpm/Services/PaperRenderer.swift'
       - 'Inkwell.swiftpm/Ink/InkModel.swift'
@@ -62,6 +67,10 @@ jobs:
           ls -la samples
 
       - name: Build the checker
+        # HTTP/auth/schema checks run without calling Codex or spending account quota.
+        run: python3 tools/test-topic-bridge.py
+
+      - name: Compile the iOS checker
         run: |
           xcrun --sdk iphonesimulator swiftc \
             -target arm64-apple-ios17.0-simulator \
@@ -74,6 +83,10 @@ jobs:
             Inkwell.swiftpm/Services/ImportDates.swift \
             Inkwell.swiftpm/Services/PastPaperSorter.swift \
             Inkwell.swiftpm/Services/TopicalQuestions.swift \
+            Inkwell.swiftpm/Services/QuestionTopics.swift \
+            Inkwell.swiftpm/Services/TopicClassifier.swift \
+            Inkwell.swiftpm/Services/NativeCodexProtocol.swift \
+            Inkwell.swiftpm/Services/NativeCodexClient.swift \
             Inkwell.swiftpm/App/EnergyPolicy.swift \
             Inkwell.swiftpm/Services/PaperRenderer.swift \
             Inkwell.swiftpm/Ink/InkModel.swift \

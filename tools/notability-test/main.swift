@@ -819,6 +819,60 @@ print("\n== marks")
 checkMarks()
 print("\n== topical questions")
 checkTopicalQuestions()
+print("\n== question topics")
+do {
+    let catalog = ModuleTopicCatalog.mechanics2
+    check(Set(catalog.suggestions(for: "Find the centre of mass of a lamina suspended in equilibrium.")) == Set(["centres-of-mass", "rigid-body-statics"]), "M2 questions can belong to centres of mass AND statics")
+    check(catalog.suggestions(for: "A particle has mass 2 kg.").isEmpty, "generic mass alone does not imply centres of mass")
+    let question = TopicalQuestion(id: "q1", noteID: UUID(), paperTitle: "M2", label: "Question 1", portions: [QuestionPortion(page: 0)])
+    let response = TopicClassification(catalog: catalog, assignments: [.init(id: "q1", topicIDs: ["centres-of-mass", "rigid-body-statics"], needsReview: false)])
+    let tagged = try response.applying(to: [question], moduleCode: "WME02")
+    check(tagged[0].topicIDs.count == 2, "classifier keeps multiple topics instead of just one")
+    var reviewed = question
+    reviewed.topicIDs = ["kinematics"]; reviewed.topicsReviewed = true; reviewed.topicSource = "Reviewed"
+    check(try response.applying(to: [reviewed], moduleCode: "WME02")[0].topicIDs == ["kinematics"], "manual corrections survive reclassification")
+    let decoded = try JSONDecoder().decode(TopicalQuestion.self, from: JSONEncoder().encode(reviewed))
+    check(decoded.topicsReviewed && decoded.topicIDs == reviewed.topicIDs, "topic corrections persist through JSON")
+    do {
+        let bad = TopicClassification(catalog: catalog, assignments: [.init(id: "wrong-question", topicIDs: ["kinematics"], needsReview: false)])
+        _ = try bad.applying(to: [question], moduleCode: "WME02")
+        check(false, "unknown classifier question rejected")
+    } catch { check(true, "unknown classifier question rejected") }
+    do {
+        let bad = TopicClassification(catalog: catalog, assignments: [.init(id: "q1", topicIDs: ["invented-topic"], needsReview: false)])
+        _ = try bad.applying(to: [question], moduleCode: "WME02")
+        check(false, "unknown classifier topic rejected")
+    } catch { check(true, "unknown classifier topic rejected") }
+    let nativeRequest = TopicClassifierRequest(catalog: catalog, paperTitle: "M2",
+        questions: [.init(id: "q1", label: "Question 1", text: "A lamina hangs in equilibrium.")],
+        pictures: [.init(questionID: "q1", page: 1, jpeg: "/9j/2Q==")])
+    let nativeInput = try NativeCodexProtocol.input(for: nativeRequest)
+    check(nativeInput.count == 2 && nativeInput[1]["type"] as? String == "image", "native classifier sends diagrams separately from question text")
+    let nativePrompt = nativeInput[0]["text"] as? String ?? ""
+    check(nativePrompt.contains("q1") && !nativePrompt.contains("/9j/2Q=="), "native prompt retains image provenance without duplicating image bytes")
+    let nativeResult = try NativeCodexProtocol.decode(String(decoding: JSONEncoder().encode(response), as: UTF8.self), for: nativeRequest)
+    check(nativeResult.assignments[0].topicIDs.count == 2, "native structured response keeps all applicable topics")
+    do {
+        var changed = response
+        changed.catalog.topics[0].name = "Unexpected replacement"
+        _ = try NativeCodexProtocol.decode(String(decoding: JSONEncoder().encode(changed), as: UTF8.self), for: nativeRequest)
+        check(false, "native classifier cannot rename the saved catalog")
+    } catch { check(true, "native classifier cannot rename the saved catalog") }
+    do {
+        var foreign = nativeRequest
+        foreign.pictures[0].questionID = "foreign-question"
+        _ = try NativeCodexProtocol.input(for: foreign)
+        check(false, "native classifier rejects pictures belonging to other questions")
+    } catch { check(true, "native classifier rejects pictures belonging to other questions") }
+    do {
+        var duplicate = nativeRequest
+        duplicate.questions.append(duplicate.questions[0])
+        _ = try NativeCodexProtocol.input(for: duplicate)
+        check(false, "native classifier rejects duplicate question IDs")
+    } catch { check(true, "native classifier rejects duplicate question IDs") }
+    let legacy = Data("{\"id\":\"\(UUID().uuidString)\",\"name\":\"Old subject\",\"colorIndex\":0}".utf8)
+    check(try JSONDecoder().decode(Folder.self, from: legacy).topicCatalog == nil, "old subject metadata loads without a topic catalog")
+} catch { check(false, "question topic indexing: \(error)") }
 print("\n== energy and subject ordering")
 checkEnergyAndOrdering()
 if let folder = paperFolder {

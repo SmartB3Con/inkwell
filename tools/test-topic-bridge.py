@@ -1,0 +1,109 @@
+"""Protocol tests only: no Codex account, inference, or external network requests."""
+import copy
+import http.client
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import threading
+import unittest
+from unittest.mock import patch
+
+path = Path(__file__).resolve().parents[1] / 'Inkwell.swiftpm/Resources/TopicBridge/inkwell_topic_bridge.py'
+spec = importlib.util.spec_from_file_location('topic_bridge', path)
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+CATALOG = {'code': 'WME02', 'name': 'Mechanics 2', 'syllabusURL': '', 'topics': [
+    {'id': 'mass', 'name': 'Centres of mass', 'keywords': []},
+    {'id': 'statics', 'name': 'Statics of rigid bodies', 'keywords': []}]}
+REQUEST = {'catalog': CATALOG, 'paperTitle': 'Test', 'pictures': [],
+           'questions': [{'id': 'q1', 'label': 'Q1', 'text': 'A lamina hangs in equilibrium.'}]}
+RESULT = {'catalog': CATALOG, 'assignments': [{'id': 'q1', 'topicIDs': ['mass', 'statics'], 'needsReview': False}]}
+
+
+class BridgeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = bridge.ThreadingHTTPServer(('127.0.0.1', 0), bridge.Handler)
+        cls.server.access_token = 'protocol-test-token'
+        cls.server.codex_executable = 'not-invoked'
+        cls.server.job_lock = threading.Lock()
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=2)
+
+    def request(self, body=REQUEST, token='protocol-test-token', length=None):
+        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
+        data = json.dumps(body).encode()
+        headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}
+        if length is not None:
+            headers['Content-Length'] = str(length)
+        connection.request('POST', '/classify', body=data, headers=headers)
+        response = connection.getresponse()
+        result = response.status, json.loads(response.read())
+        connection.close()
+        return result
+
+    def test_multiple_topics_survive(self):
+        self.assertEqual(bridge.validate_result(RESULT, REQUEST)['assignments'][0]['topicIDs'], ['mass', 'statics'])
+
+    def test_unknown_question_and_topic_are_rejected(self):
+        for field, value in [('id', 'other-question'), ('topicIDs', ['invented'])]:
+            result = copy.deepcopy(RESULT)
+            result['assignments'][0][field] = value
+            with self.assertRaises(ValueError):
+                bridge.validate_result(result, REQUEST)
+
+    def test_missing_question_is_rejected(self):
+        result = copy.deepcopy(RESULT)
+        result['assignments'] = []
+        with self.assertRaises(ValueError):
+            bridge.validate_result(result, REQUEST)
+
+    def test_changed_catalog_ids_are_rejected(self):
+        result = copy.deepcopy(RESULT)
+        result['catalog']['topics'].reverse()
+        with self.assertRaises(ValueError):
+            bridge.validate_result(result, REQUEST)
+
+    def test_foreign_picture_is_rejected(self):
+        request = copy.deepcopy(REQUEST)
+        request['pictures'] = [{'questionID': 'other', 'jpeg': '/9g='}]
+        with self.assertRaises(ValueError):
+            bridge.validate_request(request)
+
+    def test_unauthorized_requests_never_invoke_codex(self):
+        with patch.object(bridge, 'classify') as classify:
+            self.assertEqual(self.request(token='wrong')[0], 401)
+            classify.assert_not_called()
+
+    def test_success_returns_structured_result(self):
+        with patch.object(bridge, 'classify', return_value=RESULT):
+            self.assertEqual(self.request(), (200, RESULT))
+
+    def test_oversized_request_is_rejected_before_inference(self):
+        with patch.object(bridge, 'classify') as classify:
+            self.assertEqual(self.request(length=10_000_001)[0], 413)
+            classify.assert_not_called()
+
+    def test_concurrent_request_is_rejected(self):
+        self.server.job_lock.acquire()
+        try:
+            self.assertEqual(self.request()[0], 429)
+        finally:
+            self.server.job_lock.release()
+
+    def test_timeout_does_not_leave_bridge_locked(self):
+        with patch.object(bridge, 'classify', side_effect=subprocess.TimeoutExpired('codex', 150)):
+            self.assertEqual(self.request()[0], 504)
+        with patch.object(bridge, 'classify', return_value=RESULT):
+            self.assertEqual(self.request()[0], 200)
+
+
+if __name__ == '__main__':
+    unittest.main()

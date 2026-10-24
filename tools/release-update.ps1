@@ -76,6 +76,20 @@ if (!(Test-Path -LiteralPath (Join-Path $Checkout '.git'))) {
     throw "The prepared release checkout is missing: $Checkout. Ask Codex to prepare it again."
 }
 foreach ($program in @('gh', 'git', 'python')) { Get-Command $program -ErrorAction Stop | Out-Null }
+# Diagnose name resolution before interpreting connection failures as a bad login.
+# Keep existing authentication intact while GitHub is unreachable.
+$githubProxy = $env:HTTPS_PROXY
+if ([string]::IsNullOrWhiteSpace($githubProxy)) { $githubProxy = $env:HTTP_PROXY }
+if ([string]::IsNullOrWhiteSpace($githubProxy)) { $githubProxy = $env:ALL_PROXY }
+if ([string]::IsNullOrWhiteSpace($githubProxy)) {
+    $githubDns = [System.Net.Dns]::GetHostAddressesAsync('api.github.com')
+    try {
+        if (!$githubDns.Wait(5000)) { throw 'DNS lookup timed out.' }
+        if (!$githubDns.Result.Count) { throw 'DNS lookup returned no addresses.' }
+    } catch {
+        throw "Cannot resolve api.github.com from this session: $($_.Exception.GetBaseException().Message) GitHub upload/build is blocked by network access. Existing GitHub sign-in was left unchanged."
+    }
+}
 & gh auth status
 if ($LASTEXITCODE -ne 0) {
     Invoke-Checked -Program gh -Arguments @('auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web', '--scopes', 'repo,workflow,gist')

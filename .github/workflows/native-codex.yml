@@ -1,23 +1,49 @@
 name: Build native Codex component
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'NativeCodex/**'
-      - '.github/workflows/native-codex.yml'
+  workflow_call:
+    outputs:
+      archive_sha256:
+        description: Verified native component archive digest
+        value: ${{ jobs.native.outputs.archive_sha256 }}
 permissions:
   contents: write
 concurrency:
   group: native-codex
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   native:
     runs-on: macos-latest
     timeout-minutes: 45
+    outputs:
+      archive_sha256: ${{ steps.ready.outputs.archive_sha256 }}
     steps:
       - uses: actions/checkout@v4
+      - name: Reuse an identical native component
+        id: cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
+        run: |
+          mkdir -p native-output
+          if gh release download native-codex --pattern 'native-codex.json' --pattern 'InkwellCodex.xcframework.tar.gz' --dir native-output; then
+            if python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os
+          root = Path('native-output')
+          meta = json.loads((root / 'native-codex.json').read_text())
+          assert meta['componentKey'] == os.environ['COMPONENT_KEY']
+          assert meta['archiveSHA256'] == hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()
+          PY
+            then
+              echo 'hit=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo 'hit=false' >> "$GITHUB_OUTPUT"
       - name: Fetch pinned Apache-licensed Codex sources
+        if: steps.cache.outputs.hit != 'true'
         run: |
           git init upstream
           git -C upstream remote add origin https://github.com/openai/codex.git
@@ -32,33 +58,93 @@ jobs:
           path.write_text(text.replace('members = [', 'members = [\n    "inkwell-native",', 1))
           PY
       - name: Install the pinned Rust toolchain and iOS targets
+        if: steps.cache.outputs.hit != 'true'
         working-directory: upstream/codex-rs
         run: |
           rustup show active-toolchain
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
       - name: Build the native library for iPad and simulator
+        if: steps.cache.outputs.hit != 'true'
         working-directory: upstream/codex-rs
         env:
           IPHONEOS_DEPLOYMENT_TARGET: '16.0'
           CARGO_PROFILE_RELEASE_OPT_LEVEL: s
           CARGO_PROFILE_RELEASE_DEBUG: 'false'
+          CARGO_PROFILE_RELEASE_PANIC: unwind
         run: |
           cargo build --release -p inkwell-native-codex --target aarch64-apple-ios
           cargo build --release -p inkwell-native-codex --target aarch64-apple-ios-sim
-      - name: Package framework and report size
+      - name: Package framework and license notices
+        if: steps.cache.outputs.hit != 'true'
+        env:
+          COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
         run: |
           xcodebuild -create-xcframework \
             -library upstream/codex-rs/target/aarch64-apple-ios/release/libinkwell_native_codex.a -headers NativeCodex/include \
             -library upstream/codex-rs/target/aarch64-apple-ios-sim/release/libinkwell_native_codex.a -headers NativeCodex/include \
             -output InkwellCodex.xcframework
-          du -sh InkwellCodex.xcframework
-          tar -czf InkwellCodex.xcframework.tar.gz InkwellCodex.xcframework
-          shasum -a 256 InkwellCodex.xcframework.tar.gz
-      - name: Save the native prototype (replace previous copy)
+          mkdir -p Licenses
+          cp upstream/LICENSE Licenses/Codex-LICENSE.txt
+          if [ -f upstream/NOTICE ]; then cp upstream/NOTICE Licenses/Codex-NOTICE.txt; fi
+          tar -czf native-output/InkwellCodex.xcframework.tar.gz InkwellCodex.xcframework Licenses
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os
+          root = Path('native-output')
+          meta = {'componentKey': os.environ['COMPONENT_KEY'], 'sourceCommit': os.environ['GITHUB_SHA'],
+                  'upstreamRevision': 'be2951ea34f0d295ed0becf97079f92fa5f6950e',
+                  'archiveSHA256': hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()}
+          (root / 'native-codex.json').write_text(json.dumps(meta, indent=2) + '\n')
+          PY
+      - name: Exercise the native engine in the iOS simulator
+        run: |
+          mkdir -p native-smoke-framework
+          tar -xzf native-output/InkwellCodex.xcframework.tar.gz -C native-smoke-framework
+          library=$(python3 - <<'PY'
+          from pathlib import Path
+          import plistlib
+          root = Path('native-smoke-framework/InkwellCodex.xcframework')
+          info = plistlib.loads((root / 'Info.plist').read_bytes())
+          item = next(x for x in info['AvailableLibraries'] if x.get('SupportedPlatformVariant') == 'simulator')
+          print(root / item['LibraryIdentifier'] / item['LibraryPath'])
+          PY
+          )
+          xcrun --sdk iphonesimulator swiftc -swift-version 5 \
+            -target arm64-apple-ios16.0-simulator \
+            -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+            -import-objc-header NativeCodex/include/InkwellCodex.h \
+            tools/native-codex-smoke/main.swift "$library" \
+            -framework Security -framework SystemConfiguration -framework Network \
+            -lc++ -lresolv -liconv -lz -lsqlite3 -o native-smoke
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, items in sorted(devices.items(), reverse=True) if "iOS" in runtime
+                     for d in items if "iPhone" in d["name"]))')
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl spawn "$udid" "$PWD/native-smoke"
+      - name: Save the native component (replace previous copy)
+        if: steps.cache.outputs.hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           gh release view native-codex > /dev/null 2>&1 || \
-            gh release create native-codex --prerelease --target "$GITHUB_SHA" --title "Native Codex component" --notes "Experimental native iOS component; device operation and RAM unverified."
-          gh release upload native-codex InkwellCodex.xcframework.tar.gz --clobber
+            gh release create native-codex --prerelease --target "$GITHUB_SHA" --title "Native Codex component" --notes "Native iOS component. Device sign-in, classification and RAM still require verification."
+          gh release upload native-codex native-output/InkwellCodex.xcframework.tar.gz native-output/native-codex.json --clobber
+      - name: Verify the archive
+        id: ready
+        env:
+          COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os
+          root = Path('native-output')
+          meta = json.loads((root / 'native-codex.json').read_text())
+          digest = hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()
+          assert meta['componentKey'] == os.environ['COMPONENT_KEY']
+          assert meta['archiveSHA256'] == digest
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('archive_sha256=' + digest + '\n')
+          PY

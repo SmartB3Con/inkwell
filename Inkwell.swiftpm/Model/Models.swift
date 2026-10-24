@@ -467,6 +467,7 @@ struct Folder: Codable, Identifiable, Equatable {
     var name: String
     var colorIndex: Int
     var dividerID: UUID?
+    var topicCatalog: ModuleTopicCatalog? = nil
 }
 
 /// The persisted folder array is also the display order; no migration or new sort field.
@@ -520,6 +521,8 @@ struct NotePaths {
     var thumb: URL { dir.appendingPathComponent("thumb.jpg") }
     /// Recognised handwriting and PDF text, for search.
     var searchIndex: URL { dir.appendingPathComponent("search.json") }
+    /// Question crops and topic corrections are user data, included in note backups.
+    var topicIndex: URL { dir.appendingPathComponent("topics.json") }
     var inkDir: URL { dir.appendingPathComponent("ink", isDirectory: true) }
     var drawingsDir: URL { dir.appendingPathComponent("drawings", isDirectory: true) }
     var imagesDir: URL { dir.appendingPathComponent("images", isDirectory: true) }

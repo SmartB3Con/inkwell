@@ -11,6 +11,11 @@ on:
     # cost 10x on GitHub's free plan).
     paths:
       - 'Inkwell.swiftpm/**'
+      - 'NativeCodex/Cargo.toml'
+      - 'NativeCodex/src/**'
+      - 'NativeCodex/include/**'
+      - 'tools/native-codex-smoke/**'
+      - '.github/workflows/native-codex.yml'
       - 'project.yml'
       - '.github/workflows/build-ipa.yml'
 
@@ -24,12 +29,35 @@ permissions:
   contents: write
 
 jobs:
+  native:
+    uses: ./.github/workflows/native-codex.yml
   build:
+    needs: native
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - name: Get the code
         uses: actions/checkout@v4
+
+      - name: Download and verify the native component
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_SHA256: ${{ needs.native.outputs.archive_sha256 }}
+          COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
+        run: |
+          mkdir -p Frameworks
+          gh release download native-codex --pattern 'InkwellCodex.xcframework.tar.gz' --pattern 'native-codex.json' --dir Frameworks
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os
+          root = Path('Frameworks')
+          meta = json.loads((root / 'native-codex.json').read_text())
+          digest = hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()
+          assert digest == os.environ['EXPECTED_SHA256'] == meta['archiveSHA256']
+          assert meta['componentKey'] == os.environ['COMPONENT_KEY']
+          PY
+          tar -xzf Frameworks/InkwellCodex.xcframework.tar.gz -C Frameworks
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -39,6 +67,7 @@ jobs:
           rm -rf AppSources
           mkdir -p AppSources
           rsync -a --exclude 'Package.swift' --exclude '.*' Inkwell.swiftpm/ AppSources/
+          cp Frameworks/Licenses/* AppSources/Resources/NativeCodexNotices/
 
       - name: Stamp the build (shown in Settings and Note Info)
         run: |

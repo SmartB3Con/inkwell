@@ -7,3 +7,7 @@ Payload/
 Inkwell.zip
 GitHub-build-failure.log
 .DS_Store
+
+Frameworks/
+__pycache__/
+*.pyc

@@ -1,0 +1,139 @@
+import Foundation
+import Security
+
+enum TopicClassifierConnection: String, CaseIterable, Identifiable, Hashable {
+    case native, bridge
+    var id: String { rawValue }
+    var label: String { self == .native ? "In Inkwell" : "Terminal bridge" }
+}
+
+enum TopicServerSettings {
+    static var connection: TopicClassifierConnection {
+        get { TopicClassifierConnection(rawValue: UserDefaults.standard.string(forKey: "topicClassifierConnection") ?? "") ?? .native }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "topicClassifierConnection") }
+    }
+    static var address: String {
+        get { UserDefaults.standard.string(forKey: "topicClassifierAddress") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "topicClassifierAddress") }
+    }
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.inkwellnotes.topic-classifier",
+         kSecAttrAccount as String: "server-access"]
+    }
+    static var token: String {
+        var request = query
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+    static func save(address: String, token: String) throws {
+        var item = query
+        let data = Data(token.utf8)
+        let status = SecItemUpdate(item as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
+                throw TopicIndexFailure.server("Couldn't save the server access token in Keychain.")
+            }
+        } else if status != errSecSuccess {
+            throw TopicIndexFailure.server("Couldn't update the server access token in Keychain.")
+        }
+        self.address = address
+    }
+}
+
+struct TopicClassification: Codable {
+    struct Assignment: Codable {
+        var id: String
+        var topicIDs: [String]
+        var needsReview: Bool
+    }
+    var catalog: ModuleTopicCatalog
+    var assignments: [Assignment]
+
+    func applying(to questions: [TopicalQuestion], moduleCode: String) throws -> [TopicalQuestion] {
+        _ = try catalog.validated()
+        let validTopics = Set(catalog.topics.map { $0.id })
+        guard catalog.code.uppercased() == moduleCode.uppercased(),
+              assignments.count == questions.count,
+              Set(assignments.map { $0.id }) == Set(questions.map { $0.id }),
+              Set(assignments.map { $0.id }).count == assignments.count,
+              assignments.allSatisfy({ Set($0.topicIDs).isSubset(of: validTopics)
+                  && Set($0.topicIDs).count == $0.topicIDs.count }) else { throw TopicIndexFailure.invalidResponse }
+        let byID = Dictionary(uniqueKeysWithValues: assignments.map { ($0.id, $0) })
+        return questions.map { question in
+            guard !question.topicsReviewed, let assignment = byID[question.id] else { return question }
+            var updated = question
+            updated.topicIDs = assignment.topicIDs
+            updated.topicSource = assignment.needsReview || assignment.topicIDs.isEmpty ? "Codex · needs review" : "Codex"
+            return updated
+        }
+    }
+}
+
+struct TopicClassifierRequest: Encodable {
+    struct Question: Encodable { var id: String; var label: String; var text: String }
+    struct Picture: Encodable { var questionID: String; var page: Int; var jpeg: String }
+    var catalog: ModuleTopicCatalog
+    var paperTitle: String
+    var questions: [Question]
+    var pictures: [Picture]
+}
+
+private final class TopicRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        let original = task.originalRequest?.url
+        let allowed = request.url?.scheme == original?.scheme && request.url?.host == original?.host && request.url?.port == original?.port
+        completionHandler(allowed ? request : nil)
+    }
+}
+
+enum TopicClassifier {
+    static var isConfigured: Bool {
+        TopicServerSettings.connection == .native ? NativeCodexClient.isAvailable : !TopicServerSettings.address.isEmpty
+    }
+
+    static func classify(_ input: TopicClassifierRequest) async throws -> TopicClassification {
+        switch TopicServerSettings.connection {
+        case .native: return try await NativeCodexClient.shared.classify(input)
+        case .bridge: return try await classify(input, address: TopicServerSettings.address, token: TopicServerSettings.token)
+        }
+    }
+
+    static func classify(_ input: TopicClassifierRequest, address: String, token: String) async throws -> TopicClassification {
+        guard !address.isEmpty else { throw TopicIndexFailure.missingServer }
+        guard let base = URL(string: address), (base.scheme == "https" || (base.scheme == "http" && base.host == "localhost")), base.host != nil,
+              base.user == nil, base.password == nil, base.query == nil, base.fragment == nil else { throw TopicIndexFailure.invalidServer }
+        guard !token.isEmpty else { throw TopicIndexFailure.server("Enter your classifier server's access token. This is separate from your ChatGPT login.") }
+        var request = URLRequest(url: base.appendingPathComponent("classify"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONEncoder().encode(input)
+        guard request.httpBody!.count <= 10_000_000 else { throw TopicIndexFailure.server("This paper is too large for one classification request. Classify fewer questions at a time.") }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 180
+        config.timeoutIntervalForResource = 240
+        let session = URLSession(configuration: config, delegate: TopicRedirectPolicy(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw TopicIndexFailure.invalidResponse }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 1_000_000 else { throw TopicIndexFailure.invalidResponse }
+            data.append(byte)
+        }
+        guard http.statusCode == 200 else {
+            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: String])?["error"]
+            throw TopicIndexFailure.server(message ?? "The classifier server returned HTTP \(http.statusCode). Your saved tags were kept.")
+        }
+        return try JSONDecoder().decode(TopicClassification.self, from: data)
+    }
+}

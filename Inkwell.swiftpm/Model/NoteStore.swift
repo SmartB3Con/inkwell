@@ -380,6 +380,12 @@ final class NoteStore: ObservableObject {
         persistFolders()
     }
 
+    func setTopicCatalog(_ catalog: ModuleTopicCatalog, for folderID: UUID) {
+        guard let index = folders.firstIndex(where: { $0.id == folderID }) else { return }
+        folders[index].topicCatalog = catalog
+        persistFolders()
+    }
+
     func moveFolder(_ id: UUID, toDivider dividerID: UUID?) {
         guard let folder = folders.first(where: { $0.id == id }), folder.dividerID != dividerID else { return }
         placeFolders([id], in: dividerID)

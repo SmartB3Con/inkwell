@@ -2,18 +2,23 @@ import UIKit
 import PDFKit
 
 /// Fractions measured down the displayed page, so scans and rotated PDFs can be cropped too.
-struct QuestionPortion: Equatable {
+struct QuestionPortion: Codable, Equatable {
     var page: Int
     var top: Double = 0
     var bottom: Double = 1
 }
 
-struct TopicalQuestion: Identifiable {
+struct TopicalQuestion: Codable, Identifiable {
     var id: String
     var noteID: UUID
     var paperTitle: String
     var label: String
     var portions: [QuestionPortion]
+    var text: String = ""
+    var topicIDs: [String] = []
+    /// A person's corrections must survive rerunning automatic classification.
+    var topicsReviewed: Bool = false
+    var topicSource: String = "Unclassified"
 
     var pageLabel: String {
         guard let first = portions.first, let last = portions.last else { return "" }
@@ -37,6 +42,7 @@ enum TopicalQuestions {
         var starts: [Marker] = []
         var ends: [Marker] = []
         for index in 0..<document.pageCount {
+            if Task.isCancelled { return [] }
             guard let page = document.page(at: index), page.rotation % 360 == 0 else { continue }
             let text = page.string ?? ""
             let range = NSRange(text.startIndex..<text.endIndex, in: text)

@@ -14,17 +14,22 @@ use codex_login::AuthManager;
 use codex_protocol::protocol::SessionSource;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 
 type Callback = extern "C" fn(*const c_char);
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-static COMMANDS: Mutex<Option<mpsc::Sender<Option<String>>>> = Mutex::new(None);
+struct NativeCommands {
+    requests: mpsc::Sender<String>,
+    stop: watch::Sender<bool>,
+}
+static COMMANDS: Mutex<Option<NativeCommands>> = Mutex::new(None);
 
 fn emit(callback: Callback, value: Value) {
     if let Ok(text) = CString::new(value.to_string()) { callback(text.as_ptr()); }
 }
 
-async fn run(home: PathBuf, callback: Callback, mut commands: mpsc::Receiver<Option<String>>) -> Result<(), String> {
+async fn run(home: PathBuf, callback: Callback, mut commands: mpsc::Receiver<String>, mut stop: watch::Receiver<bool>) -> Result<(), String> {
     let inbox = home.join("Inbox");
     std::fs::create_dir_all(&inbox).map_err(|e| e.to_string())?;
     let mut overrides: Vec<(String, toml::Value)> = [
@@ -57,21 +62,40 @@ async fn run(home: PathBuf, callback: Callback, mut commands: mpsc::Receiver<Opt
     }).await.map_err(|e| e.to_string())?;
     let sender = handle.sender();
     emit(callback, json!({"nativeReady": true}));
+    let mut requests = JoinSet::new();
     loop {
         tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            _ = requests.join_next(), if !requests.is_empty() => {},
             message = commands.recv() => {
-                let Some(Some(text)) = message else { break };
-                let value: Value = match serde_json::from_str(&text) {
+                let Some(text) = message else { break };
+                let mut value: Value = match serde_json::from_str(&text) {
                     Ok(value) => value,
                     Err(_) => { emit(callback, json!({"nativeError": "Invalid native request"})); continue; }
                 };
                 let id = value.get("id").cloned().unwrap_or(Value::Null);
+                if !matches!(value.get("method").and_then(Value::as_str),
+                    Some("account/read" | "account/login/start" | "account/login/cancel" |
+                         "account/logout" | "thread/start" | "turn/start")) {
+                    emit(callback, json!({"id": id, "error": {"code": -32601, "message": "This method is not available in Inkwell's classifier"}}));
+                    continue;
+                }
+                if value.get("method").and_then(Value::as_str) == Some("thread/start") {
+                    let Some(params) = value.get_mut("params").and_then(Value::as_object_mut) else {
+                        emit(callback, json!({"id": id, "error": {"message": "Missing thread parameters"}}));
+                        continue;
+                    };
+                    params.insert("approvalPolicy".into(), json!("never"));
+                    params.insert("sandbox".into(), json!("read-only"));
+                    params.insert("ephemeral".into(), json!(true));
+                }
                 let request: ClientRequest = match serde_json::from_value(value) {
                     Ok(request) => request,
                     Err(error) => { emit(callback, json!({"id": id, "error": {"message": error.to_string()}})); continue; }
                 };
                 let sender = sender.clone();
-                tokio::spawn(async move {
+                requests.spawn(async move {
                     match sender.request(request).await {
                         Ok(Ok(result)) => emit(callback, json!({"id": id, "result": result})),
                         Ok(Err(error)) => emit(callback, json!({"id": id, "error": error})),
@@ -99,6 +123,8 @@ async fn run(home: PathBuf, callback: Callback, mut commands: mpsc::Receiver<Opt
             }
         }
     }
+    requests.abort_all();
+    while requests.join_next().await.is_some() {}
     handle.shutdown().await.map_err(|e| e.to_string())
 }
 
@@ -111,12 +137,22 @@ pub unsafe extern "C" fn inkwell_codex_start(home: *const c_char, callback: Call
     if !path.is_absolute() { return false; }
     let Ok(mut current) = COMMANDS.lock() else { return false; };
     if current.is_some() { return false; }
-    let runtime = RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2)
-        .max_blocking_threads(4).enable_all().build().expect("native runtime"));
+    if RUNTIME.get().is_none() {
+        let Ok(runtime) = tokio::runtime::Builder::new_multi_thread().worker_threads(2)
+            .max_blocking_threads(4).enable_all().build() else { return false; };
+        let _ = RUNTIME.set(runtime);
+    }
+    let Some(runtime) = RUNTIME.get() else { return false; };
     let (tx, rx) = mpsc::channel(16);
-    *current = Some(tx);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    *current = Some(NativeCommands { requests: tx, stop: stop_tx });
+    let task = runtime.spawn(run(path, callback, rx, stop_rx));
     runtime.spawn(async move {
-        if let Err(error) = run(path, callback, rx).await { emit(callback, json!({"nativeError": error})); }
+        match task.await {
+            Ok(Ok(())) => {},
+            Ok(Err(error)) => emit(callback, json!({"nativeError": error})),
+            Err(_) => emit(callback, json!({"nativeError": "The native Codex session stopped unexpectedly. Retry this paper."})),
+        }
         if let Ok(mut current) = COMMANDS.lock() { *current = None; }
         emit(callback, json!({"nativeStopped": true}));
     });
@@ -128,10 +164,10 @@ pub unsafe extern "C" fn inkwell_codex_request(request: *const c_char) -> bool {
     if request.is_null() { return false; }
     let Ok(text) = unsafe { CStr::from_ptr(request) }.to_str() else { return false; };
     if text.len() > 10_000_000 { return false; }
-    COMMANDS.lock().ok().and_then(|current| current.as_ref().map(|sender| sender.try_send(Some(text.to_owned())).is_ok())).unwrap_or(false)
+    COMMANDS.lock().ok().and_then(|current| current.as_ref().map(|sender| sender.requests.try_send(text.to_owned()).is_ok())).unwrap_or(false)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn inkwell_codex_stop() {
-    if let Ok(current) = COMMANDS.lock() { if let Some(sender) = current.as_ref() { let _ = sender.try_send(None); } }
+    if let Ok(current) = COMMANDS.lock() { if let Some(sender) = current.as_ref() { let _ = sender.stop.send(true); } }
 }

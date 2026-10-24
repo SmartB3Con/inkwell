@@ -34,7 +34,9 @@ let package = Package(
             path: ".",
             resources: [
                 .copy("Resources/MathModel"),
-                .copy("Resources/KaTeX")
+                .copy("Resources/KaTeX"),
+                .copy("Resources/TopicBridge"),
+                .copy("Resources/NativeCodexNotices")
             ]
         )
     ]

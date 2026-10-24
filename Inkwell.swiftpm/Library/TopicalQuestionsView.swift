@@ -2,6 +2,7 @@ import SwiftUI
 import PDFKit
 
 /// A selection basket survives navigating back and forth between different papers.
+@MainActor
 struct TopicalQuestionsView: View {
     @ObservedObject var store: NoteStore
     let subject: Folder
@@ -14,6 +15,15 @@ struct TopicalQuestionsView: View {
     @State private var answerPages = false
     @State private var creating = false
     @State private var failure: String?
+    @StateObject private var topicIndex = TopicQuestionIndex()
+    @State private var indexing = false
+    @State private var indexStatus = ""
+    @State private var indexTask: Task<Void, Never>?
+
+    private var catalog: ModuleTopicCatalog? { store.folders.first { $0.id == subject.id }?.topicCatalog }
+    private var sourcePapers: [NoteMeta] {
+        store.notes.filter { (allSubjects || $0.folderID == subject.id) && $0.pages.contains { $0.kind == .imported } }
+    }
 
     private var papers: [NoteMeta] {
         store.notes.filter { note in
@@ -33,11 +43,51 @@ struct TopicalQuestionsView: View {
 
                 Section {
                     NavigationLink {
+                        ModuleTopicsEditor(catalog: catalog, subjectName: subject.name) { store.setTopicCatalog($0, for: subject.id) }
+                    } label: { Label(catalog.map { "\($0.name) · \($0.code)" } ?? "Module & Topics", systemImage: "square.stack.3d.up") }
+                    NavigationLink { TopicClassifierSettingsView() } label: { Label("Classifier Settings", systemImage: "network") }
+                    if indexing {
+                        ProgressView(indexStatus)
+                        Button("Stop indexing", role: .cancel) { indexTask?.cancel() }
+                    } else {
+                        Button("Index papers locally") { startIndex(useCodex: false) }
+                        Button("Classify with Codex / discover topics") { startIndex(useCodex: true) }
+                            .disabled(!TopicClassifier.isConfigured)
+                    }
+                } header: { Text("Module index") } footer: {
+                    Text("M2 includes Pearson's topic list. Local matches are suggestions for review. Codex uses your ChatGPT sign-in; only source questions and their diagrams are sent. Results are saved, so browsing needs no running model.")
+                }
+
+                if let catalog = catalog {
+                    Section {
+                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, selection: $selection) } label: {
+                            Label("All indexed questions", systemImage: "list.bullet")
+                        }
+                        ForEach(catalog.topics) { topic in
+                            NavigationLink {
+                                TopicQuestionList(store: store, index: topicIndex, catalog: catalog, topicID: topic.id, selection: $selection)
+                            } label: {
+                                HStack {
+                                    Text(topic.name)
+                                    Spacer()
+                                    Text("\(topicIndex.papers.values.filter { $0.catalog.code == catalog.code }.flatMap { $0.questions }.filter { $0.topicIDs.contains(topic.id) }.count)")
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, needsReview: true, selection: $selection) } label: {
+                            Label("Needs review / unclassified", systemImage: "tag")
+                        }
+                    } header: { Text("Browse by topic") } footer: { Text("A question with several tags appears under each topic. Adding it twice still selects it only once.") }
+                }
+
+                Section {
+                    NavigationLink {
                         review
                     } label: {
                         Label("Selected questions (\(selection.count))", systemImage: "checklist")
                     }
-                    Toggle("Browse papers from all subjects", isOn: $allSubjects)
+                    Toggle("Browse papers from all subjects", isOn: $allSubjects).disabled(indexing)
                 } footer: {
                     Text("Pick questions from several papers, then review their order. The new document will be saved in \(subject.name).")
                 }
@@ -49,7 +99,7 @@ struct TopicalQuestionsView: View {
                     }
                     ForEach(papers) { paper in
                         NavigationLink {
-                            TopicalPaperView(note: paper, url: store.paths(for: paper.id).pdf, selection: $selection)
+                            TopicalPaperView(note: paper, url: store.paths(for: paper.id).pdf, index: topicIndex, catalog: catalog, selection: $selection)
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "doc.text").foregroundColor(Theme.accent)
@@ -73,7 +123,7 @@ struct TopicalQuestionsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(creating)
+                    Button("Cancel") { indexTask?.cancel(); dismiss() }.disabled(creating)
                 }
             }
             .safeAreaInset(edge: .bottom) { createBar }
@@ -85,6 +135,30 @@ struct TopicalQuestionsView: View {
         }
         .interactiveDismissDisabled(creating)
         .onAppear { if title.isEmpty { title = "\(subject.name) — Topical Questions" } }
+        .onDisappear { indexTask?.cancel() }
+        .task(id: allSubjects) {
+            let notes = sourcePapers
+            await topicIndex.load(notes: notes, urls: Dictionary(uniqueKeysWithValues: notes.map { ($0.id, store.paths(for: $0.id).pdf) }))
+        }
+    }
+
+    private func startIndex(useCodex: Bool) {
+        guard !indexing else { return }
+        indexing = true
+        indexStatus = "Preparing question index…"
+        let notes = sourcePapers
+        indexTask = Task { @MainActor in
+            defer { indexing = false }
+            for (number, paper) in notes.enumerated() {
+                if Task.isCancelled { break }
+                indexStatus = "\(number + 1)/\(notes.count) · \(paper.title)"
+                do {
+                    let result = try await topicIndex.index(note: paper, url: store.paths(for: paper.id).pdf, catalog: catalog, useCodex: useCodex)
+                    if catalog == nil || catalog?.code == result.catalog.code { store.setTopicCatalog(result.catalog, for: subject.id) }
+                } catch is CancellationError { break }
+                catch { failure = "\(paper.title): \(error.localizedDescription)"; break }
+            }
+        }
     }
 
     private var review: some View {
@@ -147,14 +221,20 @@ struct TopicalQuestionsView: View {
     }
 }
 
+@MainActor
 private struct TopicalPaperView: View {
     let note: NoteMeta
     let url: URL
+    @ObservedObject var index: TopicQuestionIndex
+    let catalog: ModuleTopicCatalog?
     @Binding var selection: [TopicalQuestion]
     @State private var questions: [TopicalQuestion] = []
     @State private var reading = true
     @State private var pageCount = 0
     @State private var unavailable = false
+    @State private var errorMessage: String?
+
+    private var indexedQuestions: [TopicalQuestion] { index.papers[note.id]?.questions ?? questions }
 
     var body: some View {
         List {
@@ -171,11 +251,11 @@ private struct TopicalPaperView: View {
                 if reading { ProgressView("Finding questions…") }
                 else if unavailable {
                     Text("This paper couldn't be opened. It may be missing or password protected.").foregroundColor(.secondary)
-                } else if questions.isEmpty {
+                } else if indexedQuestions.isEmpty {
                     Text("No whole-question boundaries found. Use the page and crop picker above for scans or other paper layouts.")
                         .foregroundColor(.secondary)
                 }
-                ForEach(questions) { question in
+                ForEach(indexedQuestions) { question in
                     HStack {
                         Button {
                             if let index = selection.firstIndex(where: { $0.id == question.id }) { selection.remove(at: index) }
@@ -193,6 +273,7 @@ private struct TopicalPaperView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(question.label).font(.headline)
                                 Text(question.pageLabel).font(.caption).foregroundColor(.secondary)
+                                Text(question.topicSource).font(.caption2).foregroundColor(.secondary)
                             }
                         }
                     }
@@ -214,6 +295,7 @@ private struct TopicalPaperView: View {
             unavailable = pageCount == 0
             reading = false
         }
+        .alert("Couldn't save question index", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) { Button("OK", role: .cancel) {} } message: { Text(errorMessage ?? "") }
     }
 
     private var manualQuestion: TopicalQuestion {
@@ -224,11 +306,18 @@ private struct TopicalPaperView: View {
     private func add(_ question: TopicalQuestion) {
         if let index = selection.firstIndex(where: { $0.id == question.id }) { selection[index] = question }
         else { selection.append(question) }
+        let module = index.papers[note.id]?.catalog ?? catalog
+        if let module = module {
+            Task { @MainActor in
+                do { try await index.update(question, catalog: module, url: url) }
+                catch { errorMessage = error.localizedDescription }
+            }
+        }
     }
 }
 
 /// A question can run across pages; trim the first and last without losing its middle pages.
-private struct QuestionCropView: View {
+struct QuestionCropView: View {
     let url: URL
     let pageCount: Int
     let question: TopicalQuestion
