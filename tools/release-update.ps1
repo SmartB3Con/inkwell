@@ -31,7 +31,8 @@ function Find-Run {
         # as one item and return an empty run with no databaseId.
         $items = @($parsed | Where-Object { $_ -and $_.databaseId -gt 0 })
         if ($items.Count -gt 0) { return $items[0] }
-        if ($attempt -eq 0) {
+        if ($attempt -eq 3) {
+            # Give push-triggered runs time to appear before dispatching a missing run.
             # A docs/tools-only push is excluded by the workflows' path filters.
             Write-Host "No $Workflow run for this commit; starting it on main."
             Invoke-Checked -Program gh -Arguments @('workflow', 'run', $Workflow, '--repo', $repo, '--ref', 'main') | Out-Host
@@ -44,7 +45,7 @@ function Find-Run {
 function Watch-Run {
     param($Run, [string]$Workflow)
     if (!$Run -or !$Run.databaseId) { throw "No valid run ID for $Workflow. Build stopped." }
-    & gh run watch ([string]$Run.databaseId) --repo $repo --exit-status
+    & gh run watch ([string]$Run.databaseId) --repo $repo --exit-status --interval 15
     $watchExit = $LASTEXITCODE
     if ($watchExit -eq 0) { return }
 
