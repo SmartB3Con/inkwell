@@ -4,6 +4,8 @@ struct QuestionTopic: Codable, Equatable, Identifiable {
     var id: String
     var name: String
     var keywords: [String]
+    var scope: String? = nil
+    var specificationReference: String? = nil
 }
 
 struct ModuleTopicCatalog: Codable, Equatable {
@@ -11,6 +13,7 @@ struct ModuleTopicCatalog: Codable, Equatable {
     var name: String
     var syllabusURL: String
     var topics: [QuestionTopic]
+    var specification: String? = nil
 
     static let mechanics2 = ModuleTopicCatalog(
         code: "WME02", name: "Mechanics 2",
@@ -24,8 +27,8 @@ struct ModuleTopicCatalog: Codable, Equatable {
         ])
 
     static func initial(code: String, name: String) -> ModuleTopicCatalog {
-        code.uppercased() == mechanics2.code ? mechanics2
-            : ModuleTopicCatalog(code: code.uppercased(), name: name, syllabusURL: "", topics: [])
+        SpecificationTopics.catalog(code: code)
+            ?? ModuleTopicCatalog(code: code.uppercased(), name: name, syllabusURL: "", topics: [])
     }
 
     /// Lightweight suggestions only. Ambiguous questions stay available for review/Codex.

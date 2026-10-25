@@ -55,7 +55,7 @@ struct TopicalQuestionsView: View {
                             .disabled(!TopicClassifier.isConfigured)
                     }
                 } header: { Text("Module index") } footer: {
-                    Text("M2 includes Pearson's topic list. Local matches are suggestions for review. Codex uses your ChatGPT sign-in; only source questions and their diagrams are sent. Results are saved, so browsing needs no running model.")
+                    Text("FP1–FP3, M2 and Physics/Chemistry Units 4–6 include specification topic lists. Local matches need review. Codex uses your ChatGPT sign-in to tag question text and diagrams against all relevant topics. Results are saved for offline browsing.")
                 }
 
                 if let catalog = catalog {

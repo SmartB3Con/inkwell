@@ -49,7 +49,9 @@ final class TopicQuestionIndex: ObservableObject {
             let header = (0..<min(2, doc.pageCount)).compactMap { doc.page(at: $0)?.string }.joined(separator: "\n")
             let found = PastPaperSorter.module(in: header)
             let module: ModuleTopicCatalog
-            if let catalog = catalog, found == nil || found?.code == catalog.code { module = catalog }
+            if let catalog = catalog, found == nil || found?.code == catalog.code {
+                module = catalog.topics.isEmpty ? (SpecificationTopics.catalog(code: catalog.code) ?? catalog) : catalog
+            }
             else if let found = found { module = .initial(code: found.code, name: "\(found.course) \(found.unit)") }
             else { throw TopicIndexFailure.server("Choose the module for \(note.title) in Module & Topics, then index it again.") }
             var questions: [TopicalQuestion]
@@ -83,7 +85,8 @@ final class TopicQuestionIndex: ObservableObject {
             if !result.catalog.topics.isEmpty && (result.catalog.topics.map({ $0.id + "|" + $0.name }) != response.catalog.topics.map({ $0.id + "|" + $0.name }) || result.catalog.syllabusURL != response.catalog.syllabusURL) {
                 throw TopicIndexFailure.invalidResponse
             }
-            result.catalog = response.catalog
+            // Keep supplied scope/provenance. The model returns tags, not a replacement syllabus.
+            if result.catalog.topics.isEmpty { result.catalog = response.catalog }
         }
         try Task.checkCancellation()
         try save(result, noteID: note.id, url: url)

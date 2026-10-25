@@ -18,7 +18,17 @@ struct ModuleTopicsEditor: View {
                 TextField("Module code, e.g. WME02", text: $draft.code).textInputAutocapitalization(.characters).autocorrectionDisabled()
                 TextField("Module name", text: $draft.name)
                 TextField("Syllabus URL (optional)", text: $draft.syllabusURL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Use Pearson Edexcel IAL Mechanics 2") { draft = .mechanics2 }
+                Menu("Use Pearson Edexcel IAL specification") {
+                    ForEach(SpecificationTopics.all, id: \.code) { catalog in
+                        Button("\(catalog.name) · \(catalog.code)") { draft = catalog }
+                    }
+                }
+                if let specification = draft.specification {
+                    Text(specification).font(.caption).foregroundColor(.secondary)
+                    if let url = URL(string: draft.syllabusURL) {
+                        Link("Open specification", destination: url)
+                    }
+                }
             }
             Section {
                 ForEach($draft.topics) { $topic in TextField("Topic name", text: $topic.name) }
@@ -31,7 +41,7 @@ struct ModuleTopicsEditor: View {
                         newTopic = ""
                     }.disabled(newTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            } header: { Text("Topics") } footer: { Text("Keep all relevant topics. A question can belong to several. For other modules, Codex can discover a draft list when indexing the first paper; review it here.") }
+            } header: { Text("Topics") } footer: { Text("FP1–FP3, M2 and Physics/Chemistry Units 4–6 have supplied 2018 specification lists. A question can belong to several topics. Unsupported modules can use a draft list from Codex, which needs review.") }
             Button("Save Module & Topics") {
                 do {
                     draft.code = draft.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -208,11 +218,15 @@ private struct TopicQuestionEditor: View {
             }
             Section {
                 ForEach(catalog.topics) { topic in
-                    Toggle(topic.name, isOn: Binding(get: { question.topicIDs.contains(topic.id) }, set: { selected in
-                        question.topicIDs.removeAll { $0 == topic.id }
-                        if selected { question.topicIDs.append(topic.id) }
-                        saved = false
-                    }))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(topic.name, isOn: Binding(get: { question.topicIDs.contains(topic.id) }, set: { selected in
+                            question.topicIDs.removeAll { $0 == topic.id }
+                            if selected { question.topicIDs.append(topic.id) }
+                            saved = false
+                        }))
+                        if let scope = topic.scope { Text(scope).font(.caption).foregroundColor(.secondary) }
+                        if let reference = topic.specificationReference { Text(reference).font(.caption2).foregroundColor(.secondary) }
+                    }
                 }
             } header: { Text("All topics this question tests") } footer: { Text("Select every relevant topic. Your corrections are kept when Codex runs again.") }
             Button(saved ? "Tags saved" : "Save Topics & Crop") {

@@ -357,3 +357,10 @@ The full list of your instructions, kept up to date as new ones come in.
 42. ✅ **Codex improves the design in parallel** (10 Oct, build d0c6231). Your words: "also ask codex on 6.1 sol high effort to improve the design and shit in parallel+". Codex (gpt-6.1-sol, high effort) works on its own copy of the code (branch codex-design); its changes are checked and merged in.
     - Codex's design pass: one indigo / warm-paper theme with proper dark mode, softer cards and shadows, larger touch targets (44 pt), calmer animations, and roomier toolbars, panels, timer, calendar and settings. Behaviour unchanged.
     - It built cleanly on GitHub and was merged into main.
+
+## Specification topic catalogs (25 Oct)
+43. 🔨 **Supply specification-based classification for FP1, FP2, FP3, M2, Physics Units 4–6 and Chemistry Units 4–6.** Your words: "do it for specifications fp1 fp2 fp3 m2 physics u4 u5 u6 chemistry u4 u5 u6" and "So basically you ask codex to make it by topic".
+    - Implemented all ten Pearson Edexcel IAL 2018 catalogs using the official maths issue 3, physics issue 3 and chemistry issue 1 specification PDFs. See `SPECIFICATION-TOPICS.md` for source links, unit codes and tag counts. Unit 6 includes practical skills plus experiment-context tags; a question can belong to both.
+    - Known paper codes load the supplied catalog. All ten can be selected in Module & Topics. Existing custom catalogs are preserved; empty supported catalogs load the supplied list. Older science codes are not silently mapped to 2018 content.
+    - Codex receives the fixed list with short topic scopes and section references and returns all assessed topic IDs. Prompt instructions distinguish assessed skills from incidental keywords. Supplied catalog metadata is kept after classification; unsupported modules still require a reviewed draft or custom list.
+    - App build and existing simulator checks pending. Real-model classification accuracy and physical-iPad sign-in/RAM remain device checks; do not claim those are measured.
