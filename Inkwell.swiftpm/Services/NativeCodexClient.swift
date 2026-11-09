@@ -178,6 +178,7 @@ final class NativeCodexClient: ObservableObject {
         isClassifying = true
         failure = nil
         progressTask?.cancel()
+        progressTask = nil
         progressMessages = []
         bufferedMessages = []
         commentaryIDs = []

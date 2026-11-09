@@ -519,6 +519,22 @@ func checkAway() {
     let finalReopen = ActivityStore(paths: oldPaths)
     check(near(finalReopen.totalSeconds, 80), "daily time: rapid saves do not double-count after reopening")
     check(near(finalReopen.days.values.reduce(0, +), 80), "daily time: per-day and per-page totals agree")
+
+    let midnightDir = dir.appendingPathComponent("midnight", isDirectory: true)
+    try? FileManager.default.createDirectory(at: midnightDir, withIntermediateDirectories: true)
+    let midnightPaths = NotePaths(dir: midnightDir)
+    let midnightActivity = ActivityStore(paths: midnightPaths)
+    let reading = EngagementTracker(activity: midnightActivity)
+    let localMidnight = Calendar.current.startOfDay(for: Date())
+    let boundary = localMidnight.timeIntervalSinceReferenceDate
+    reading.note(.readingPDF, pageID: page, now: boundary - 60)
+    reading.flush(now: boundary - 20)
+    reading.note(.readingPDF, pageID: page, now: boundary + 60)
+    midnightActivity.save(wait: true)
+    let midnightReopen = ActivityStore(paths: midnightPaths)
+    check(near(midnightReopen.days[ActivityStore.dayKey(localMidnight.addingTimeInterval(-1))] ?? 0, 60)
+        && near(midnightReopen.days[ActivityStore.dayKey(localMidnight)] ?? 0, 60),
+        "daily time: a confirmed reading pause saves 60 seconds on each side of midnight")
 }
 
 // MARK: - Speedrun (Model/Models.swift): each page's own time

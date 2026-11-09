@@ -255,7 +255,7 @@ private struct CodexClassificationActivity: View {
                         proxy.scrollTo("codex-latest", anchor: .bottom)
                     }
                 }
-                .frame(maxHeight: 240)
+                .frame(height: 220)
             }
         } header: { Text("Codex live updates") }
     }
