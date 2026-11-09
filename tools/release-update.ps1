@@ -1,5 +1,5 @@
 param(
-    [string]$Checkout = 'C:\Users\world\AppData\Local\Temp\inkwell-release-h00jcnca',
+    [string]$Checkout = 'C:\Users\world\AppData\Local\Temp\inkwell-release-20261109',
     [ValidatePattern('^[A-Za-z0-9_.-]+$')]
     [string]$RepositoryName = 'inkwell'
 )

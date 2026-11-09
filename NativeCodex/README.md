@@ -20,7 +20,7 @@ queue pressure and restart. The IPA then links that exact verified static XCFram
 Swift Playgrounds builds keep the local/manual topic features without the native binary.
 
 Status: Rust/Swift compilation and native simulator startup, account read, command
-rejection, shutdown under queue pressure and restart passed on 25 October 2026
-(GitHub run 40141929091). The native component is included in the released IPA.
+rejection, shutdown under queue pressure and restart passed; model discovery also passed
+on 9 November 2026 (GitHub run 42654932203). Included in IPA 3.1.9 (1009).
 Physical-iPad ChatGPT sign-in/classification and memory/battery measurements remain pending;
 the requested memory budget is not yet verified.
