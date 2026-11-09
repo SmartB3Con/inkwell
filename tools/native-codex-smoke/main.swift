@@ -39,6 +39,12 @@ require(home.path.withCString { inkwell_codex_start($0, callback) }, "native eng
 wait("native engine reaches ready state") { $0["nativeReady"] as? Bool == true }
 require(send(["id": "account", "method": "account/read", "params": ["refreshToken": false]]), "account request accepted")
 wait("native account response received without signing in") { $0["id"] as? String == "account" && $0["result"] is [String: Any] }
+require(send(["id": "models", "method": "model/list", "params": ["limit": 100, "includeHidden": false]]), "model discovery request accepted")
+wait("native model catalog received") {
+    guard $0["id"] as? String == "models", let result = $0["result"] as? [String: Any],
+          let models = result["data"] as? [[String: Any]] else { return false }
+    return !models.isEmpty && models.allSatisfy { $0["model"] is String && $0["displayName"] is String }
+}
 require(send(["id": "forbidden", "method": "command/exec", "params": ["command": ["echo", "disabled"]]]), "policy test accepted")
 wait("command execution rejected before protocol dispatch") {
     $0["id"] as? String == "forbidden" && ($0["error"] as? [String: Any])?["code"] as? Int == -32601

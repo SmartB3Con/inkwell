@@ -74,8 +74,9 @@ final class TopicQuestionIndex: ObservableObject {
             let imageWorker = Task.detached(priority: .userInitiated) { Self.pictures(snapshot.questions, url: url) }
             let pictures = await withTaskCancellationHandler(operation: { await imageWorker.value }, onCancel: { imageWorker.cancel() })
             try Task.checkCancellation()
-            let input = TopicClassifierRequest(catalog: result.catalog, paperTitle: note.title,
+            var input = TopicClassifierRequest(catalog: result.catalog, paperTitle: note.title,
                 questions: result.questions.map { .init(id: $0.id, label: $0.label, text: String($0.text.prefix(12_000))) }, pictures: pictures)
+            input.specificationExcerpt = try await SpecificationTopics.excerpt(for: result.catalog)
             var response = try await TopicClassifier.classify(input)
             if result.catalog.topics.isEmpty {
                 for index in response.assignments.indices { response.assignments[index].needsReview = true }

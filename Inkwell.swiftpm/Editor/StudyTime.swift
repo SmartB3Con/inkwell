@@ -36,6 +36,7 @@ final class ActivityStore: ObservableObject {
     private var unsavedAwayPages: [UUID: Double] = [:]
     private var unsavedAwayDays: [String: Double] = [:]
     private let url: URL
+    private var saveGeneration = 0
 
     /// Every note's activity file is written on this one queue, so saves never overlap.
     private static let queue = DispatchQueue(label: "inkwell.activity", qos: .utility)
@@ -51,7 +52,8 @@ final class ActivityStore: ObservableObject {
 
     init(paths: NotePaths) {
         url = Self.url(for: paths)
-        guard let stored = Self.load(url) else { return }
+        // A closing editor may still have a save queued when this note is reopened.
+        guard let stored = Self.queue.sync(execute: { Self.load(url) }) else { return }
         for (key, value) in stored.pages {
             guard let id = UUID(uuidString: key) else { continue }
             pages[id] = value
@@ -80,7 +82,7 @@ final class ActivityStore: ObservableObject {
 
     /// Adds engaged time to a page (and to that day's total).
     func add(_ seconds: Double, to pageID: UUID, at time: Double) {
-        guard seconds > 0 else { return }
+        guard seconds > 0, seconds.isFinite, time.isFinite else { return }
         var activity = pages[pageID] ?? PageActivity()
         activity.seconds += seconds
         activity.last = max(activity.last, time)
@@ -89,20 +91,22 @@ final class ActivityStore: ObservableObject {
         unsaved.seconds += seconds
         unsaved.last = max(unsaved.last, time)
         unsavedPages[pageID] = unsaved
-        let day = Self.dayKey(Date(timeIntervalSinceReferenceDate: time))
-        days[day, default: 0] += seconds
-        unsavedDays[day, default: 0] += seconds
+        for (day, amount) in Self.dayAmounts(seconds: seconds, endingAt: time) {
+            days[day, default: 0] += amount
+            unsavedDays[day, default: 0] += amount
+        }
         revision &+= 1
     }
 
     /// Adds AFK time to a page (and to that day's AFK).
     func addAway(_ seconds: Double, to pageID: UUID, at time: Double) {
-        guard seconds > 0 else { return }
+        guard seconds > 0, seconds.isFinite, time.isFinite else { return }
         awayPages[pageID, default: 0] += seconds
         unsavedAwayPages[pageID, default: 0] += seconds
-        let day = Self.dayKey(Date(timeIntervalSinceReferenceDate: time))
-        awayDays[day, default: 0] += seconds
-        unsavedAwayDays[day, default: 0] += seconds
+        for (day, amount) in Self.dayAmounts(seconds: seconds, endingAt: time) {
+            awayDays[day, default: 0] += amount
+            unsavedAwayDays[day, default: 0] += amount
+        }
         revision &+= 1
     }
 
@@ -127,7 +131,12 @@ final class ActivityStore: ObservableObject {
     /// Adds the time since the last save to the file (in the background, or before returning
     /// with `wait`), then refreshes the totals here from it.
     func save(wait: Bool = false) {
-        guard hasUnsavedTime else { return }
+        guard hasUnsavedTime else {
+            if wait { Self.queue.sync {} }
+            return
+        }
+        saveGeneration += 1
+        let generation = saveGeneration
         let pageDeltas = unsavedPages
         let dayDeltas = unsavedDays
         let awayPageDeltas = unsavedAwayPages
@@ -169,7 +178,10 @@ final class ActivityStore: ObservableObject {
             }
             guard let data = try? JSONEncoder().encode(stored) else { return }
             try? data.write(to: url, options: .atomic)
-            DispatchQueue.main.async { [weak self] in self?.adopt(stored) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.saveGeneration == generation else { return }
+                self.adopt(stored)
+            }
         }
         if wait {
             Self.queue.sync(execute: work)
@@ -264,20 +276,37 @@ final class ActivityStore: ObservableObject {
 
     // MARK: Formatting
 
-    private static let dayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
+    private static var dayCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        return calendar
+    }
 
-    static func dayKey(_ date: Date) -> String {
-        dayFormatter.string(from: date)
+    /// Split actual elapsed seconds at local midnights (days may be 23 or 25 hours).
+    static func dayAmounts(seconds: Double, endingAt time: Double, calendar: Calendar? = nil) -> [String: Double] {
+        guard seconds > 0, seconds.isFinite, time.isFinite else { return [:] }
+        let calendar = calendar ?? dayCalendar
+        var start = Date(timeIntervalSinceReferenceDate: time - seconds)
+        let end = Date(timeIntervalSinceReferenceDate: time)
+        var amounts: [String: Double] = [:]
+        while start < end {
+            guard let interval = calendar.dateInterval(of: .day, for: start), interval.end > start else { break }
+            let stop = min(end, interval.end)
+            amounts[dayKey(start, calendar: calendar), default: 0] += stop.timeIntervalSince(start)
+            start = stop
+        }
+        return amounts
+    }
+
+    static func dayKey(_ date: Date, calendar: Calendar? = nil) -> String {
+        let parts = (calendar ?? dayCalendar).dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 
     static func date(fromDayKey key: String) -> Date? {
-        dayFormatter.date(from: key)
+        let values = key.split(separator: "-").compactMap { Int($0) }
+        guard values.count == 3 else { return nil }
+        return dayCalendar.date(from: DateComponents(year: values[0], month: values[1], day: values[2]))
     }
 
     /// "1 h 5 min", "12 min", "45 s".

@@ -83,6 +83,12 @@ struct TopicClassifierRequest: Encodable {
     var paperTitle: String
     var questions: [Question]
     var pictures: [Picture]
+    struct SpecificationExcerpt: Encodable {
+        var sourceURL: String
+        var pdfPages: [Int]
+        var text: String
+    }
+    var specificationExcerpt: SpecificationExcerpt? = nil
 }
 
 private final class TopicRedirectPolicy: NSObject, URLSessionTaskDelegate {

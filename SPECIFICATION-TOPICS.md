@@ -31,6 +31,12 @@ Use Pearson Edexcel IAL specification**. Existing custom catalogs are kept until
 select a replacement; an empty catalog for a supported code gets the supplied list.
 
 Codex receives question text, cropped diagrams and the chosen catalog with topic scopes.
+For these ten modules, Inkwell also downloads the official PDF, checks its edition's
+SHA-256, and attaches extracted module pages with their source URL and PDF page numbers.
+Unit 6 receives practical requirements plus subject context (including Chemistry Units
+1–2 where earlier qualitative tests are assessable). The PDF is cached on the iPad.
+Codex is instructed to read the excerpt and classify against its assessed outcomes.
+If download or edition checks fail, classification stops and saved tags are kept.
 It assigns every assessed topic, with uncertain answers flagged for review. It does not
 generate a replacement specification for these modules. Supplied scope and provenance
 are retained locally instead of trusting the model to reproduce them.
@@ -44,3 +50,9 @@ Legacy science codes such as WPH04 and WCH04 are deliberately not aliases for th
 units. Unsupported specifications still use a custom catalog or an explicitly reviewed
 draft. Topic membership is validated, but real-model classification accuracy still needs
 review on representative papers.
+
+**Classifier Settings** loads Codex's image-capable model catalog after ChatGPT sign-in.
+You can select a model and enable its advertised Fast tier. The exact choices are sent
+to Codex; an unavailable choice produces an error. The live-updates panel shows public
+commentary as it streams, alongside app status and the selected model. These controls
+apply to the native connection; the optional terminal bridge retains its own model setup.

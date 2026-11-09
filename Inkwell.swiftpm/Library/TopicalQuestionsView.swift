@@ -19,6 +19,7 @@ struct TopicalQuestionsView: View {
     @State private var indexing = false
     @State private var indexStatus = ""
     @State private var indexTask: Task<Void, Never>?
+    @State private var showingCodexActivity = false
 
     private var catalog: ModuleTopicCatalog? { store.folders.first { $0.id == subject.id }?.topicCatalog }
     private var sourcePapers: [NoteMeta] {
@@ -57,6 +58,8 @@ struct TopicalQuestionsView: View {
                 } header: { Text("Module index") } footer: {
                     Text("FP1–FP3, M2 and Physics/Chemistry Units 4–6 include specification topic lists. Local matches need review. Codex uses your ChatGPT sign-in to tag question text and diagrams against all relevant topics. Results are saved for offline browsing.")
                 }
+
+                if showingCodexActivity { CodexClassificationActivity() }
 
                 if let catalog = catalog {
                     Section {
@@ -145,12 +148,15 @@ struct TopicalQuestionsView: View {
     private func startIndex(useCodex: Bool) {
         guard !indexing else { return }
         indexing = true
+        showingCodexActivity = useCodex && TopicServerSettings.connection == .native
+        if showingCodexActivity { NativeCodexClient.shared.prepareActivity() }
         indexStatus = "Preparing question index…"
         let notes = sourcePapers
         indexTask = Task { @MainActor in
             defer { indexing = false }
             for (number, paper) in notes.enumerated() {
                 if Task.isCancelled { break }
+                if showingCodexActivity { NativeCodexClient.shared.prepareActivity() }
                 indexStatus = "\(number + 1)/\(notes.count) · \(paper.title)"
                 do {
                     let result = try await topicIndex.index(note: paper, url: store.paths(for: paper.id).pdf, catalog: catalog, useCodex: useCodex)
@@ -218,6 +224,40 @@ struct TopicalQuestionsView: View {
             }
             creating = false
         }
+    }
+}
+
+@MainActor
+private struct CodexClassificationActivity: View {
+    @ObservedObject private var codex = NativeCodexClient.shared
+
+    var body: some View {
+        Section {
+            if !codex.activeModel.isEmpty { Text(codex.activeModel).font(.caption.weight(.semibold)) }
+            Label(codex.activityStatus.isEmpty ? "Preparing paper for Codex…" : codex.activityStatus,
+                  systemImage: codex.isClassifying ? "bubble.left.and.bubble.right" : "bubble.left")
+                .font(.subheadline).foregroundColor(.secondary)
+            if codex.progressMessages.isEmpty {
+                Text("Codex’s messages will appear here when it sends an update.")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(codex.progressMessages) { message in
+                                Text(message.text).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            Color.clear.frame(height: 1).id("codex-latest")
+                        }
+                        .font(.subheadline).textSelection(.enabled)
+                    }
+                    .onChange(of: codex.progressMessages.map { $0.text }) { _ in
+                        proxy.scrollTo("codex-latest", anchor: .bottom)
+                    }
+                }
+                .frame(maxHeight: 240)
+            }
+        } header: { Text("Codex live updates") }
     }
 }
 

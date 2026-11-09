@@ -59,6 +59,8 @@ struct ModuleTopicsEditor: View {
 struct TopicClassifierSettingsView: View {
     @ObservedObject private var codex = NativeCodexClient.shared
     @State private var connection = TopicServerSettings.connection
+    @AppStorage("topicCodexModel") private var model = ""
+    @AppStorage("topicCodexFast") private var fast = false
     var body: some View {
         Form {
             Section {
@@ -79,6 +81,23 @@ struct TopicClassifierSettingsView: View {
                 Text("The model runs remotely using your ChatGPT account's Codex allowance. Question text and cropped diagrams are sent only when you choose Classify with Codex. Saved topic indexes remain available offline.")
             }
             .disabled(codex.isClassifying || codex.isConnecting)
+            if connection == .native {
+                Section {
+                    Picker("Model", selection: $model) {
+                        Text("Codex default").tag("")
+                        ForEach(codex.models) { Text($0.name).tag($0.id) }
+                        if !model.isEmpty && !codex.models.contains(where: { $0.id == model }) {
+                            Text("\(model) (unavailable)").tag(model)
+                        }
+                    }
+                    Toggle("Fast mode", isOn: $fast)
+                        .disabled(!fast && codex.selectedModel?.fastTier == nil)
+                    Button("Refresh models") { Task { await codex.refreshAccount() } }
+                } header: { Text("Classification model") } footer: {
+                    Text("Models are loaded from Codex after sign-in. Fast mode uses the selected model’s Fast service tier and may consume more of your Codex allowance. Access depends on your account. Changes apply to the next paper.")
+                }
+                .disabled(codex.isClassifying || codex.isConnecting)
+            }
             Section("Connection") {
                 Picker("Use Codex", selection: $connection) {
                     ForEach(TopicClassifierConnection.allCases) { Text($0.label).tag($0) }

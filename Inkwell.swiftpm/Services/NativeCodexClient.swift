@@ -26,6 +26,28 @@ final class NativeCodexClient: ObservableObject {
     @Published private(set) var accountName = ""
     @Published private(set) var signInURL: URL?
     @Published private(set) var failure: String?
+    @Published private(set) var activityStatus = ""
+    @Published private(set) var progressMessages: [ProgressMessage] = []
+    @Published private(set) var models: [ModelOption] = []
+    @Published private(set) var activeModel = ""
+    struct ModelOption: Identifiable {
+        var id: String
+        var name: String
+        var effort: String
+        var isDefault: Bool
+        var fastTier: String?
+    }
+    var selectedModel: ModelOption? {
+        let id = UserDefaults.standard.string(forKey: "topicCodexModel") ?? ""
+        return id.isEmpty ? (models.first { $0.isDefault } ?? models.first) : models.first { $0.id == id }
+    }
+    struct ProgressMessage: Identifiable {
+        let id: String
+        var text: String
+    }
+    private var commentaryIDs: Set<String> = []
+    private var bufferedMessages: [ProgressMessage] = []
+    private var progressTask: Task<Void, Never>?
     private var loginID: String?
     private var running = false
     private var stopping = false
@@ -56,6 +78,7 @@ final class NativeCodexClient: ObservableObject {
         defer { isConnecting = false; scheduleIdleStop() }
         do {
             try await readAccount()
+            if isSignedIn { try await loadModels() }
             failure = nil
         } catch is CancellationError {} catch {
             failure = error.localizedDescription
@@ -97,6 +120,7 @@ final class NativeCodexClient: ObservableObject {
         do {
             _ = try await request("account/logout", params: [:])
             isSignedIn = false
+            models = []
             accountName = ""
             failure = nil
             stop()
@@ -112,6 +136,40 @@ final class NativeCodexClient: ObservableObject {
         accountName = isSignedIn ? (account?["email"] as? String ?? "ChatGPT account") : ""
     }
 
+    private func loadModels() async throws {
+        var options: [ModelOption] = []
+        var cursor: String?
+        for _ in 0..<10 {
+            var params: [String: Any] = ["limit": 100, "includeHidden": false]
+            if let cursor = cursor { params["cursor"] = cursor }
+            let result = try await request("model/list", params: params)
+            guard let data = result["data"] as? [[String: Any]] else { throw TopicIndexFailure.invalidResponse }
+            for model in data {
+                guard let id = model["model"] as? String, let name = model["displayName"] as? String,
+                      model["hidden"] as? Bool != true else { continue }
+                let modalities = model["inputModalities"] as? [String] ?? ["text", "image"]
+                guard modalities.contains("text"), modalities.contains("image") else { continue }
+                let tiers = model["serviceTiers"] as? [[String: Any]] ?? []
+                let fast = tiers.first { ($0["name"] as? String)?.lowercased() == "fast" }?["id"] as? String
+                let efforts = (model["supportedReasoningEfforts"] as? [[String: Any]] ?? []).compactMap { $0["reasoningEffort"] as? String }
+                options.append(ModelOption(id: id, name: name,
+                    effort: efforts.contains("low") ? "low" : model["defaultReasoningEffort"] as? String ?? "medium",
+                    isDefault: model["isDefault"] as? Bool == true, fastTier: fast))
+            }
+            cursor = result["nextCursor"] as? String
+            if cursor == nil { break }
+        }
+        models = options
+    }
+
+    func prepareActivity() {
+        guard !isClassifying else { return }
+        progressTask?.cancel(); progressTask = nil
+        progressMessages = []; bufferedMessages = []; commentaryIDs = []
+        activityStatus = "Preparing paper and specification…"
+        activeModel = ""
+    }
+
     func classify(_ input: TopicClassifierRequest) async throws -> TopicClassification {
         guard !isClassifying else { throw TopicIndexFailure.server("Another paper is being classified. Wait for it to finish.") }
         let items = try NativeCodexProtocol.input(for: input)
@@ -119,7 +177,14 @@ final class NativeCodexClient: ObservableObject {
         activeClassification = operation
         isClassifying = true
         failure = nil
+        progressTask?.cancel()
+        progressMessages = []
+        bufferedMessages = []
+        commentaryIDs = []
+        activityStatus = "Connecting to Codex…"
         defer {
+            flushProgress()
+            commentaryIDs = []
             activeClassification = nil
             activeThread = nil
             finalText = ""
@@ -130,25 +195,38 @@ final class NativeCodexClient: ObservableObject {
             do {
                 try await readAccount()
                 guard isSignedIn else { throw TopicIndexFailure.server("Sign in with ChatGPT in Classifier Settings first.") }
+                try await loadModels()
+                guard let model = selectedModel else { throw TopicIndexFailure.server("The selected model is unavailable. Choose a model in Classifier Settings.") }
+                let fast = UserDefaults.standard.bool(forKey: "topicCodexFast")
+                guard !fast || model.fastTier != nil else { throw TopicIndexFailure.server("Fast mode is unavailable for this model. Turn it off or choose another model in Classifier Settings.") }
+                let tier = fast ? model.fastTier! : "default"
+                activeModel = model.name + (fast ? " · Fast" : "")
                 let created = try await request("thread/start", params: ["ephemeral": true,
-                    "approvalPolicy": "never", "sandbox": "read-only", "experimentalRawEvents": false])
+                    "model": model.id, "serviceTier": tier,
+                    "approvalPolicy": "never", "sandbox": "read-only"])
                 guard let thread = created["thread"] as? [String: Any], let id = thread["id"] as? String else {
                     throw TopicIndexFailure.invalidResponse
                 }
                 activeThread = id
+                activityStatus = "Sending questions and diagrams…"
                 let turnKey = "turn:" + id
                 let output = try await waitForResponse(id: turnKey, seconds: 240) {
                     Task { @MainActor in
                         do {
                             _ = try await self.request("turn/start", params: ["threadId": id, "input": items,
-                                "effort": "low", "outputSchema": NativeCodexProtocol.outputSchema])
+                                "model": model.id, "serviceTier": tier,
+                                "effort": model.effort, "outputSchema": NativeCodexProtocol.outputSchema])
                         } catch { self.finish(turnKey, result: .failure(error)) }
                     }
                     return true
                 }
                 guard let text = output as? String else { throw TopicIndexFailure.invalidResponse }
-                return try NativeCodexProtocol.decode(text, for: input)
+                activityStatus = "Checking topic assignments…"
+                let result = try NativeCodexProtocol.decode(text, for: input)
+                activityStatus = "Codex finished · \(result.assignments.count) questions classified"
+                return result
             } catch {
+                activityStatus = error is CancellationError ? "Classification stopped" : "Classification failed · \(error.localizedDescription)"
                 stop()
                 throw error
             }
@@ -264,7 +342,23 @@ final class NativeCodexClient: ObservableObject {
                     scheduleIdleStop()
                 }
             } else if let threadID = params["threadId"] as? String, threadID == activeThread {
-                if method == "item/completed", let item = params["item"] as? [String: Any],
+                if method == "turn/started" {
+                    activityStatus = "Codex is classifying this paper…"
+                } else if method == "item/started", let item = params["item"] as? [String: Any],
+                          item["type"] as? String == "agentMessage", item["phase"] as? String == "commentary",
+                          let id = item["id"] as? String {
+                    commentaryIDs.insert(id)
+                } else if method == "item/agentMessage/delta", let id = params["itemId"] as? String,
+                          let delta = params["delta"] as? String {
+                    if commentaryIDs.contains(id) { updateProgress(id: id, text: delta, append: true) }
+                    else { activityStatus = "Codex is writing topic assignments…" }
+                } else if method == "item/completed", let item = params["item"] as? [String: Any],
+                          item["type"] as? String == "agentMessage", item["phase"] as? String == "commentary",
+                          let id = item["id"] as? String, let message = item["text"] as? String {
+                    updateProgress(id: id, text: message, append: false)
+                    commentaryIDs.remove(id)
+                    flushProgress()
+                } else if method == "item/completed", let item = params["item"] as? [String: Any],
                    item["type"] as? String == "agentMessage", item["phase"] as? String != "commentary",
                    let message = item["text"] as? String {
                     if message.utf8.count <= 1_000_000 { finalText = message }
@@ -279,6 +373,29 @@ final class NativeCodexClient: ObservableObject {
                 }
             }
         }
+    }
+
+    // Bound both memory and UI refresh frequency. Only public commentary is displayed;
+    // reasoning events and the structured final JSON are not progress messages.
+    private func updateProgress(id: String, text: String, append: Bool) {
+        if let index = bufferedMessages.firstIndex(where: { $0.id == id }) {
+            let previous = append ? bufferedMessages[index].text : ""
+            bufferedMessages[index].text = String((previous + String(text.prefix(4_000))).prefix(4_000))
+        } else {
+            bufferedMessages.append(ProgressMessage(id: id, text: String(text.prefix(4_000))))
+            if bufferedMessages.count > 8 { bufferedMessages.removeFirst(bufferedMessages.count - 8) }
+        }
+        guard progressTask == nil else { return }
+        progressTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+            self?.flushProgress()
+        }
+    }
+
+    private func flushProgress() {
+        progressTask?.cancel()
+        progressTask = nil
+        progressMessages = bufferedMessages
     }
 
     private func failPending(_ error: Error) {

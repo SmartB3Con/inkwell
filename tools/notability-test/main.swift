@@ -446,6 +446,22 @@ func checkDates() {
 // MARK: - Study time and AFK (Editor/StudyTime.swift)
 
 func checkAway() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "Asia/Nicosia")!
+    func local(_ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute))!
+    }
+    let midnight = local(11, 9)
+    let split = ActivityStore.dayAmounts(seconds: 120, endingAt: midnight.addingTimeInterval(60).timeIntervalSinceReferenceDate, calendar: calendar)
+    check(split["2026-11-08"] == 60 && split["2026-11-09"] == 60, "daily time splits a reading pause across midnight")
+    let exact = ActivityStore.dayAmounts(seconds: 30, endingAt: midnight.timeIntervalSinceReferenceDate, calendar: calendar)
+    check(exact["2026-11-08"] == 30 && exact["2026-11-09"] == nil, "time ending exactly at midnight belongs to the previous day")
+    for (month, day, hours) in [(3, 29, 23), (10, 25, 25)] {
+        let start = local(month, day)
+        let end = calendar.date(byAdding: .day, value: 1, to: start)!
+        let amounts = ActivityStore.dayAmounts(seconds: end.timeIntervalSince(start), endingAt: end.timeIntervalSinceReferenceDate, calendar: calendar)
+        check(amounts.count == 1 && amounts.values.first == Double(hours * 3600), "daily time handles a \(hours)-hour daylight-saving day")
+    }
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("away-\(UUID().uuidString)", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let paths = NotePaths(dir: dir)
@@ -486,6 +502,23 @@ func checkAway() {
     upgraded.save(wait: true)
     let again = ActivityStore(paths: oldPaths)
     check(near(again.seconds(for: page), 50) && near(again.totalAwaySeconds, 40), "AFK: … and keeps it when AFK is added")
+
+    // Reopening must see a queued save even when there are no newer deltas to save.
+    again.add(10, to: page, at: start + 10)
+    again.save()
+    again.save(wait: true)
+    let quickReopen = ActivityStore(paths: oldPaths)
+    check(near(quickReopen.totalSeconds, 60), "daily time: close waits for an earlier queued save")
+    quickReopen.add(10, to: page, at: start + 20)
+    quickReopen.save(wait: true)
+    quickReopen.add(10, to: page, at: start + 30)
+    quickReopen.save(wait: true)
+    // Let the older completion callbacks arrive after the newer save.
+    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+    check(near(quickReopen.totalSeconds, 80), "daily time: older save callbacks cannot replace newer totals")
+    let finalReopen = ActivityStore(paths: oldPaths)
+    check(near(finalReopen.totalSeconds, 80), "daily time: rapid saves do not double-count after reopening")
+    check(near(finalReopen.days.values.reduce(0, +), 80), "daily time: per-day and per-page totals agree")
 }
 
 // MARK: - Speedrun (Model/Models.swift): each page's own time

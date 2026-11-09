@@ -77,7 +77,7 @@ async fn run(home: PathBuf, callback: Callback, mut commands: mpsc::Receiver<Str
                 let id = value.get("id").cloned().unwrap_or(Value::Null);
                 if !matches!(value.get("method").and_then(Value::as_str),
                     Some("account/read" | "account/login/start" | "account/login/cancel" |
-                         "account/logout" | "thread/start" | "turn/start")) {
+                         "account/logout" | "model/list" | "thread/start" | "turn/start")) {
                     emit(callback, json!({"id": id, "error": {"code": -32601, "message": "This method is not available in Inkwell's classifier"}}));
                     continue;
                 }

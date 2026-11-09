@@ -1,4 +1,6 @@
 import Foundation
+import PDFKit
+import CryptoKit
 
 /// Pearson Edexcel IAL, first teaching 2018. These are curated browsing tags, not
 /// model-generated syllabuses. References identify the source section; some broad
@@ -145,5 +147,71 @@ enum SpecificationTopics {
         let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         // Do not map legacy science codes (WPH04/WCH04 etc.) to the 2018 syllabus.
         return all.first { $0.code == normalized }
+    }
+
+    /// Actual module pages from the same official editions used to curate the tags.
+    /// Page numbers below are PDF indices, not the printed page numbers.
+    static func excerpt(for catalog: ModuleTopicCatalog) async throws -> TopicClassifierRequest.SpecificationExcerpt? {
+        let ranges: [String: [Range<Int>]] = [
+            "WFM01": [35..<41], "WFM02": [41..<45], "WFM03": [45..<49], "WME02": [52..<55],
+            "WPH14": [30..<35], "WPH15": [35..<41], "WPH16": [30..<44, 78..<81],
+            "WCH14": [45..<59], "WCH15": [59..<71], "WCH16": [17..<74]
+        ]
+        guard let official = Self.catalog(code: catalog.code), let selected = ranges[official.code] else { return nil }
+        guard official.syllabusURL == catalog.syllabusURL, let source = URL(string: official.syllabusURL) else {
+            throw TopicIndexFailure.server("This module's specification URL has changed. Select its supplied specification in Module & Topics before classifying.")
+        }
+        let directory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true).appendingPathComponent("Specifications", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cached = directory.appendingPathComponent(source.lastPathComponent)
+        if !FileManager.default.fileExists(atPath: cached.path) {
+            var request = URLRequest(url: source)
+            request.timeoutInterval = 60
+            let (temporary, response) = try await URLSession.shared.download(for: request)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            try Task.checkCancellation()
+            let size = (try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url?.scheme == "https", http.url?.host == source.host,
+                  size > 0, size <= 20_000_000 else {
+                throw TopicIndexFailure.server("Couldn't download the official specification. Saved tags were kept; try again when the connection is available.")
+            }
+            // An atomic write prevents an interrupted download being reused as a PDF.
+            try Data(contentsOf: temporary, options: .mappedIfSafe).write(to: cached, options: .atomic)
+        }
+        let worker = Task.detached(priority: .utility) { () throws -> TopicClassifierRequest.SpecificationExcerpt in
+            let hashes = [
+                "9781446957783_IAL_Physics_Iss3.pdf": "5b363d105200e1235716dd40b20c428f95c2ec7d6dac0de060b5effd106cd256",
+                "International-A-Level-Chemistry-Spec.pdf": "1e68fdf7d854f7a61b7d505456fc00eb6727b92bd003d03226963bd8ea6f832c",
+                "international-a-level-maths-spec.pdf": "71351e66d8434cc8976fa41801b65d77bdcad56f902e45807bc635bca317b408"
+            ]
+            let data = try Data(contentsOf: cached, options: .mappedIfSafe)
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard hashes[cached.lastPathComponent] == digest else {
+                try? FileManager.default.removeItem(at: cached)
+                throw TopicIndexFailure.server("The official specification PDF has changed or is damaged. Update Inkwell before classifying against this edition.")
+            }
+            guard let document = PDFDocument(url: cached), !document.isLocked,
+                  selected.allSatisfy({ $0.upperBound <= document.pageCount }) else {
+                try? FileManager.default.removeItem(at: cached)
+                throw TopicIndexFailure.server("The cached specification couldn't be read. Try classifying again to download a fresh copy.")
+            }
+            var text = ""
+            var pages: [Int] = []
+            for range in selected {
+                for index in range {
+                    try Task.checkCancellation()
+                    guard let content = document.page(at: index)?.string, content.count > 50 else {
+                        throw TopicIndexFailure.server("Couldn't read a specification page. Your saved question tags were kept.")
+                    }
+                    pages.append(index + 1)
+                    text += "\n[Specification PDF page \(index + 1)]\n" + content
+                }
+            }
+            guard text.count <= 140_000 else { throw TopicIndexFailure.server("The specification excerpt is too large to classify safely.") }
+            return .init(sourceURL: official.syllabusURL, pdfPages: pages, text: text)
+        }
+        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
     }
 }

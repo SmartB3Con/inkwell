@@ -23,6 +23,7 @@ struct StudyCalendarView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var month = StudyCalendarView.startOfMonth(Date())
     @State private var selectedDay = ActivityStore.dayKey(Date())
+    @State private var todayKey = ActivityStore.dayKey(Date())
     @State private var subjectScope = 0   // 0 = this month, 1 = all time
 
     private var calendar: Calendar { Calendar.current }
@@ -84,12 +85,15 @@ struct StudyCalendarView: View {
             }
         }
         .onAppear { store.refreshStudyStats() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            todayKey = ActivityStore.dayKey(Date())
+        }
     }
 
     // MARK: Totals
 
     private func summaryCards(_ totals: [String: Double]) -> some View {
-        let today = totals[ActivityStore.dayKey(Date())] ?? 0
+        let today = totals[todayKey] ?? 0
         let week = total(totals, in: calendar.dateInterval(of: .weekOfYear, for: Date()))
         let thisMonth = total(totals, in: calendar.dateInterval(of: .month, for: Date()))
         let allTime = totals.values.reduce(0, +)

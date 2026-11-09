@@ -7,7 +7,7 @@ bounded structured-output contract. The model runs remotely on the user's Codex 
 there is no local model or API-key authentication.
 
 The wrapper accepts only account/login, account/read, account/logout, thread/start and
-turn/start. It enforces ephemeral read-only threads, disables interactive tools and rejects
+turn/start, plus read-only model/list discovery. It enforces ephemeral read-only threads, disables interactive tools and rejects
 server tool requests. Shutdown has its own signal and cannot be blocked by a full request
 queue. Swift stops the engine on backgrounding, cancels failed work, and releases the
 session after a short idle period. Auth files live in protected, backup-excluded app support.
