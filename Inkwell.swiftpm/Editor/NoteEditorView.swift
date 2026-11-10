@@ -41,6 +41,9 @@ struct NoteEditorView: View {
     @State private var showImporter = false
     @State private var importPurpose: ImportPurpose = .image
     @State private var errorText: String?
+    @State private var showPC = false
+    @State private var sendingToPC = false
+    @State private var pcReceipt: String?
 
     private enum ImportPurpose {
         case image, pdf
@@ -60,6 +63,7 @@ struct NoteEditorView: View {
                 onPaper: { showPaper = true },
                 onSettings: { showSettings = true },
                 onShare: share,
+                onSendToPC: sendToPC,
                 onInsertPhoto: { showPhotoPicker = true },
                 onInsertImageFile: {
                     importPurpose = .image
@@ -144,6 +148,18 @@ struct NoteEditorView: View {
         }
         .sheet(item: $shareItem) { item in
             ShareSheet(items: item.urls)
+        }
+        .sheet(isPresented: $showPC) {
+            PCConnectionView(onConnected: { showPC = false; sendToPC() })
+        }
+        .alert("Sent to PC", isPresented: Binding(get: { pcReceipt != nil }, set: { if !$0 { pcReceipt = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(pcReceipt ?? "") }
+        .overlay(alignment: .bottom) {
+            if sendingToPC {
+                ProgressView("Sending note to PC…").padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(.bottom, 70)
+            }
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { item in
@@ -245,6 +261,31 @@ struct NoteEditorView: View {
                 shareItem = ShareItem(urls: urls)
             } else {
                 errorText = "Couldn't prepare the export."
+            }
+        }
+    }
+
+    private func sendToPC() {
+        guard !sendingToPC else { return }
+        guard PCBridge.shared.isPaired else { showPC = true; return }
+        sendingToPC = true
+        let id = session.meta.id
+        let title = session.meta.title
+        session.export(.pdf) { urls in
+            guard let file = urls?.first else {
+                sendingToPC = false; errorText = "Couldn't prepare the note for your PC."; return
+            }
+            Task { @MainActor in
+                defer {
+                    sendingToPC = false
+                    if file.deletingLastPathComponent().deletingLastPathComponent() == NoteExporter.exportRoot {
+                        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                    }
+                }
+                do {
+                    try await PCBridge.shared.send(file: file, noteID: id, title: title)
+                    pcReceipt = "\(title) is saved in Inkwell on PC, including its handwriting and images."
+                } catch { errorText = PCBridge.describe(error) }
             }
         }
     }

@@ -16,6 +16,7 @@ on:
       - 'Inkwell.swiftpm/Services/SpecificationTopics.swift'
       - 'Inkwell.swiftpm/Services/TopicClassifier.swift'
       - 'Inkwell.swiftpm/Services/NativeCodex*.swift'
+      - 'Inkwell.swiftpm/Services/PCBridge.swift'
       - 'Inkwell.swiftpm/Resources/TopicBridge/**'
       - 'tools/test-topic-bridge.py'
       - 'Inkwell.swiftpm/App/EnergyPolicy.swift'
@@ -97,6 +98,7 @@ jobs:
             Inkwell.swiftpm/Services/TopicClassifier.swift \
             Inkwell.swiftpm/Services/NativeCodexProtocol.swift \
             Inkwell.swiftpm/Services/NativeCodexClient.swift \
+            Inkwell.swiftpm/Services/PCBridge.swift \
             Inkwell.swiftpm/App/EnergyPolicy.swift \
             Inkwell.swiftpm/Services/PaperRenderer.swift \
             Inkwell.swiftpm/Ink/InkModel.swift \

@@ -57,6 +57,7 @@ struct LibraryView: View {
     @State private var showImporter = false
     @State private var showPhotoPicker = false
     @State private var showSettings = false
+    @State private var showPC = false
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var shareItem: ShareItem?
     @State private var busyMessage: String?
@@ -262,6 +263,7 @@ struct LibraryView: View {
         .sheet(isPresented: $showSettings) {
             LibrarySettingsSheet()
         }
+        .sheet(isPresented: $showPC) { PCConnectionView() }
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: [.pdf, .image, .data, .package] + NoteStore.notabilityTypes,
@@ -443,6 +445,11 @@ struct LibraryView: View {
 
     private var sidebarFooter: some View {
         HStack {
+            Button { showPC = true } label: {
+                Label("PC & Links", systemImage: "desktopcomputer")
+                    .foregroundColor(.white.opacity(0.8)).frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
             Button {
                 showSettings = true
             } label: {

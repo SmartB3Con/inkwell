@@ -43,6 +43,9 @@ struct InkSettingsView: View {
                 }
 
                 BackupSection()
+                Section("PC connection") {
+                    NavigationLink { PCConnectionView() } label: { Label("PC & Links", systemImage: "desktopcomputer") }
+                }
 
                 Section {
                     Button {

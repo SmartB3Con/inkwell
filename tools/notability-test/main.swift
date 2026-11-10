@@ -923,6 +923,15 @@ do {
     check(try JSONDecoder().decode(Folder.self, from: legacy).topicCatalog == nil, "old subject metadata loads without a topic catalog")
 } catch { check(false, "question topic indexing: \(error)") }
 print("\n== energy and subject ordering")
+print("\n== PC connection boundaries")
+for address in ["http://192.168.1.185:8766", "10.2.3.4:8766", "http://172.31.2.1:8766"] {
+    do { _ = try PCBridge.validatedAddress(address); check(true, "PC pairing accepts a private Wi-Fi address") }
+    catch { check(false, "PC pairing rejected a local address: \(error)") }
+}
+for address in ["http://example.com:8766", "http://8.8.8.8", "http://192.168.1.1/path", "http://user:pass@192.168.1.1", "http://192.168.1.1#fragment", "http://172.32.1.1", "http://192.168.01.1"] {
+    do { _ = try PCBridge.validatedAddress(address); check(false, "PC pairing must reject public or ambiguous addresses") }
+    catch { check(true, "PC pairing rejects public or ambiguous addresses") }
+}
 checkEnergyAndOrdering()
 if let folder = paperFolder {
     print("\n== real papers")

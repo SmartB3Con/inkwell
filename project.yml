@@ -37,15 +37,21 @@ targets:
         CFBundleDisplayName: Inkwell
         CFBundleShortVersionString: "3.0"
         CFBundleVersion: "1"
-        # Only the same-device terminal bridge may use plain HTTP.
+        NSLocalNetworkUsageDescription: Connect to your PC to send notes and receive links over your Wi-Fi.
+        # HTTP is limited to localhost and private LAN address ranges.
         NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
           NSExceptionDomains:
             localhost:
               NSExceptionAllowsInsecureHTTPLoads: true
               NSIncludesSubdomains: false
+            "10.0.0.0/8":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "172.16.0.0/12":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "192.168.0.0/16":
+              NSExceptionAllowsInsecureHTTPLoads: true
         UILaunchScreen: {}
-        NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations:

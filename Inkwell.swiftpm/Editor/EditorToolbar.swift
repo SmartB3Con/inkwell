@@ -16,6 +16,7 @@ struct EditorNavBar: View {
     let onPaper: () -> Void
     let onSettings: () -> Void
     let onShare: (ShareKind) -> Void
+    let onSendToPC: () -> Void
     let onInsertPhoto: () -> Void
     let onInsertImageFile: () -> Void
     let onAppendPDF: () -> Void
@@ -108,6 +109,7 @@ struct EditorNavBar: View {
             chatGPTButton
             barButton("plus.rectangle.on.rectangle", label: "Add page") { session.addPage() }
             shareMenu
+            barButton("desktopcomputer", label: "Send to PC") { onSendToPC() }
             moreMenu
             barButton("sidebar.right", active: showPages && !session.showChatGPT && !session.showVersions, label: "Pages") {
                 withAnimation(.easeInOut(duration: 0.22)) {
@@ -212,6 +214,7 @@ struct EditorNavBar: View {
 
     private var shareMenu: some View {
         Menu {
+            Button(action: onSendToPC) { Label("Send to PC", systemImage: "desktopcomputer") }
             Button { onShare(.pdf) } label: { Label("Export as PDF", systemImage: "doc.richtext") }
             Button { onShare(.images) } label: { Label("Export Pages as Images", systemImage: "photo.on.rectangle") }
             Button { onShare(.inkwell) } label: { Label("Export Inkwell Note", systemImage: "square.and.arrow.up.on.square") }
