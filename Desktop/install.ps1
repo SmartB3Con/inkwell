@@ -20,7 +20,7 @@ $shortcutShell = New-Object -ComObject WScript.Shell
 foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
     $shortcut = $shortcutShell.CreateShortcut((Join-Path $folder 'Inkwell on PC.lnk'))
     $shortcut.TargetPath = $pythonw
-    $shortcut.Arguments = '"' + (Join-Path $destination 'inkwell_pc.py') + '"'
+    $shortcut.Arguments = '"' + (Join-Path $destination 'inkwell_pc.py') + '" --show'
     $shortcut.WorkingDirectory = $destination
     $shortcut.IconLocation = Join-Path $destination 'AppIcon.ico'
     $shortcut.Description = 'Receive Inkwell notes and send links to your iPad over Wi-Fi'

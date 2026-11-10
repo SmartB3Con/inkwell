@@ -3,8 +3,9 @@
 Local Windows note viewer and link sender. Uses Python/Tk, PDFium (through
 pypdfium2) and Pillow. No cloud relay or subscription.
 
-Open **Inkwell on PC** from the desktop or Start menu. It starts in the system tray
-beside the clock. Click its tray icon (or reopen the shortcut) to show the viewer.
+Open **Inkwell on PC** from the desktop or Start menu to show the viewer. Closing
+it leaves the receiver in the system tray beside the clock. Click its tray icon
+or reopen the shortcut to show the viewer again.
 Click **Pair iPad** and enter
 the shown address and single-use code in Inkwell's **PC & Links** screen. Allow the
 iPad's Local Network permission. Both devices must be on the same Wi-Fi.
