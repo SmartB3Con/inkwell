@@ -1,0 +1,142 @@
+name: Package IPA with verified native checks
+on:
+  workflow_dispatch:
+    inputs:
+      native_job:
+        description: Successful native job that published the current archive
+        required: true
+        default: '129964127003'
+      checks_run:
+        description: Successful full iOS regression run for these exact sources
+        required: true
+        default: '42851532712'
+      version:
+        description: Increasing Inkwell version
+        required: true
+        default: '3.1.10'
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      archive_sha256: ${{ steps.proof.outputs.archive_sha256 }}
+      version: ${{ steps.proof.outputs.version }}
+      build_number: ${{ steps.proof.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact sources and completed native/regression checks
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NATIVE_JOB: ${{ inputs.native_job }}
+          CHECKS_RUN: ${{ inputs.checks_run }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
+        run: python3 tools/verify-native-release.py
+  build:
+    needs: verify
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    env:
+      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+      RELEASE_BUILD: ${{ needs.verify.outputs.build_number }}
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Download and verify the native component
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_SHA256: ${{ needs.verify.outputs.archive_sha256 }}
+          COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
+        run: |
+          mkdir -p Frameworks
+          gh release download native-codex --pattern 'InkwellCodex.xcframework.tar.gz' --pattern 'native-codex.json' --dir Frameworks
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os
+          root = Path('Frameworks')
+          meta = json.loads((root / 'native-codex.json').read_text())
+          digest = hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()
+          assert digest == os.environ['EXPECTED_SHA256'] == meta['archiveSHA256']
+          assert meta['componentKey'] == os.environ['COMPONENT_KEY']
+          PY
+          tar -xzf Frameworks/InkwellCodex.xcframework.tar.gz -C Frameworks
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Copy the app sources out of the Swift Playgrounds package
+        run: |
+          rm -rf AppSources
+          mkdir -p AppSources
+          rsync -a --exclude 'Package.swift' --exclude '.*' Inkwell.swiftpm/ AppSources/
+          cp Frameworks/Licenses/* AppSources/Resources/NativeCodexNotices/
+
+      - name: Stamp the build (shown in Settings and Note Info)
+        run: |
+          cat > AppSources/App/BuildInfo.swift <<EOF
+          enum BuildInfo {
+              static let commit = "$(git rev-parse --short HEAD)"
+              static let date = "$(date -u +'%-d %b %Y, %H:%M') UTC"
+              static var label: String { date.isEmpty ? commit : "\(commit) · \(date)" }
+          }
+          EOF
+
+      - name: Apply the verified increasing version
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, re
+          version, build = os.environ['RELEASE_VERSION'], os.environ['RELEASE_BUILD']
+          assert re.fullmatch(r'3\.1\.\d+', version) and build.isdigit()
+          path = Path('project.yml')
+          text = path.read_text()
+          for old, new in [('CFBundleShortVersionString: "3.0"', f'CFBundleShortVersionString: "{version}"'), ('CFBundleVersion: "1"', f'CFBundleVersion: "{build}"'), ('MARKETING_VERSION: "3.0"', f'MARKETING_VERSION: "{version}"'), ('CURRENT_PROJECT_VERSION: "1"', f'CURRENT_PROJECT_VERSION: "{build}"')]:
+              assert old in text, old
+              text = text.replace(old, new)
+          path.write_text(text)
+          PY
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      - name: Build
+        run: |
+          xcodebuild \
+            -project Inkwell.xcodeproj \
+            -scheme Inkwell \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            -quiet \
+            build
+
+      - name: Package Inkwell.ipa
+        run: |
+          rm -rf Payload Inkwell.ipa
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Inkwell.app Payload/
+          zip -qry Inkwell.ipa Payload
+
+      # A release file, not an artifact: artifacts count against the free plan's 500 MB of
+      # storage, and each build used to keep a 50 MB copy for a month. This one is replaced.
+      - name: Put Inkwell.ipa on the "Latest build" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view latest-build > /dev/null 2>&1 || \
+            gh release create latest-build --prerelease --target "$GITHUB_SHA" \
+              --title "Latest build" --notes "Inkwell.ipa from the newest build."
+          gh release upload latest-build Inkwell.ipa --clobber
+          gh release edit latest-build --notes "Inkwell $RELEASE_VERSION, from $(git rev-parse --short HEAD)."
