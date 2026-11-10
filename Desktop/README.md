@@ -48,3 +48,11 @@ install the free dependencies if missing. The viewer and protocol tests are in
 this folder. Third-party notices are installed alongside the program: PDFium and
 pypdfium2 use permissive licenses, as does Pillow; their bundled license files
 remain in the installed Python packages.
+
+## Reading notes
+
+Pages flow continuously in one scrollable view. Wheel and trackpad movement uses a
+lower fixed sensitivity with smooth motion; no sensitivity setting is required.
+Only pages near the viewport are rendered. Use Fit width or the zoom buttons
+(Ctrl + wheel also zooms). The note header shows its full saved location on this
+PC, received time and page count. Show in folder selects the PDF in Explorer.

@@ -304,17 +304,21 @@ def run_window(store, server, start_hidden=True):
     import tkinter as tk
     from tkinter import ttk, messagebox
     from win_tray import Tray
+    from pdf_view import PDFView
 
     root = tk.Tk()
     if start_hidden:
         root.withdraw()
     root.title("Inkwell on PC")
-    root.geometry("1120x820")
+    root.geometry(f"1120x{min(780, root.winfo_screenheight() - 130)}")
     root.minsize(820, 600)
     root.configure(bg="#f5f5fa")
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure("TButton", padding=8, font=("Segoe UI", 10))
+    style.configure("TButton", padding=(14, 9), font=("Segoe UI", 10), background="#eef1fa", foreground="#37456a", borderwidth=0)
+    style.map("TButton", background=[("active", "#dfe6f8")])
+    style.configure("Treeview", background="#f8f9fd", fieldbackground="#f8f9fd", borderwidth=0, foreground="#34415c")
+    style.map("Treeview", background=[("selected", "#e0e6fa")], foreground=[("selected", "#273b7d")])
     style.configure("Treeview", rowheight=38, font=("Segoe UI", 11))
     style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
     style.configure("TLabel", font=("Segoe UI", 10))
@@ -325,25 +329,27 @@ def run_window(store, server, start_hidden=True):
         del original
         root.iconphoto(True, root._icon)
 
-    header = tk.Frame(root, bg="#343767", height=64)
+    header = tk.Frame(root, bg="#283653", height=64)
     header.pack(fill="x")
-    tk.Label(header, text="Inkwell on PC", font=("Segoe UI", 19, "bold"), fg="white", bg="#343767").pack(side="left", padx=20, pady=14)
+    tk.Label(header, text="Inkwell on PC", font=("Segoe UI", 19, "bold"), fg="white", bg="#283653").pack(side="left", padx=20, pady=14)
     status = tk.StringVar(value="Ready to receive notes over Wi-Fi")
     ttk.Button(header, text="Pair iPad", command=lambda: pairing()).pack(side="right", padx=16)
+    footer = tk.Label(root, textvariable=status, anchor="w", bg="#fff", fg="#78849a", padx=18, pady=9, font=("Segoe UI", 9))
+    footer.pack(side="bottom", fill="x")
     body = tk.PanedWindow(root, orient="horizontal", sashwidth=6, bg="#e2e3eb")
     body.pack(fill="both", expand=True)
-    sidebar = tk.Frame(body, bg="#f7f7fc", width=280)
+    sidebar = tk.Frame(body, bg="#f8f9fd", width=280)
     body.add(sidebar, minsize=250, width=285)
-    tk.Label(sidebar, text="SENT NOTES", bg="#f7f7fc", fg="#555879", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16, pady=(18, 8))
+    tk.Label(sidebar, text="YOUR NOTES", bg="#f8f9fd", fg="#555879", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16, pady=(18, 8))
     tree = ttk.Treeview(sidebar, show="tree", selectmode="browse")
     tree.pack(fill="both", expand=True, padx=12, pady=4)
-    link_box = tk.Frame(sidebar, bg="#f7f7fc")
+    link_box = tk.Frame(sidebar, bg="#f8f9fd")
     link_box.pack(fill="x", padx=14, pady=16)
-    tk.Label(link_box, text="Send a link to iPad", bg="#f7f7fc", font=("Segoe UI", 11, "bold")).pack(anchor="w")
+    tk.Label(link_box, text="Send a link to iPad", bg="#f8f9fd", font=("Segoe UI", 11, "bold")).pack(anchor="w")
     link_entry = ttk.Entry(link_box, font=("Segoe UI", 11))
     link_entry.pack(fill="x", pady=8)
     link_status = tk.StringVar(value="Open PC & Links in Inkwell to receive it.")
-    link_status_label = tk.Label(link_box, textvariable=link_status, bg="#f7f7fc", fg="#62657b", wraplength=245, justify="left")
+    link_status_label = tk.Label(link_box, textvariable=link_status, bg="#f8f9fd", fg="#62657b", wraplength=245, justify="left")
     link_status_label.pack(anchor="w", pady=(6, 0))
     viewer = tk.Frame(body, bg="#e7e8ee")
     body.add(viewer, minsize=500)
@@ -352,13 +358,18 @@ def run_window(store, server, start_hidden=True):
     controls = ttk.Frame(viewer, padding=(12, 4))
     controls.pack(fill="x")
     page_label = tk.StringVar(value="No note selected")
-    canvas = tk.Canvas(viewer, bg="#e7e8ee", highlightthickness=0)
-    vertical = ttk.Scrollbar(viewer, orient="vertical", command=canvas.yview)
-    vertical.pack(side="right", fill="y")
-    canvas.configure(yscrollcommand=vertical.set)
-    canvas.pack(fill="both", expand=True)
-    footer = tk.Label(root, textvariable=status, anchor="w", bg="#fff", fg="#555879", padx=16, pady=8, font=("Segoe UI", 10))
-    footer.pack(fill="x")
+    location = tk.StringVar(value="Choose a received note to see its saved location")
+    detail = tk.StringVar(value="All pages scroll together · Ctrl + wheel to zoom")
+    file_bar = tk.Frame(viewer, bg="white")
+    file_bar.pack(fill="x")
+    tk.Label(file_bar, textvariable=detail, bg="white", fg="#7b879c", font=("Segoe UI", 9), anchor="w").pack(fill="x", padx=18, pady=(2, 8))
+    path_row = tk.Frame(file_bar, bg="white")
+    path_row.pack(fill="x", padx=18, pady=(0, 14))
+    tk.Label(path_row, text="Saved on this PC", bg="white", fg="#6f7d95", font=("Segoe UI", 9)).pack(anchor="w")
+    ttk.Entry(path_row, textvariable=location, state="readonly", font=("Segoe UI", 9)).pack(side="left", fill="x", expand=True, pady=(4, 0))
+    ttk.Button(path_row, text="Show in folder", command=lambda: reveal_note()).pack(side="left", padx=(8, 0))
+    pdf_view = PDFView(viewer, PDF_LOCK, lambda page, total: page_label.set(f"Page {page} of {total}"), status.set)
+    pdf_view.pack(fill="both", expand=True)
     current = {"id": None, "file": None, "doc": None, "page": 0, "photo": None,
                "render": None, "visible": not start_hidden, "closing": False}
 
@@ -373,68 +384,43 @@ def run_window(store, server, start_hidden=True):
                     pass
 
     def draw():
-        current["render"] = None
-        if not current["visible"]:
-            return
-        doc = current["doc"]
-        if doc is None:
-            canvas.delete("all")
-            canvas.create_text(max(200, canvas.winfo_width() // 2), 180,
-                text="Send a note from your iPad\n\nTap the computer button in an open note.",
-                fill="#686b83", font=("Segoe UI", 15), justify="center")
-            return
-        try:
-            from PIL import ImageTk
-            with PDF_LOCK, closing(doc[current["page"]]) as page:
-                width, height = page.get_size()
-                scale = max(0.15, min(2.5, (canvas.winfo_width() - 40) / width))
-                if width * height * scale * scale > 16_000_000:
-                    scale = (16_000_000 / (width * height)) ** 0.5
-                bitmap = page.render(scale=scale)
-                image = bitmap.to_pil().copy()
-                bitmap.close()
-            photo = ImageTk.PhotoImage(image)
-            current["photo"] = photo
-            canvas.delete("all")
-            canvas.create_image(max(20, (canvas.winfo_width() - image.width) // 2), 16, anchor="nw", image=photo)
-            canvas.configure(scrollregion=(0, 0, max(canvas.winfo_width(), image.width + 40), image.height + 32))
-            with PDF_LOCK:
-                page_label.set(f"Page {current['page'] + 1} of {len(doc)}")
-        except Exception:
-            status.set("Couldn't render this page. Try sending the note again.")
+        if current["visible"]:
+            pdf_view.active = True
+            pdf_view.relayout()
 
     def schedule_draw(_=None):
-        if not current["visible"]:
-            return
-        if current["render"]:
-            root.after_cancel(current["render"])
-        current["render"] = root.after(150, draw)
+        if current["visible"]:
+            pdf_view.active = True
+            pdf_view.resized()
+
+    def reveal_note():
+        if current["file"]:
+            import subprocess
+            subprocess.Popen(["explorer.exe", "/select,", str(store.root / "notes" / current["file"])])
+        else:
+            os.startfile(str(store.root / "notes"))
 
     def open_note(note_id, force=False):
         if not current["visible"]:
             current["id"] = note_id
             return
-        import pypdfium2 as pdfium
         with store.lock:
             record = store.state["notes"].get(note_id)
             if not record:
                 return
             record = dict(record)
-        if current["file"] == record["file"] and current["doc"] is not None and not force:
+        if current["file"] == record["file"] and pdf_view.doc is not None and not force:
             return
         try:
-            with PDF_LOCK:
-                document = pdfium.PdfDocument(str(store.root / "notes" / record["file"]))
+            pdf_view.open(store.root / "notes" / record["file"])
         except Exception:
-            status.set("Couldn't open this saved note. Send it again from your iPad.")
+            status.set("Couldn't open this note. Try sending it again from your iPad.")
             return
-        if current["doc"]:
-            with PDF_LOCK:
-                current["doc"].close()
-        current.update(id=note_id, file=record["file"], doc=document, page=0)
+        current.update(id=note_id, file=record["file"])
         title.set(record["title"])
-        canvas.yview_moveto(0)
-        schedule_draw()
+        location.set(str(store.root / "notes" / record["file"]))
+        received = dt.datetime.fromisoformat(record["updatedAt"]).astimezone().strftime("%d %b, %H:%M")
+        detail.set(f"{record['pages']} pages  ·  Received {received}  ·  Ctrl + wheel to zoom")
         clean_old_files()
 
     def refresh_notes(select=None):
@@ -452,13 +438,6 @@ def run_window(store, server, start_hidden=True):
             tree.selection_set(select)
             tree.see(select)
             open_note(select)
-
-    def turn(delta):
-        if current["doc"]:
-            with PDF_LOCK:
-                current["page"] = min(len(current["doc"]) - 1, max(0, current["page"] + delta))
-            canvas.yview_moveto(0)
-            schedule_draw()
 
     def pairing():
         code = store.begin_pairing()
@@ -496,15 +475,8 @@ def run_window(store, server, start_hidden=True):
 
     def hide_to_tray():
         current["visible"] = False
-        if current["render"]:
-            root.after_cancel(current["render"])
-            current["render"] = None
-        if current["doc"] is not None:
-            with PDF_LOCK:
-                current["doc"].close()
-        current["doc"] = None
-        current["photo"] = None
-        canvas.delete("all")
+        pdf_view.active = False
+        pdf_view.clear()
         root.withdraw()
 
     def poll(_event=None):
@@ -544,14 +516,12 @@ def run_window(store, server, start_hidden=True):
 
     ttk.Button(link_box, text="Send link", command=send_link).pack(fill="x", pady=(0, 4), before=link_status_label)
     link_entry.bind("<Return>", send_link)
-    ttk.Button(controls, text="← Previous", command=lambda: turn(-1)).pack(side="left")
-    ttk.Button(controls, text="Next →", command=lambda: turn(1)).pack(side="left", padx=6)
+    ttk.Label(controls, text="Continuous reading").pack(side="left", padx=6)
+    ttk.Button(controls, text="−", width=3, command=lambda: pdf_view.set_zoom(max(.5, pdf_view.zoom - .15))).pack(side="left", padx=(14, 3))
+    ttk.Button(controls, text="Fit width", command=lambda: pdf_view.set_zoom(1.0)).pack(side="left")
+    ttk.Button(controls, text="+", width=3, command=lambda: pdf_view.set_zoom(min(2.5, pdf_view.zoom + .15))).pack(side="left", padx=3)
     ttk.Label(controls, textvariable=page_label).pack(side="right", padx=8)
     tree.bind("<<TreeviewSelect>>", lambda _: open_note(tree.selection()[0]) if tree.selection() else None)
-    canvas.bind("<Configure>", schedule_draw)
-    canvas.bind("<MouseWheel>", lambda event: canvas.yview_scroll(int(-event.delta / 120) * 3, "units"))
-    root.bind("<Prior>", lambda _: turn(-1))
-    root.bind("<Next>", lambda _: turn(1))
     root.protocol("WM_DELETE_WINDOW", hide_to_tray)
     root.bind("<Unmap>", lambda event: hide_to_tray() if event.widget == root and root.state() == "iconic" else None)
     tray = Tray(Path(__file__).with_name("AppIcon.ico"), store.notify)

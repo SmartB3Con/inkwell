@@ -8,7 +8,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 $destination = Join-Path $env:LOCALAPPDATA 'Programs\InkwellPC'
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
-foreach ($name in @('inkwell_pc.py', 'win_tray.py', 'README.md', 'requirements.txt')) {
+foreach ($name in @('inkwell_pc.py', 'win_tray.py', 'pdf_view.py', 'README.md', 'requirements.txt')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $destination $name) -Force
 }
 Copy-Item -LiteralPath (Join-Path (Split-Path $PSScriptRoot -Parent) 'AppIcon.png') -Destination (Join-Path $destination 'AppIcon.png') -Force
