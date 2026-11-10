@@ -62,6 +62,7 @@ class Store:
         self.lock = threading.RLock()
         self.upload_lock = threading.Lock()
         self.events = queue.Queue(maxsize=100)
+        self.notify_hook = None
         self.code = ""
         self.code_until = 0
         self.attempts = {}
@@ -80,6 +81,12 @@ class Store:
             self.events.put_nowait((kind, value))
         except queue.Full:
             pass
+        hook = self.notify_hook
+        if hook:
+            try:
+                hook()
+            except Exception:
+                pass  # A closing window never prevents the note being saved.
 
     def begin_pairing(self):
         with self.lock:
@@ -293,13 +300,14 @@ class Handler(BaseHTTPRequestHandler):
             store.upload_lock.release()
 
 
-def run_window(store, server):
+def run_window(store, server, start_hidden=True):
     import tkinter as tk
     from tkinter import ttk, messagebox
-    import pypdfium2 as pdfium
-    from PIL import ImageTk
+    from win_tray import Tray
 
     root = tk.Tk()
+    if start_hidden:
+        root.withdraw()
     root.title("Inkwell on PC")
     root.geometry("1120x820")
     root.minsize(820, 600)
@@ -312,7 +320,9 @@ def run_window(store, server):
     style.configure("TLabel", font=("Segoe UI", 10))
     icon = Path(__file__).with_name("AppIcon.png")
     if icon.exists():
-        root._icon = tk.PhotoImage(file=str(icon))
+        original = tk.PhotoImage(file=str(icon))
+        root._icon = original.subsample(8, 8)
+        del original
         root.iconphoto(True, root._icon)
 
     header = tk.Frame(root, bg="#343767", height=64)
@@ -349,7 +359,8 @@ def run_window(store, server):
     canvas.pack(fill="both", expand=True)
     footer = tk.Label(root, textvariable=status, anchor="w", bg="#fff", fg="#555879", padx=16, pady=8, font=("Segoe UI", 10))
     footer.pack(fill="x")
-    current = {"id": None, "file": None, "doc": None, "page": 0, "photo": None, "render": None}
+    current = {"id": None, "file": None, "doc": None, "page": 0, "photo": None,
+               "render": None, "visible": not start_hidden, "closing": False}
 
     def clean_old_files():
         with store.lock:
@@ -363,6 +374,8 @@ def run_window(store, server):
 
     def draw():
         current["render"] = None
+        if not current["visible"]:
+            return
         doc = current["doc"]
         if doc is None:
             canvas.delete("all")
@@ -371,6 +384,7 @@ def run_window(store, server):
                 fill="#686b83", font=("Segoe UI", 15), justify="center")
             return
         try:
+            from PIL import ImageTk
             with PDF_LOCK, closing(doc[current["page"]]) as page:
                 width, height = page.get_size()
                 scale = max(0.15, min(2.5, (canvas.winfo_width() - 40) / width))
@@ -390,17 +404,23 @@ def run_window(store, server):
             status.set("Couldn't render this page. Try sending the note again.")
 
     def schedule_draw(_=None):
+        if not current["visible"]:
+            return
         if current["render"]:
             root.after_cancel(current["render"])
         current["render"] = root.after(150, draw)
 
     def open_note(note_id, force=False):
+        if not current["visible"]:
+            current["id"] = note_id
+            return
+        import pypdfium2 as pdfium
         with store.lock:
             record = store.state["notes"].get(note_id)
             if not record:
                 return
             record = dict(record)
-        if current["file"] == record["file"] and not force:
+        if current["file"] == record["file"] and current["doc"] is not None and not force:
             return
         try:
             with PDF_LOCK:
@@ -467,7 +487,29 @@ def run_window(store, server):
         except ValueError as error:
             link_status.set(str(error))
 
-    def poll():
+    def show_window():
+        current["visible"] = True
+        root.deiconify()
+        root.lift()
+        refresh_notes(store.state.get("lastNoteID"))
+        schedule_draw()
+
+    def hide_to_tray():
+        current["visible"] = False
+        if current["render"]:
+            root.after_cancel(current["render"])
+            current["render"] = None
+        if current["doc"] is not None:
+            with PDF_LOCK:
+                current["doc"].close()
+        current["doc"] = None
+        current["photo"] = None
+        canvas.delete("all")
+        root.withdraw()
+
+    def poll(_event=None):
+        if current["closing"]:
+            return
         for _ in range(100):
             try:
                 kind, value = store.events.get_nowait()
@@ -480,15 +522,23 @@ def run_window(store, server):
                 status.set("iPad connected — ready to receive notes")
             elif kind == "links-read":
                 link_status.set("Your iPad checked for links at " + dt.datetime.now().strftime("%H:%M"))
-            elif kind == "focus":
-                root.deiconify()
-                root.lift()
-        root.after(500, poll)
+            elif kind in ("focus", "tray-open"):
+                show_window()
+            elif kind == "tray-link":
+                show_window()
+                link_entry.focus_set()
+            elif kind == "tray-pair":
+                show_window()
+                pairing()
+            elif kind == "tray-quit":
+                quit_app()
+                return
 
-    def close():
-        if current["doc"]:
-            with PDF_LOCK:
-                current["doc"].close()
+    def quit_app():
+        current["closing"] = True
+        store.notify_hook = None
+        hide_to_tray()
+        tray.stop()
         threading.Thread(target=server.shutdown, daemon=True).start()
         root.destroy()
 
@@ -502,10 +552,16 @@ def run_window(store, server):
     canvas.bind("<MouseWheel>", lambda event: canvas.yview_scroll(int(-event.delta / 120) * 3, "units"))
     root.bind("<Prior>", lambda _: turn(-1))
     root.bind("<Next>", lambda _: turn(1))
-    root.protocol("WM_DELETE_WINDOW", close)
+    root.protocol("WM_DELETE_WINDOW", hide_to_tray)
+    root.bind("<Unmap>", lambda event: hide_to_tray() if event.widget == root and root.state() == "iconic" else None)
+    tray = Tray(Path(__file__).with_name("AppIcon.ico"), store.notify)
+    tray.start()
+    root.bind("<<InkwellPCEvent>>", poll)
+    store.notify_hook = lambda: root.event_generate("<<InkwellPCEvent>>", when="tail")
     refresh_notes(store.state.get("lastNoteID"))
-    root.after(200, draw)
-    root.after(500, poll)
+    root.after(100, poll)
+    if not start_hidden:
+        root.after(200, draw)
     clean_old_files()
     root.mainloop()
 
@@ -515,6 +571,7 @@ def main():
     parser.add_argument("--data-dir", default=str(Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "InkwellPC"))
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--show", action="store_true", help="Open the viewer instead of starting in the tray")
     args = parser.parse_args()
     try:
         server = Server(("0.0.0.0", args.port), Store(args.data_dir))
@@ -530,8 +587,8 @@ def main():
     if args.headless:
         server.serve_forever()
     else:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        run_window(server.store, server)
+        threading.Thread(target=lambda: server.serve_forever(poll_interval=2), daemon=True).start()
+        run_window(server.store, server, start_hidden=not args.show)
         server.server_close()
 
 

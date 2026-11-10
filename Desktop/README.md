@@ -3,7 +3,9 @@
 Local Windows note viewer and link sender. Uses Python/Tk, PDFium (through
 pypdfium2) and Pillow. No cloud relay or subscription.
 
-Open **Inkwell on PC** from the desktop or Start menu. Click **Pair iPad** and enter
+Open **Inkwell on PC** from the desktop or Start menu. It starts in the system tray
+beside the clock. Click its tray icon (or reopen the shortcut) to show the viewer.
+Click **Pair iPad** and enter
 the shown address and single-use code in Inkwell's **PC & Links** screen. Allow the
 iPad's Local Network permission. Both devices must be on the same Wi-Fi.
 
@@ -18,9 +20,16 @@ Paste an HTTP(S) link into the PC's link box and click **Send link**. The iPad's
 every ten seconds while visible and active. Tap a link to open it. Received links
 are cached on iPad; the PC keeps the latest 200 links.
 
-Keep the PC program open or minimized to receive notes and serve links. Closing
-the window stops the receiver. Notes remain saved under `%LOCALAPPDATA%\InkwellPC`.
+Closing or minimizing the viewer hides it to the system tray; it continues receiving
+notes and serving links. Right-click the tray icon for **Open Inkwell**, **Send a
+link**, **Pair iPad** and **Quit Inkwell**. Quit stops the receiver. Notes remain
+saved under `%LOCALAPPDATA%\InkwellPC`.
 The program is installed under `%LOCALAPPDATA%\Programs\InkwellPC`.
+
+There is no browser engine or virtual machine. PDF pages render only while the
+viewer is visible; document/image buffers are released when hidden. The tray and
+UI react to events without a repeating UI poll. PDF rendering modules load only
+when a note actually needs them. No login/startup entry is added automatically.
 
 The receiver listens on TCP 8766. Pairing expires in five minutes, is rate limited
 and generates a device token stored in the iPad Keychain. PC storage contains token
@@ -29,9 +38,9 @@ Wi-Fi. It accepts no browser origins, provides no file downloads or shell comman
 and only renders uploaded PDFs. Notes are limited to 150 MB each. Incomplete or
 invalid uploads keep the previous saved copy. No links are opened automatically.
 
-If Windows blocks incoming connections, the installer uses a narrowly scoped rule
-for this program, TCP 8766 and the local Wi-Fi subnet. It does not change your
-network profile. No router port forwarding is required.
+The installer leaves Windows Firewall and your network profile unchanged. Windows
+must already permit this Python program to receive local connections. No router
+port forwarding is required.
 
 `install.ps1` installs shortcuts and uses the existing Python interpreter. It can
 install the free dependencies if missing. The viewer and protocol tests are in
