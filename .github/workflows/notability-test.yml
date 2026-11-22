@@ -22,6 +22,8 @@ on:
       - 'Inkwell.swiftpm/App/EnergyPolicy.swift'
       - 'Inkwell.swiftpm/Services/PaperRenderer.swift'
       - 'Inkwell.swiftpm/Ink/InkModel.swift'
+      - 'Inkwell.swiftpm/Ink/InkGeometry.swift'
+      - 'Inkwell.swiftpm/Ink/ShapeRecognizer.swift'
       - 'Inkwell.swiftpm/Model/Models.swift'
       - 'Inkwell.swiftpm/Editor/StudyTime.swift'
       - 'tools/notability-test/**'
@@ -102,6 +104,8 @@ jobs:
             Inkwell.swiftpm/App/EnergyPolicy.swift \
             Inkwell.swiftpm/Services/PaperRenderer.swift \
             Inkwell.swiftpm/Ink/InkModel.swift \
+            Inkwell.swiftpm/Ink/InkGeometry.swift \
+            Inkwell.swiftpm/Ink/ShapeRecognizer.swift \
             Inkwell.swiftpm/Model/Models.swift \
             Inkwell.swiftpm/Editor/StudyTime.swift \
             -o nbtest

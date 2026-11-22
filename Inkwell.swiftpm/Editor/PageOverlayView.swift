@@ -11,7 +11,7 @@ final class PassthroughView: UIView {
 /// Sits on top of one PDF page: images / text boxes underneath, the vector ink canvas above.
 /// Content is always laid out in page points, so ink is resolution independent whatever
 /// zoom PDFView applies.
-final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
+final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
     let pageID: UUID
     let pageSize: CGSize
     let ink: InkCanvasView
@@ -22,6 +22,7 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
     private var objectViews: [UUID: PageObjectView] = [:]
     private var objectsInteractive = false
     private var tapToEdit = false
+    private lazy var pasteMenu = UIEditMenuInteraction(delegate: self)
     /// The tool writes on pages (not the Hand).
     private var toolUsesInk = true
     /// Speedrun: this page's time is up and it's locked.
@@ -70,6 +71,7 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
         tap.cancelsTouchesInView = false
         tap.delegate = self
         content.addGestureRecognizer(tap)
+        content.addInteraction(pasteMenu)
     }
 
     required init?(coder: NSCoder) {
@@ -126,6 +128,7 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
     // MARK: Tools
 
     func apply(tools: ToolState) {
+        if tools.tool != .lasso { pasteMenu.dismissMenu() }
         ink.config = tools.inkConfig
         toolUsesInk = tools.tool != .hand
         ink.isUserInteractionEnabled = toolUsesInk && !isVaulted
@@ -224,19 +227,45 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate {
     /// A tap anywhere else on the page lets go of whatever is selected – a snapped shape, a
     /// lasso selection, a text box or picture – and you're straight back to writing.
     @objc private func backgroundTapped(_ gesture: UITapGestureRecognizer) {
-        if !ink.hitsSelection(at: gesture.location(in: ink)) {
+        let point = gesture.location(in: ink)
+        if session?.tools.tool == .lasso {
+            guard !isVaulted, !ink.hitsSelection(at: point), ink.shouldBeginInput() else { return }
+            session?.inkCanvas(ink, didTapSelectAt: point, allowPaste: true)
+            return
+        }
+        if !ink.hitsSelection(at: point) {
             session?.clearInkSelection()
         }
         session?.selectObject(nil)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if session?.tools.tool == .lasso,
+           touch.type != .direct || ink.acceptsFingerTouch(at: touch.location(in: ink)) {
+            // The ink recognizer dispatches these taps after ruling out a lasso or drag.
+            return false
+        }
         var current: UIView? = touch.view
         while let view = current {
             if view is PageObjectView { return false }
             current = view.superview
         }
         return true
+    }
+
+    func offerImagePaste(at point: CGPoint) {
+        guard !isVaulted, content.bounds.contains(point), UIPasteboard.general.hasImages else { return }
+        pasteMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        let paste = UIAction(title: "Paste Image", image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
+            guard let self = self, !self.isVaulted, self.session?.tools.tool == .lasso,
+                  let image = UIPasteboard.general.image else { return }
+            self.session?.addImage(image, pageID: self.pageID, at: configuration.sourcePoint)
+        }
+        return UIMenu(children: [paste])
     }
 }
 

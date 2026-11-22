@@ -505,7 +505,7 @@ struct StyleTray: View {
 
     private var hint: String {
         switch tools.tool {
-        case .lasso: return "Circle ink to select it"
+        case .lasso: return "Circle ink · tap shapes or paste an image"
         case .text: return "Tap the page to type"
         case .hand: return "Scroll · move images & text"
         default: return ""

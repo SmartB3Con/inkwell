@@ -97,14 +97,17 @@ enum InkGeometry {
     // MARK: Outline
 
     static func path(for stroke: InkStroke) -> CGPath {
-        path(points: stroke.points, kind: stroke.kind, style: stroke.style, width: stroke.width)
+        path(points: stroke.points, kind: stroke.kind, style: stroke.style, width: stroke.width, shape: stroke.shape)
     }
 
-    static func path(points: [InkPoint], kind: InkKind, style: PenStyle, width: Float) -> CGPath {
+    static func path(points: [InkPoint], kind: InkKind, style: PenStyle, width: Float, shape: InkShapeKind? = nil) -> CGPath {
         let path = CGMutablePath()
         guard !points.isEmpty else { return path }
 
-        let spine = self.spine(points)
+        // Snapped geometry is already sampled on its exact outline. Smoothing it again
+        // would bend polygon corners and create extra samples on every redraw.
+        let spine = shape == nil ? self.spine(points) :
+            points.map { SpinePoint(p: $0.location, pressure: CGFloat($0.pressure)) }
         let n = spine.count
 
         var radii = [CGFloat](repeating: 0, count: n)

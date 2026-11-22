@@ -787,6 +787,16 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         addTextBox(pageID: canvas.pageID, at: point)
     }
 
+    func inkCanvas(_ canvas: InkCanvasView, didTapSelectAt point: CGPoint, allowPaste: Bool) {
+        guard tools.tool == .lasso, let overlay = overlays[canvas.pageID], !overlay.isVaulted else { return }
+        let hadSelection = inkSelection != nil || selectedObjectID != nil
+        clearInkSelection()
+        selectObject(nil)
+        if !canvas.selectShape(at: point), allowPaste, !hadSelection {
+            overlay.offerImagePaste(at: point)
+        }
+    }
+
     /// The eraser crossed the page edge: keep erasing on the page underneath.
     func inkCanvas(_ canvas: InkCanvasView, eraseAtWindowPoint point: CGPoint) {
         for overlay in overlays.values where overlay.ink !== canvas && overlay.ink.window != nil {
@@ -2080,9 +2090,12 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     func addImage(_ image: UIImage) {
         let index = chrome.currentPageIndex
-        guard index < meta.pages.count, let page = document.page(at: index) else { return }
-        let pageID = meta.pages[index].id
-        let pageSize = page.bounds(for: .cropBox).size
+        guard meta.pages.indices.contains(index) else { return }
+        addImage(image, pageID: meta.pages[index].id)
+    }
+
+    func addImage(_ image: UIImage, pageID: UUID, at point: CGPoint? = nil) {
+        guard let pageSize = pageSize(of: pageID), pageSize.width > 0, pageSize.height > 0 else { return }
 
         let prepared = NoteSession.downscaled(image, maxDimension: 2000)
         guard let data = prepared.jpegData(compressionQuality: 0.88) else { return }
@@ -2090,11 +2103,14 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         let width = min(pageSize.width * 0.6, max(120, prepared.size.width))
         let height = min(pageSize.height * 0.9, width * prepared.size.height / max(prepared.size.width, 1))
         let fittedWidth = height * prepared.size.width / max(prepared.size.height, 1)
+        let center = point ?? CGPoint(x: pageSize.width / 2, y: pageSize.height / 2)
+        let x = max(0, min(center.x - fittedWidth / 2, pageSize.width - fittedWidth))
+        let y = max(0, min(center.y - height / 2, pageSize.height - height))
         let object = PageObject(
             id: UUID(),
             pageID: pageID,
             kind: .image,
-            frame: CGRect(x: (pageSize.width - fittedWidth) / 2, y: (pageSize.height - height) / 2, width: fittedWidth, height: height),
+            frame: CGRect(x: x, y: y, width: fittedWidth, height: height),
             text: "",
             fontSize: 18,
             colorHex: "000000"

@@ -933,6 +933,44 @@ for address in ["http://example.com:8766", "http://8.8.8.8", "http://192.168.1.1
     catch { check(true, "PC pairing rejects public or ambiguous addresses") }
 }
 checkEnergyAndOrdering()
+print("\n== draw and hold geometry")
+do {
+    let line = (0...60).map { index -> CGPoint in
+        let x = CGFloat(index) * 3
+        return CGPoint(x: 30 + x, y: 80 + 0.045 * x + 1.1 * sin(x / 11))
+    }
+    let straightened = ShapeRecognizer.recognize(line)
+    check(straightened?.kind == .line, "held ink straightens a slightly noisy line")
+    if let first = straightened?.points.first, let last = straightened?.points.last {
+        check(abs(first.y - last.y) < 0.01, "fitted line snaps to a nearby horizontal bearing")
+        check(abs(InkGeometry.distance(first, last) - 180) < 3, "straightening preserves line length")
+    }
+    let rotation = CGAffineTransform(rotationAngle: 0.5).concatenating(CGAffineTransform(translationX: 180, y: 180))
+    let ellipse = (0...120).map { index -> CGPoint in
+        let t = CGFloat(index) * .pi / 60
+        return CGPoint(x: 88 * cos(t), y: 31 * sin(t)).applying(rotation)
+    }
+    let oval = ShapeRecognizer.recognize(ellipse)
+    check(oval?.kind == .outline && (oval?.points.count ?? 0) > 60, "a rotated ellipse fits its own axes")
+    if let oval = oval {
+        let local = oval.points.map { $0.applying(rotation.inverted()) }
+        check(local.allSatisfy { abs(hypot($0.x / 88, $0.y / 31) - 1) < 0.08 }, "ellipse fit preserves rotation and proportions")
+    }
+    let rectangle = ShapeRecognizer.densify([
+        CGPoint(x: -90, y: 20), CGPoint(x: -90, y: -60), CGPoint(x: 90, y: -60),
+        CGPoint(x: 90, y: 60), CGPoint(x: -90, y: 60)
+    ], closed: true).map { $0.applying(rotation) }
+    check(ShapeRecognizer.recognize(rectangle)?.kind == .outline, "a rotated rectangle can start in the middle of an edge")
+    check(ShapeRecognizer.recognize(Array(ellipse.prefix(85))) == nil, "an open arc does not become a closed shape")
+    check(ShapeRecognizer.recognize(ellipse + Array(ellipse.dropFirst())) == nil, "a retraced loop is not one ellipse")
+    let points = ShapeRecognizer.densify([CGPoint(x: 10, y: 10), CGPoint(x: 190, y: 10)], closed: false)
+    var stroke = InkStroke(id: UUID(), kind: .pen, style: .ballpoint, color: 0, width: 2,
+                           points: points.map { InkPoint($0, pressure: 0.5) })
+    check(stroke.editableShape == .line, "older generated lines can regain endpoint handles")
+    stroke.shape = .line
+    let moved = stroke.transformed(by: CGAffineTransform(translationX: 24, y: 40), newID: true)
+    check(InkCodec.decode(InkCodec.encode([moved])) == [moved], "shape type survives duplication, movement and saving")
+}
 if let folder = paperFolder {
     print("\n== real papers")
     checkRealPapers(folder)

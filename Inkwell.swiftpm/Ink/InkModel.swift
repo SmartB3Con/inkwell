@@ -54,7 +54,12 @@ struct InkPoint: Equatable {
     var location: CGPoint { CGPoint(x: CGFloat(x), y: CGFloat(y)) }
 }
 
-/// One stroke, stored as the points the Pencil actually reported (in page points).
+enum InkShapeKind: UInt8 {
+    case line = 1
+    case outline = 2
+}
+
+/// One stroke, stored as a sampled path in page points.
 /// The outline is rebuilt from these points the same way every time, so ink never
 /// changes shape after you lift the Pencil.
 struct InkStroke: Identifiable, Equatable {
@@ -71,6 +76,27 @@ struct InkStroke: Identifiable, Equatable {
     /// Pieces of one stroke written across the page border (one on each page) share this, so
     /// they're erased, selected and moved together. nil for a stroke on one page.
     var link: UUID? = nil
+    var shape: InkShapeKind? = nil
+
+    /// Older snapped ink has no marker. Its constant pressure and generated sampling
+    /// distinguish it from ordinary Pencil marks. Leave ambiguous open strokes alone.
+    var editableShape: InkShapeKind? {
+        if let shape = shape { return shape }
+        guard link == nil, points.count >= 8, let first = points.first, let last = points.last,
+              points.allSatisfy({ $0.pressure == first.pressure }) else { return nil }
+        let start = first.location, end = last.location
+        let extent = InkGeometry.distance(start, end)
+        if extent >= 10 {
+            for (i, point) in points.enumerated() {
+                let t = CGFloat(i) / CGFloat(points.count - 1)
+                let expected = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+                if InkGeometry.distance(point.location, expected) > 0.015 { return nil }
+            }
+            return .line
+        }
+        guard extent < 0.015 else { return nil }
+        return ShapeRecognizer.recognize(points.map(\.location))?.kind == .outline ? .outline : nil
+    }
 
     var uiColor: UIColor {
         InkColor.uiColor(color).withAlphaComponent(kind.opacity)
@@ -225,7 +251,7 @@ enum InkCodec {
         writer.u8(stroke.kind.rawValue)
         writer.u8(stroke.style.rawValue)
         writer.u8(stroke.link == nil ? 0 : 1)   // flags: 1 = a link follows the timing
-        writer.u8(0)
+        writer.u8(stroke.shape?.rawValue ?? 0)  // Previously reserved; older readers ignore it.
         writer.u32(stroke.color)
         writer.f32(stroke.width)
         writer.f64(stroke.time)
@@ -244,7 +270,7 @@ enum InkCodec {
               let kindRaw = reader.u8(),
               let styleRaw = reader.u8(),
               let flags = reader.u8(),
-              reader.u8() != nil,
+              let shapeRaw = reader.u8(),
               let color = reader.u32(),
               let width = reader.f32() else { return nil }
         var time: Double = 0
@@ -276,7 +302,8 @@ enum InkCodec {
             points: points,
             time: time,
             duration: duration,
-            link: link
+            link: link,
+            shape: InkShapeKind(rawValue: shapeRaw)
         )
     }
 }
