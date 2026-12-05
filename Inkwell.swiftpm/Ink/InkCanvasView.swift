@@ -1029,15 +1029,7 @@ final class InkCanvasView: UIView {
         case .began, .changed:
             let point = gesture.location(in: self)
             lastHoverPoint = point
-            if hoverMovePending {
-                hoverMovePending = false
-                hoverMoving = beginSelectionDrag(at: point, forceMove: true)
-            }
-            if hoverMoving {
-                moveSelection(to: point)
-                hideCursor()
-                return
-            }
+            if hoverMoving || hoverMovePending { hideCursor(); return }
             guard config.mode == .eraser || config.mode == .ink, liveLayer == nil, strokesBeforeErase == nil else {
                 hideCursor()
                 return
@@ -1046,7 +1038,6 @@ final class InkCanvasView: UIView {
             showCursor(at: gesture.location(in: self))
         default:
             lastHoverPoint = nil
-            finishHoverMove()
             if strokesBeforeErase == nil { hideCursor() }
         }
     }
@@ -1061,6 +1052,14 @@ final class InkCanvasView: UIView {
             hoverMovePending = false
             hoverMoving = beginSelectionDrag(at: point, forceMove: true)
         }
+    }
+
+    func updateHoverMove(at point: CGPoint) {
+        if hoverMovePending {
+            hoverMovePending = false
+            hoverMoving = beginSelectionDrag(at: point, forceMove: true)
+        }
+        if hoverMoving { moveSelection(to: point) }
     }
 
     func finishHoverMove() {

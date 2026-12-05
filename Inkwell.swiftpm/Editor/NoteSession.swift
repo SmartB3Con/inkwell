@@ -22,7 +22,7 @@ struct ReplayTarget: Identifiable {
 
 /// One open note. Owns the PDF document, per-page vector ink, page objects, undo and saving.
 /// It is also the PDFView overlay provider: every page gets a `PageOverlayView`.
-final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider, UIPencilInteractionDelegate, InkCanvasDelegate {
+final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider, UIPencilInteractionDelegate, InkCanvasDelegate, UIGestureRecognizerDelegate {
 
     // MARK: Published state (changes rarely – frequent values live in `chrome`)
 
@@ -78,6 +78,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     // Study time
     private var engagementClock: Timer?
     private var lastHoverReport: CFTimeInterval = 0
+    private weak var hoverMoveCanvas: InkCanvasView?
     private var activitySavedAt: Double = 0
 
     // A note you've just created and leave without changing anything is deleted on close.
@@ -197,6 +198,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
                 guard let self = self, !self.finished else { return }
                 self.tools.endSqueeze()
                 self.squeezeRouter.reset()
+                self.hoverMoveCanvas?.finishHoverMove()
+                self.hoverMoveCanvas = nil
                 self.pauseRuntime()
                 self.tracker.pause()
                 self.rememberPage()
@@ -289,10 +292,24 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     /// The Pencil hovering over the page (Pencil 2 / Pro on supported iPads).
     @objc func handleHover(_ recognizer: UIHoverGestureRecognizer) {
         guard let view = recognizer.view as? PDFView else { return }
+        switch recognizer.state {
+        case .began, .changed:
+            if let canvas = hoverMoveCanvas {
+                canvas.updateHoverMove(at: canvas.convert(recognizer.location(in: view), from: view))
+            }
+        default:
+            hoverMoveCanvas?.finishHoverMove()
+            hoverMoveCanvas = nil
+        }
         let now = CACurrentMediaTime()
         guard recognizer.state == .began || now - lastHoverReport > 2 else { return }
         lastHoverReport = now
         noteEngagement(at: recognizer.location(in: view), in: view)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer is UIHoverGestureRecognizer || otherGestureRecognizer is UIHoverGestureRecognizer
     }
 
     private func noteReading() {
@@ -372,6 +389,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         guard !finished else { return }
         tools.endSqueeze()
         squeezeRouter.reset()
+        hoverMoveCanvas?.finishHoverMove()
+        hoverMoveCanvas = nil
         pauseRuntime()
         tracker.pause()
         rememberPage()
@@ -605,6 +624,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             let point = squeeze.hoverPose.flatMap { pose in
                 interaction.view.map { canvas.convert(pose.location, from: $0) }
             }
+            hoverMoveCanvas = canvas
             canvas.startHoverMove(at: point)
         case .eraser(let eraserPhase):
             tools.handleSqueeze(eraserPhase)

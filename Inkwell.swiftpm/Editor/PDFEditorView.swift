@@ -209,6 +209,7 @@ struct PDFEditorView: UIViewRepresentable {
         }
         view.addGestureRecognizer(presence)
         let hover = UIHoverGestureRecognizer(target: session, action: #selector(NoteSession.handleHover(_:)))
+        hover.delegate = session
         view.addGestureRecognizer(hover)
 
         // Notability-style gestures: two-finger tap = undo, three-finger tap = redo.
