@@ -233,6 +233,11 @@ final class InkCanvasView: UIView {
     private var selectionRect: CGRect = .null
     private var lineEdit: LineEdit?
     private var isOutlineSelected = false
+    private var lastHoverPoint: CGPoint?
+    private var hoverMovePending = false
+    private var hoverMoving = false
+
+    var hasSelectedShape: Bool { selectedIDs.count == 1 && (lineEdit != nil || isOutlineSelected) }
     private var scaleCorner = 2
     private var dragMode: DragMode = .none
     private var dragStart: CGPoint = .zero
@@ -1023,6 +1028,17 @@ final class InkCanvasView: UIView {
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
         switch gesture.state {
         case .began, .changed:
+            let point = gesture.location(in: self)
+            lastHoverPoint = point
+            if hoverMovePending {
+                hoverMovePending = false
+                hoverMoving = beginSelectionDrag(at: point, forceMove: true)
+            }
+            if hoverMoving {
+                moveSelection(to: point)
+                hideCursor()
+                return
+            }
             guard config.mode == .eraser || config.mode == .ink, liveLayer == nil, strokesBeforeErase == nil else {
                 hideCursor()
                 return
@@ -1030,7 +1046,28 @@ final class InkCanvasView: UIView {
             updateZoom()
             showCursor(at: gesture.location(in: self))
         default:
+            lastHoverPoint = nil
+            finishHoverMove()
             if strokesBeforeErase == nil { hideCursor() }
+        }
+    }
+
+    /// After squeezing a selected shape, hover carries its copy until the Pencil touches down
+    /// or leaves hover range. The existing selection move path handles undo and page boundaries.
+    func startHoverMove() {
+        guard hasSelectedShape else { return }
+        hoverMovePending = true
+        if let point = lastHoverPoint {
+            hoverMovePending = false
+            hoverMoving = beginSelectionDrag(at: point, forceMove: true)
+        }
+    }
+
+    private func finishHoverMove() {
+        hoverMovePending = false
+        if hoverMoving {
+            hoverMoving = false
+            endSelectionDrag()
         }
     }
 
@@ -1082,8 +1119,8 @@ final class InkCanvasView: UIView {
     }
 
     /// Starts moving / resizing the selection if the touch grabbed it; otherwise clears it.
-    private func beginSelectionDrag(at point: CGPoint) -> Bool {
-        guard let hit = selectionHit(at: point) else {
+    private func beginSelectionDrag(at point: CGPoint, forceMove: Bool = false) -> Bool {
+        guard let hit: SelectionHit = forceMove && !selectedIDs.isEmpty ? .move : selectionHit(at: point) else {
             if !selectedIDs.isEmpty { clearSelection() }
             return false
         }
@@ -1549,6 +1586,7 @@ final class InkCanvasView: UIView {
     // MARK: Selection actions
 
     func clearSelection() {
+        finishHoverMove()
         guard !selectedIDs.isEmpty || !selectionRect.isNull || lineEdit != nil else { return }
         selectedIDs = []
         lineEdit = nil

@@ -31,6 +31,7 @@ struct NoteEditorView: View {
     let close: () -> Void
 
     @AppStorage("Inkwell.showPages") private var showPages = true
+    @AppStorage("Inkwell.toolboxPosition") private var toolboxPositionRaw = ToolboxPosition.top.rawValue
     @State private var shareItem: ShareItem?
     @State private var showPaper = false
     @State private var showSettings = false
@@ -216,13 +217,20 @@ struct NoteEditorView: View {
     private var notepad: some View {
         PDFEditorView(session: session)
             .ignoresSafeArea(.container, edges: .bottom)
+            .overlay(alignment: toolboxPosition.alignment) {
+                FloatingToolbox(tools: session.tools, position: Binding(
+                    get: { toolboxPosition },
+                    set: { toolboxPositionRaw = $0.rawValue }
+                )) { showPhotoPicker = true }
+                .padding(12)
+                .padding(.bottom, toolboxPosition == .bottom && (session.inkSelection != nil || session.selectedObjectID != nil || session.showPaperPicker) ? 70 : 0)
+            }
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {
-                    FloatingToolbox(tools: session.tools) { showPhotoPicker = true }
                     NoteSearchOverlay(session: session, search: session.search)
                     ZoomReadout(chrome: session.chrome)
                 }
-                .padding(.top, 12)
+                .padding(.top, toolboxPosition == .top ? 78 : 12)
             }
             .overlay(alignment: .bottom) {
                 bottomBar
@@ -234,6 +242,10 @@ struct NoteEditorView: View {
                     .padding(.trailing, 18)
                     .padding(.bottom, pageCounterInset)
             }
+    }
+
+    private var toolboxPosition: ToolboxPosition {
+        ToolboxPosition(rawValue: toolboxPositionRaw) ?? .top
     }
 
     private var pageCounterInset: CGFloat {

@@ -557,6 +557,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     /// When each kind of double-tap / squeeze event last arrived.
     private var lastPencilEvent: [String: CFTimeInterval] = [:]
+    private var duplicatingShapeWithSqueeze = false
 
     /// One double-tap or squeeze can reach more than one of those listeners at the same instant:
     /// act on it once. (Two real ones are never this close together.)
@@ -590,6 +591,17 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         default: return
         }
         guard !isEcho("squeeze \(phase)") else { return }
+        if phase == .began, let canvas = selectedCanvases.first,
+           selectedCanvases.count == 1, canvas.hasSelectedShape {
+            duplicatingShapeWithSqueeze = true
+            duplicateInkSelection()
+            canvas.startHoverMove()
+            return
+        }
+        if duplicatingShapeWithSqueeze {
+            if phase != .began { duplicatingShapeWithSqueeze = false }
+            return
+        }
         tools.handleSqueeze(phase)
     }
 

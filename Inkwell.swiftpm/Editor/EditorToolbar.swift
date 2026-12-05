@@ -397,38 +397,99 @@ struct NoteTagEditor: View {
 
 // MARK: - Floating toolbox (tools + favourites tray)
 
+enum ToolboxPosition: String, CaseIterable {
+    case top, bottom, left, right
+
+    var title: String { rawValue.capitalized }
+    var vertical: Bool { self == .left || self == .right }
+    var alignment: Alignment {
+        switch self {
+        case .top: return .top
+        case .bottom: return .bottom
+        case .left: return .leading
+        case .right: return .trailing
+        }
+    }
+}
+
 struct FloatingToolbox: View {
     @ObservedObject var tools: ToolState
+    @Binding var position: ToolboxPosition
     let onPhoto: () -> Void
+    @State private var showStyles = false
 
     var body: some View {
-        ChromeStrip { toolbox }
+        Group {
+            if position.vertical {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 2) {
+                        toolButtons
+                        photoButton
+                        positionMenu
+                        Button { showStyles = true } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Tool colours and sizes")
+                        .popover(isPresented: $showStyles) {
+                            StyleTray(tools: tools).padding(12)
+                        }
+                    }
+                    .padding(6)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .inkwellSurface()
+            } else {
+                ChromeStrip {
+                    HStack(spacing: 2) {
+                        toolButtons
+                        photoButton
+                        positionMenu
+                        Divider().frame(height: 28).padding(.horizontal, 6)
+                        StyleTray(tools: tools)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .inkwellSurface()
+                }
+            }
+        }
     }
 
-    private var toolbox: some View {
-        HStack(spacing: 2) {
-            ForEach(EditorTool.allCases) { tool in
-                ToolboxButton(tools: tools, tool: tool)
-            }
-
-            Button(action: onPhoto) {
-                Image(systemName: "photo.on.rectangle")
-                    .font(.system(size: 17, weight: .medium))
-                    .frame(width: 44, height: 44)
-                    .foregroundColor(Color.primary.opacity(0.75))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Insert photo")
-
-            Divider()
-                .frame(height: 28)
-                .padding(.horizontal, 6)
-
-            StyleTray(tools: tools)
+    private var toolButtons: some View {
+        ForEach(EditorTool.allCases) { tool in
+            ToolboxButton(tools: tools, tool: tool)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .inkwellSurface()
+    }
+
+    private var photoButton: some View {
+        Button(action: onPhoto) {
+            Image(systemName: "photo.on.rectangle")
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 44, height: 44)
+                .foregroundColor(Color.primary.opacity(0.75))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Insert photo")
+    }
+
+    private var positionMenu: some View {
+        Menu {
+            ForEach(ToolboxPosition.allCases, id: \.rawValue) { option in
+                Button { position = option } label: {
+                    if position == option {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "rectangle.3.group")
+                .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Toolbar position")
     }
 }
 
