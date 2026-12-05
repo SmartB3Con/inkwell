@@ -196,6 +196,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             .sink { [weak self] _ in
                 guard let self = self, !self.finished else { return }
                 self.tools.endSqueeze()
+                self.squeezeRouter.reset()
                 self.pauseRuntime()
                 self.tracker.pause()
                 self.rememberPage()
@@ -370,6 +371,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func finishEditing() {
         guard !finished else { return }
         tools.endSqueeze()
+        squeezeRouter.reset()
         pauseRuntime()
         tracker.pause()
         rememberPage()
@@ -557,7 +559,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     /// When each kind of double-tap / squeeze event last arrived.
     private var lastPencilEvent: [String: CFTimeInterval] = [:]
-    private var duplicatingShapeWithSqueeze = false
+    private var squeezeRouter = PencilSqueezeRouter()
 
     /// One double-tap or squeeze can reach more than one of those listeners at the same instant:
     /// act on it once. (Two real ones are never this close together.)
@@ -591,18 +593,24 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         default: return
         }
         guard !isEcho("squeeze \(phase)") else { return }
-        if phase == .began, let canvas = selectedCanvases.first,
-           selectedCanvases.count == 1, canvas.hasSelectedShape {
-            duplicatingShapeWithSqueeze = true
+        let canvases = selectedCanvases
+        let primary = canvases.first { $0.pageID == inkSelection?.pageID } ?? canvases.first
+        switch squeezeRouter.handle(phase, hasSelection: primary != nil) {
+        case .duplicateSelection:
+            guard let previousCanvas = primary else { return }
+            previousCanvas.finishHoverMove()
+            let selected = selectedCanvases
+            guard let canvas = selected.first(where: { $0.pageID == inkSelection?.pageID }) ?? selected.first else { return }
             duplicateInkSelection()
-            canvas.startHoverMove()
-            return
+            let point = squeeze.hoverPose.flatMap { pose in
+                interaction.view.map { canvas.convert(pose.location, from: $0) }
+            }
+            canvas.startHoverMove(at: point)
+        case .eraser(let eraserPhase):
+            tools.handleSqueeze(eraserPhase)
+        case .none:
+            break
         }
-        if duplicatingShapeWithSqueeze {
-            if phase != .began { duplicatingShapeWithSqueeze = false }
-            return
-        }
-        tools.handleSqueeze(phase)
     }
 
     // MARK: Ink

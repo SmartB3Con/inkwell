@@ -103,6 +103,7 @@ jobs:
             Inkwell.swiftpm/Services/PCBridge.swift \
             Inkwell.swiftpm/App/EnergyPolicy.swift \
             Inkwell.swiftpm/Services/PaperRenderer.swift \
+            Inkwell.swiftpm/Ink/PencilSqueezeRouting.swift \
             Inkwell.swiftpm/Ink/InkModel.swift \
             Inkwell.swiftpm/Ink/InkGeometry.swift \
             Inkwell.swiftpm/Ink/ShapeRecognizer.swift \

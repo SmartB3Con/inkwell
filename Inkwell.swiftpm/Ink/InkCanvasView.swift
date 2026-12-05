@@ -237,7 +237,6 @@ final class InkCanvasView: UIView {
     private var hoverMovePending = false
     private var hoverMoving = false
 
-    var hasSelectedShape: Bool { selectedIDs.count == 1 && (lineEdit != nil || isOutlineSelected) }
     private var scaleCorner = 2
     private var dragMode: DragMode = .none
     private var dragStart: CGPoint = .zero
@@ -1054,16 +1053,17 @@ final class InkCanvasView: UIView {
 
     /// After squeezing a selected shape, hover carries its copy until the Pencil touches down
     /// or leaves hover range. The existing selection move path handles undo and page boundaries.
-    func startHoverMove() {
-        guard hasSelectedShape else { return }
+    func startHoverMove(at pencilPoint: CGPoint?) {
+        guard !selectedIDs.isEmpty else { return }
+        finishHoverMove()
         hoverMovePending = true
-        if let point = lastHoverPoint {
+        if let point = pencilPoint ?? lastHoverPoint {
             hoverMovePending = false
             hoverMoving = beginSelectionDrag(at: point, forceMove: true)
         }
     }
 
-    private func finishHoverMove() {
+    func finishHoverMove() {
         hoverMovePending = false
         if hoverMoving {
             hoverMoving = false

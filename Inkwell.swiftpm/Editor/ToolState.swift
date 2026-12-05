@@ -53,11 +53,6 @@ struct InkPreset: Codable, Equatable {
     var penStyle: PenStyle { PenStyle(rawValue: style) ?? .ballpoint }
 }
 
-/// The parts of a Pencil Pro squeeze UIKit reports.
-enum PencilSqueezePhase {
-    case began, ended, cancelled
-}
-
 /// Current tool, presets and Pencil / ink preferences. Persisted between launches.
 final class ToolState: ObservableObject {
     static let penPalette: [String] = [

@@ -33,6 +33,19 @@ func near(_ point: InkPoint?, _ x: CGFloat, _ y: CGFloat) -> Bool {
     return near(CGFloat(point.x), x) && near(CGFloat(point.y), y)
 }
 
+// A selected lasso can contain multiple strokes or older, unmarked shapes. The routing
+// decision only depends on whether ink is selected, and must never borrow the eraser then.
+do {
+    var route = PencilSqueezeRouter()
+    check(route.handle(.began, hasSelection: true) == .duplicateSelection, "squeeze duplicates selected ink")
+    check(route.handle(.ended, hasSelection: true) == .none, "squeeze release does not duplicate twice")
+    check(route.handle(.ended, hasSelection: true) == .duplicateSelection, "release without a beginning duplicates selected ink")
+    check(route.handle(.began, hasSelection: false) == .eraser(.began), "unselected squeeze borrows eraser")
+    check(route.handle(.ended, hasSelection: false) == .eraser(.ended), "unselected squeeze restores tool")
+    check(route.handle(.began, hasSelection: true) == .duplicateSelection, "another squeeze duplicates again")
+    check(route.handle(.cancelled, hasSelection: true) == .none, "cancelled release does not duplicate twice")
+}
+
 // MARK: - Reading
 
 func load(_ path: String) -> NotabilityNote? {
