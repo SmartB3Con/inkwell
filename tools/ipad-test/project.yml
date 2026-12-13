@@ -1,0 +1,41 @@
+name: InkwellChecks
+options:
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    GENERATE_INFOPLIST_FILE: YES
+    TARGETED_DEVICE_FAMILY: "2"
+targets:
+  TestDesk:
+    type: application
+    platform: iOS
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.inkwell.tests.desk
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    sources:
+      - path: ../../Inkwell.swiftpm
+        excludes:
+          - Package.swift
+          - App/InkwellApp.swift
+          - Resources
+      - path: TestDesk.swift
+  EditorTests:
+    type: bundle.ui-testing
+    platform: iOS
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.inkwell.tests.editor
+      TEST_TARGET_NAME: TestDesk
+    dependencies:
+      - target: TestDesk
+    sources:
+      - path: EditorTests.swift
+schemes:
+  InkwellChecks:
+    build:
+      targets:
+        TestDesk: all
+    test:
+      targets: [EditorTests]
