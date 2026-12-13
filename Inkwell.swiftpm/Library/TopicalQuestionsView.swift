@@ -27,10 +27,11 @@ struct TopicalQuestionsView: View {
     }
 
     private var papers: [NoteMeta] {
-        store.notes.filter { note in
+        let query = SearchQuery(search)
+        return store.notes.filter { note in
             (allSubjects || note.folderID == subject.id)
                 && note.pages.contains { $0.kind == .imported }
-                && (search.isEmpty || note.title.localizedCaseInsensitiveContains(search))
+                && (query.isEmpty || query.nameHit(in: note) != nil)
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
@@ -327,7 +328,7 @@ private struct TopicalPaperView: View {
             let sourceNote = note
             let paperURL = url
             let result = await Task.detached(priority: .userInitiated) { () -> ([TopicalQuestion], Int) in
-                guard let doc = PDFDocument(url: paperURL), !doc.isLocked else { return ([], 0) }
+                guard let doc = TopicalQuestions.sourceDocument(at: paperURL), !doc.isLocked else { return ([], 0) }
                 return (TopicalQuestions.detect(in: doc, note: sourceNote), doc.pageCount)
             }.value
             questions = result.0
@@ -459,7 +460,7 @@ struct QuestionCropView: View {
             let index = previewPage
             let paperURL = url
             let image = await Task.detached(priority: .userInitiated) {
-                PDFDocument(url: paperURL)?.page(at: index)?.thumbnail(of: CGSize(width: 850, height: 1200), for: .cropBox)
+                TopicalQuestions.sourceDocument(at: paperURL)?.page(at: index)?.thumbnail(of: CGSize(width: 850, height: 1200), for: .cropBox)
             }.value
             if !Task.isCancelled {
                 preview = image

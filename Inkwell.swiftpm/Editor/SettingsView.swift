@@ -13,33 +13,34 @@ struct InkSettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Squeeze (Pencil Pro)", value: "Eraser While Squeezing")
+                    LabeledContent("Squeeze (Pencil Pro)", value: "Duplicate or Erase")
                     LabeledContent("Double-Tap", value: "Switch Tool")
                     PencilTestRow()
                     Toggle("Draw with Finger", isOn: $tools.fingerDrawing)
                 } header: {
-                    Text("Apple Pencil")
+                    Label("Apple Pencil", systemImage: "pencil.tip").foregroundColor(Theme.accent)
                 } footer: {
-                    Text("Squeeze: the eraser while you squeeze; let go and you're back on your tool. Double-tap: switches between your last two tools.\n\nWith Draw with Finger off, the Pencil writes and one finger scrolls. With it on, scroll with two fingers.")
+                    Text("Squeeze to duplicate selected ink, then hover to position the copy. With no ink selected, hold to erase. Double-tap switches between your last two tools.\n\nWith Draw with Finger off, the Pencil writes and one finger scrolls. With it on, scroll with two fingers.")
                 }
 
                 Section {
                     Toggle("Pressure Sensitivity", isOn: $tools.pressureSensitivity)
                     Toggle("Draw & Hold to Snap Shapes", isOn: $tools.shapeRecognition)
+                    Toggle("Align Lines & Shapes", isOn: $tools.shapeAlignment)
                     Toggle("Predictive Ink", isOn: $tools.predictiveInk)
                 } header: {
-                    Text("Ink")
+                    Label("Ink", systemImage: "scribble").foregroundColor(Theme.accent)
                 } footer: {
-                    Text("Predictive ink draws slightly ahead of the Pencil to hide latency, but the tip of the line can move a little as it catches up. Leave it off for ink that never moves once it appears.")
+                    Text("Alignment joins nearby endpoints and shows guides as you move a shape. Turn it off for free angles and precise placement.\n\nPredictive ink draws slightly ahead of the Pencil to hide latency, but the tip of the line can move a little as it catches up. Leave it off for ink that never moves once it appears.")
                 }
 
                 Section {
                     Toggle("Auto-Add Pages", isOn: $tools.autoAddPages)
                     Toggle("Two-Finger Tap to Undo", isOn: $tools.undoGestures)
                 } header: {
-                    Text("Pages & Gestures")
+                    Label("Pages & Gestures", systemImage: "hand.draw").foregroundColor(Theme.accent)
                 } footer: {
-                    Text("Auto-Add Pages: writing on the last page adds a new blank page after it. A three-finger tap redoes.")
+                    Text("Auto-Add Pages adds a blank page when you write on the last one. Tap with three fingers to redo.")
                 }
 
                 BackupSection()
@@ -59,7 +60,7 @@ struct InkSettingsView: View {
                     }
                     .disabled(exportingApp)
                 } header: {
-                    Text("Install as a Real App")
+                    Label("App Export", systemImage: "square.and.arrow.up").foregroundColor(Theme.accent)
                 } footer: {
                     Text("Packs this app into an .ipa file. Save it to Files (or AirDrop it to your PC), then install it with Sideloadly or AltStore using your Apple ID. The installed app gets its own home-screen icon and appears in other apps' share sheets. With a free Apple ID, re-install every 7 days – your notes are kept.")
                 }

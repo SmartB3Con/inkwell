@@ -24,6 +24,11 @@ on:
       - 'Inkwell.swiftpm/Ink/InkModel.swift'
       - 'Inkwell.swiftpm/Ink/InkGeometry.swift'
       - 'Inkwell.swiftpm/Ink/ShapeRecognizer.swift'
+      - 'Inkwell.swiftpm/Services/InkwellArchive.swift'
+      - 'Inkwell.swiftpm/Services/NoteExporter.swift'
+      - 'Inkwell.swiftpm/Services/SearchIndex.swift'
+      - 'Inkwell.swiftpm/Model/ImagePlacement.swift'
+      - 'Inkwell.swiftpm/Ink/ShapeAlignment.swift'
       - 'Inkwell.swiftpm/Model/Models.swift'
       - 'Inkwell.swiftpm/Editor/StudyTime.swift'
       - 'tools/notability-test/**'
@@ -107,6 +112,11 @@ jobs:
             Inkwell.swiftpm/Ink/InkModel.swift \
             Inkwell.swiftpm/Ink/InkGeometry.swift \
             Inkwell.swiftpm/Ink/ShapeRecognizer.swift \
+            Inkwell.swiftpm/Services/InkwellArchive.swift \
+            Inkwell.swiftpm/Services/NoteExporter.swift \
+            Inkwell.swiftpm/Services/SearchIndex.swift \
+            Inkwell.swiftpm/Model/ImagePlacement.swift \
+            Inkwell.swiftpm/Ink/ShapeAlignment.swift \
             Inkwell.swiftpm/Model/Models.swift \
             Inkwell.swiftpm/Editor/StudyTime.swift \
             -o nbtest

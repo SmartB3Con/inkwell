@@ -80,6 +80,7 @@ final class ToolState: ObservableObject {
     @Published var pressureSensitivity = true { didSet { persist() } }
     @Published var predictiveInk = false { didSet { persist() } }
     @Published var shapeRecognition = true { didSet { persist() } }
+    @Published var shapeAlignment = true { didSet { persist() } }
     @Published var fingerDrawing = false { didSet { persist() } }
     @Published var undoGestures = true { didSet { persist() } }
     @Published var autoAddPages = true { didSet { persist() } }
@@ -126,6 +127,7 @@ final class ToolState: ObservableObject {
         var pressureSensitivity: Bool
         var predictiveInk: Bool
         var shapeRecognition: Bool
+        var shapeAlignment: Bool?
         var fingerDrawing: Bool
         var undoGestures: Bool
         var autoAddPages: Bool?   // optional so settings saved by older versions still load
@@ -146,6 +148,7 @@ final class ToolState: ObservableObject {
         pressureSensitivity = stored.pressureSensitivity
         predictiveInk = stored.predictiveInk
         shapeRecognition = stored.shapeRecognition
+        shapeAlignment = stored.shapeAlignment ?? true
         fingerDrawing = stored.fingerDrawing
         undoGestures = stored.undoGestures
         autoAddPages = stored.autoAddPages ?? true
@@ -159,7 +162,7 @@ final class ToolState: ObservableObject {
             tool: toolBeforeSqueeze ?? tool, pen: pen, pencil: pencil, highlighter: highlighter,
             partialEraser: partialEraser, eraserSizeIndex: eraserSizeIndex,
             pressureSensitivity: pressureSensitivity, predictiveInk: predictiveInk,
-            shapeRecognition: shapeRecognition, fingerDrawing: fingerDrawing,
+            shapeRecognition: shapeRecognition, shapeAlignment: shapeAlignment, fingerDrawing: fingerDrawing,
             undoGestures: undoGestures,
             autoAddPages: autoAddPages,
             textStyle: textStyle,
@@ -239,6 +242,7 @@ final class ToolState: ObservableObject {
         config.pressure = pressureSensitivity
         config.prediction = predictiveInk
         config.shapeRecognition = shapeRecognition
+        config.shapeAlignment = shapeAlignment
         config.partialEraser = partialEraser
         config.eraserSize = currentEraserSize
         config.fingerDrawing = fingerDrawing

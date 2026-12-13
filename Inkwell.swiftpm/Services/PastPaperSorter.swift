@@ -32,7 +32,7 @@ enum PastPaperSorter {
     // MARK: Finding the code
 
     /// The module a PDF is for, from its first page (or the second, after a cover sheet).
-    static func module(inPDFAt url: URL) async -> Module? {
+    static func module(inPDFAt url: URL, photo: URL? = nil) async -> Module? {
         await Task.detached(priority: .userInitiated) { () -> Module? in
             guard let document = PDFDocument(url: url), document.pageCount > 0 else { return nil }
             for index in 0..<min(2, document.pageCount) {
@@ -40,6 +40,9 @@ enum PastPaperSorter {
                     return module
                 }
             }
+            if let photo = photo, let image = UIImage(contentsOfFile: photo.path),
+               let page = PDFPage(image: image), let text = PastPaperSorter.readText(on: page),
+               let module = PastPaperSorter.module(in: text) { return module }
             // No text in it (a scan, a photo, handwriting): read the first page.
             guard let page = document.page(at: 0), let text = PastPaperSorter.readText(on: page) else { return nil }
             return PastPaperSorter.module(in: text)

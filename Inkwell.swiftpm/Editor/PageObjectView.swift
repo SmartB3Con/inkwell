@@ -1,6 +1,6 @@
 import UIKit
 
-/// A movable, resizable text box or image on a page. Only interactive while the Hand tool is active.
+/// A movable, resizable text box or image on a page. Hand and Text can grab objects. Lasso can grab the selected image.
 final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     private(set) var object: PageObject
 
@@ -81,14 +81,20 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
         dot.backgroundColor = .white
         dot.layer.cornerRadius = 9
         dot.layer.borderWidth = 2
-        dot.layer.borderColor = UIColor.systemBlue.cgColor
+        dot.layer.borderColor = Theme.uiAccent.cgColor
+        dot.layer.shadowOpacity = 0.15
+        dot.layer.shadowRadius = 3
+        dot.layer.shadowOffset = CGSize(width: 0, height: 1)
         dot.isUserInteractionEnabled = false
         handle.addSubview(dot)
         handle.isHidden = true
         addSubview(handle)
 
         let resizePan = UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:)))
+        resizePan.maximumNumberOfTouches = 1
+        resizePan.delegate = self
         handle.addGestureRecognizer(resizePan)
+        movePan.maximumNumberOfTouches = 1
 
         movePan.addTarget(self, action: #selector(handleMove(_:)))
         movePan.delegate = self
@@ -97,10 +103,12 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         addGestureRecognizer(tap)
 
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
-        doubleTap.numberOfTapsRequired = 2
-        addGestureRecognizer(doubleTap)
-        tap.require(toFail: doubleTap)
+        if object.kind == .text {
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
+            doubleTap.numberOfTapsRequired = 2
+            addGestureRecognizer(doubleTap)
+            tap.require(toFail: doubleTap)
+        }
 
         updateChrome()
     }
@@ -205,8 +213,16 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
 
     /// A drag that starts on the resize handle must not also move the object.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let touched = touch.view else { return true }
-        return !touched.isDescendant(of: handle)
+        guard gestureRecognizer === movePan, let touched = touch.view else { return true }
+        return touched !== handle && !touched.isDescendant(of: handle)
+    }
+
+    // One-finger image drags take precedence over the enclosing PDF scroll view.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let scroll = otherGestureRecognizer.view as? UIScrollView,
+              isDescendant(of: scroll) else { return false }
+        return otherGestureRecognizer === scroll.panGestureRecognizer
     }
 
     @objc private func handleTap() {
@@ -224,20 +240,29 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
         switch gesture.state {
         case .began:
             startFrame = object.frame
-            moveStart = gesture.location(in: container)
+            let point = gesture.location(in: container)
+            let delta = gesture.translation(in: container)
+            moveStart = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
             onSelect?(object.id)
             // A copy floats above every page, so it can be dragged onto another one.
             if let ghost = snapshotView(afterScreenUpdates: false) {
                 onGhost?(ghost, container.convert(frame, to: nil))
                 alpha = 0
             }
+            move(to: point)
         case .changed:
             move(to: gesture.location(in: container))
             onDrag?(gesture.location(in: nil))
         case .ended, .cancelled:
+            if gesture.state == .ended { move(to: gesture.location(in: container)) }
             onDrag?(nil)
             onGhost?(nil, nil)
             alpha = 1
+            if gesture.state == .cancelled {
+                object.frame = startFrame
+                frame = startFrame
+                return
+            }
             let center = CGPoint(x: object.frame.midX, y: object.frame.midY)
             if gesture.state == .ended, !container.bounds.contains(center),
                onMoveOffPage?(object, container.convert(center, to: nil)) == true {
@@ -278,18 +303,19 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
             startFrame = object.frame
         case .changed:
             let translation = gesture.translation(in: container)
-            let width = max(48, startFrame.width + translation.x)
-            let height: CGFloat
-            if object.hasImage {
-                height = width * startFrame.height / max(startFrame.width, 1)
-            } else {
-                height = max(36, startFrame.height + translation.y)
-            }
             var next = startFrame
-            next.size = CGSize(width: width, height: height)
+            if object.hasImage {
+                next.size = ImagePlacement.resize(startFrame, translation: translation, in: container.bounds)
+            } else {
+                next.size = CGSize(width: max(48, startFrame.width + translation.x),
+                                   height: max(36, startFrame.height + translation.y))
+            }
             object.frame = next
             frame = next
-        case .ended, .cancelled:
+        case .cancelled:
+            object.frame = startFrame
+            frame = startFrame
+        case .ended:
             onCommit?(object)
         default:
             break

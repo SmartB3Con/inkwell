@@ -48,6 +48,18 @@ struct LibraryView: View {
 
     @State private var filter: LibraryFilter = .all
     @State private var search = ""
+    @State private var searchHere = false
+    @State private var namesOnly = false
+    @State private var contentHits: [UUID: SearchHit] = [:]
+    @State private var contentQuery = ""
+    @State private var readingContents = false
+    @FocusState private var searchFocused: Bool
+
+    private struct SearchRequest: Equatable {
+        let text: String
+        let namesOnly: Bool
+        let revision: Int
+    }
     @AppStorage("Inkwell.librarySort") private var sort: NoteSort = .modified
     @AppStorage("Inkwell.libraryLayout") private var layout = "grid"
     @State private var openNote: OpenNote?
@@ -55,6 +67,7 @@ struct LibraryView: View {
     @State private var dropTarget: String?
 
     @State private var showImporter = false
+    @State private var takePhoto = false
     @State private var showPhotoPicker = false
     @State private var showSettings = false
     @State private var showPC = false
@@ -106,16 +119,22 @@ struct LibraryView: View {
 
     private var visibleNotes: [NoteMeta] {
         var list = store.notes
-        switch filter {
+        let query = SearchQuery(search)
+        switch !query.isEmpty && !searchHere ? LibraryFilter.all : filter {
         case .all: break
         case .favorites: list = list.filter { $0.isFavorite }
         case .unfiled: list = list.filter { $0.folderID == nil }
         case .folder(let id): list = list.filter { $0.folderID == id }
         }
-        let query = SearchQuery(search)
+        var nameIDs = Set<UUID>()
         if !query.isEmpty {
-            // Titles, handwriting, typed text and PDF text.
-            list = list.filter { store.searchHit(for: $0, query: query) != nil }
+            list = list.filter { note in
+                if query.nameHit(in: note) != nil {
+                    nameIDs.insert(note.id)
+                    return true
+                }
+                return !namesOnly && contentQuery == search && contentHits[note.id] != nil
+            }
         }
         switch sort {
         case .modified: list.sort { $0.modifiedAt != $1.modifiedAt ? $0.modifiedAt > $1.modifiedAt : $0.createdAt > $1.createdAt }
@@ -137,6 +156,9 @@ struct LibraryView: View {
         if query.isEmpty, filter != .all {
             list = list.filter { $0.isFavorite } + list.filter { !$0.isFavorite }
         }
+        if !query.isEmpty {
+            return list.filter { nameIDs.contains($0.id) } + list.filter { !nameIDs.contains($0.id) }
+        }
         return list
     }
 
@@ -152,18 +174,39 @@ struct LibraryView: View {
     private func searchHit(for note: NoteMeta) -> SearchHit? {
         let query = SearchQuery(search)
         guard !query.isEmpty else { return nil }
-        return store.searchHit(for: note, query: query)
+        if let name = query.nameHit(in: note) { return name }
+        return !namesOnly && contentQuery == search ? contentHits[note.id] : nil
     }
 
     /// Opens a note; when it was found by its contents, the note opens with those matches highlighted.
     private func openFromLibrary(_ note: NoteMeta) {
         var query: String?
-        if let hit = searchHit(for: note), hit.source != .title { query = search }
+        searchFocused = false
+        if let hit = searchHit(for: note), hit.source != .title && hit.source != .file { query = search }
         openNote = OpenNote(id: note.id, query: query)
     }
 
     private func count(in folderID: UUID) -> Int {
         store.notes.filter { $0.folderID == folderID }.count
+    }
+
+    @MainActor private func refreshContentHits() async {
+        let text = search
+        let query = SearchQuery(text)
+        guard !query.isEmpty, !namesOnly else {
+            readingContents = false
+            contentQuery = ""
+            contentHits = [:]
+            return
+        }
+        readingContents = true
+        do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
+        let notes = store.notes.map { ($0, store.paths(for: $0.id)) }
+        let hits = await store.librarySearch.results(query, notes: notes)
+        guard !Task.isCancelled, text == search else { return }
+        contentQuery = text
+        contentHits = hits
+        readingContents = false
     }
 
     // MARK: Body
@@ -206,8 +249,11 @@ struct LibraryView: View {
                 BackupManager.shared.backUp()
             }
         }
-        .task(id: search) {
-            guard !SearchQuery(search).isEmpty else { return }
+        .task(id: SearchRequest(text: search, namesOnly: namesOnly, revision: store.searchRevision)) {
+            await refreshContentHits()
+        }
+        .task(id: namesOnly ? "" : search) {
+            guard !namesOnly, !SearchQuery(search).isEmpty else { return }
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
             store.indexLibraryInBackground(urgent: true)
@@ -275,6 +321,13 @@ struct LibraryView: View {
                 store.importFiles(urls, folderID: currentFolderID)
             case .failure(let error):
                 store.errorMessage = error.localizedDescription
+            }
+        }
+        .capturePhoto(requested: $takePhoto) { image in
+            let title = "Photo " + Date().formatted(date: .abbreviated, time: .shortened)
+            if let note = store.importImages([image], title: title, folderID: currentFolderID,
+                                             origin: ImportOrigin(place: "Camera")) {
+                store.reviewImported([note])
             }
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoSelection, maxSelectionCount: 30, matching: .images)
@@ -391,20 +444,23 @@ struct LibraryView: View {
     }
 
     private var sidebarHeader: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .fill(LibraryPalette.ink)
-                Image(systemName: "drop.fill")
-                    .font(.system(size: 15, weight: .bold))
+                    .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(.white.opacity(0.27), lineWidth: 1))
+                Image(systemName: "pencil.tip")
+                    .font(.system(size: 24, weight: .semibold))
+                    .rotationEffect(.degrees(23))
                     .foregroundColor(.white)
             }
-            .frame(width: 34, height: 34)
-            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+            .frame(width: 40, height: 40)
+            .shadow(color: Theme.action.opacity(0.32), radius: 8, y: 3)
+            .accessibilityHidden(true)
 
             Text("Inkwell")
-                .font(.system(size: 27, weight: .bold, design: .serif))
-                .italic()
+                .font(.system(size: 27, weight: .bold, design: .rounded))
                 .foregroundColor(.white)
 
             Spacer()
@@ -444,36 +500,25 @@ struct LibraryView: View {
     }
 
     private var sidebarFooter: some View {
-        HStack {
+        HStack(spacing: 10) {
             Button { showPC = true } label: {
                 Label("PC & Links", systemImage: "desktopcomputer")
-                    .foregroundColor(.white.opacity(0.8)).frame(minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.plain)
-            Button {
-                showSettings = true
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "gearshape.fill")
-                    Text("Settings")
-                        .font(.system(size: 14, weight: .semibold))
-                }
-                .foregroundColor(.white.opacity(0.7))
-                .padding(.horizontal, 12)
-                .frame(height: 44)
-                .background(Capsule().fill(Color.white.opacity(0.07)))
+            Divider().frame(height: 22)
+            Button { showSettings = true } label: {
+                Label("Settings", systemImage: "gearshape")
+                    .frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            Text(store.notes.count == 1 ? "1 note" : "\(store.notes.count) notes")
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundColor(.white.opacity(0.55))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(Color.black.opacity(0.2).ignoresSafeArea())
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .buttonStyle(.plain)
+        .font(Theme.TypeScale.label)
+        .foregroundColor(.white.opacity(0.88))
+        .padding(4)
+        .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(12)
     }
 
     private func smartRow(
@@ -497,7 +542,7 @@ struct LibraryView: View {
                     .frame(width: 30, height: 30)
                     .background(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(selected ? tint : tint.opacity(0.17))
+                            .fill(tint.opacity(selected ? 0.36 : 0.15))
                     )
                 Text(title)
                     .font(.system(size: 15, weight: selected ? .semibold : .medium))
@@ -509,7 +554,7 @@ struct LibraryView: View {
             .frame(height: 44)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(selected ? 0.10 : (targeted ? 0.08 : 0)))
+                    .fill(tint.opacity(selected ? 0.18 : (targeted ? 0.10 : 0)))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -976,6 +1021,7 @@ struct LibraryView: View {
     }
 
     private func select(_ target: LibraryFilter) {
+        searchHere = !search.isEmpty && target != .all
         withAnimation(.easeInOut(duration: 0.18)) { filter = target }
         if sizeClass == .compact { toggleSidebar() }
     }
@@ -1009,39 +1055,32 @@ struct LibraryView: View {
 
     private func deskHeader(_ notes: [NoteMeta]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: sizeClass == .compact ? 0 : 10) {
-                Button(action: toggleSidebar) {
-                    headerChip("sidebar.left")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    deskTitle(notes).frame(minWidth: 200)
+                    deskActions
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showSidebar ? "Hide sidebar" : "Show sidebar")
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(screenTitle)
-                        .font(.system(size: sizeClass == .compact ? 22 : 32, weight: .bold, design: .serif))
-                        .minimumScaleFactor(0.7)
-                        .lineLimit(1)
-                    HStack(spacing: 8) {
-                        Capsule()
-                            .fill(titleColor)
-                            .frame(width: 26, height: 4)
-                        Text(subtitle(for: notes))
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
+                VStack(spacing: 10) {
+                    deskTitle(notes)
+                    ScrollView(.horizontal, showsIndicators: false) { deskActions }
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-
-                Spacer(minLength: 0)
-
-                LibraryTimerChip(timer: StudyTimer.shared)
-                importMenu
-                sortMenu
-                layoutToggle
             }
 
             searchField
-            if let subject = currentFolder {
+            if !SearchQuery(search).isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if filter != .all {
+                            searchOption("All Notes", active: !searchHere) { searchHere = false }
+                            searchOption(screenTitle, active: searchHere) { searchHere = true }
+                            Divider().frame(height: 22)
+                        }
+                        searchOption("Names & Contents", active: !namesOnly) { namesOnly = false }
+                        searchOption("File Names", active: namesOnly) { namesOnly = true }
+                    }
+                }
+            } else if let subject = currentFolder {
                 Button {
                     topicalSubject = subject
                 } label: {
@@ -1055,9 +1094,47 @@ struct LibraryView: View {
                 .foregroundColor(Theme.accent)
             }
         }
-        .padding(.horizontal, sizeClass == .compact ? 8 : 24)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
+        .padding(.horizontal, sizeClass == .compact ? 12 : 24)
+        .padding(.top, 18)
+        .padding(.bottom, 16)
+        .background(LinearGradient(colors: [Theme.accent.opacity(0.055), .clear],
+                                   startPoint: .top, endPoint: .bottom))
+    }
+
+    private func deskTitle(_ notes: [NoteMeta]) -> some View {
+        HStack(spacing: 12) {
+            Button(action: toggleSidebar) {
+                headerChip("sidebar.left")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showSidebar ? "Hide sidebar" : "Show sidebar")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(!SearchQuery(search).isEmpty && !searchHere ? "Search Results" : screenTitle)
+                    .font(.system(size: sizeClass == .compact ? 22 : 32, weight: .bold, design: .rounded))
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    Capsule()
+                        .fill(titleColor)
+                        .frame(width: 26, height: 4)
+                    Text(subtitle(for: notes))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var deskActions: some View {
+        HStack(spacing: 8) {
+            LibraryTimerChip(timer: StudyTimer.shared)
+            importMenu
+            sortMenu
+            layoutToggle
+        }
+        .fixedSize()
     }
 
     private func headerChip(_ symbol: String) -> some View {
@@ -1069,20 +1146,35 @@ struct LibraryView: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
     }
 
+    private func searchOption(_ name: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(name).font(Theme.TypeScale.label)
+                .padding(.horizontal, 14).frame(minHeight: 36)
+                .foregroundColor(active ? .white : Theme.accent)
+                .background(active ? Theme.action : Theme.accent.opacity(0.09), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
     private var searchField: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(.secondary)
-            TextField("Search titles, handwriting and text", text: $search)
+            TextField(namesOnly ? "Search titles and original filenames" : "Find a file, note or phrase", text: $search)
+                .focused($searchFocused)
+                .onChange(of: search) { value in
+                    if value.isEmpty { searchHere = false; namesOnly = false }
+                }
                 .textFieldStyle(.plain)
                 .submitLabel(.search)
                 .disableAutocorrection(true)
                 .textInputAutocapitalization(.never)
-            if !search.isEmpty && SearchIndexer.shared.isBusy {
+            if !search.isEmpty && !namesOnly && (readingContents || SearchIndexer.shared.isBusy) {
                 ProgressView()
                     .scaleEffect(0.75)
-                    .accessibilityLabel("Reading handwriting")
+                    .accessibilityLabel("Searching note contents")
             }
             if !search.isEmpty {
                 Button {
@@ -1096,10 +1188,13 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 44)
-        .frame(maxWidth: 440)
-        .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(LibraryPalette.card))
-        .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .frame(minHeight: 48)
+        .frame(maxWidth: .infinity)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .strokeBorder(searchFocused ? Theme.accent : Theme.border, lineWidth: searchFocused ? 1.5 : 1))
+        .shadow(color: searchFocused ? Theme.accent.opacity(0.09) : .clear, radius: 8, y: 3)
+        .animation(Theme.quickAnimation, value: searchFocused)
     }
 
     private var importMenu: some View {
@@ -1110,6 +1205,7 @@ struct LibraryView: View {
             Button { showNotability = true } label: {
                 Label("Import from Notability…", systemImage: "square.and.arrow.down.on.square")
             }
+            Button { takePhoto = true } label: { Label("Take Photo", systemImage: "camera") }
             Button { showPhotoPicker = true } label: {
                 Label("Import Photos…", systemImage: "photo.on.rectangle")
             }
@@ -1172,7 +1268,7 @@ struct LibraryView: View {
             .frame(height: 58)
             .background(Capsule().fill(LibraryPalette.ink))
             .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 1))
-            .shadow(color: Theme.shadow, radius: 14, y: 6)
+            .shadow(color: Theme.action.opacity(0.28), radius: 14, y: 6)
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel("New note")
@@ -1202,7 +1298,7 @@ struct LibraryView: View {
             }
         } else {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 220), spacing: 24)], spacing: 28) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 158, maximum: 230), spacing: 18, alignment: .top)], spacing: 20) {
                     ForEach(notes) { note in
                         Button {
                             openFromLibrary(note)
@@ -1214,7 +1310,7 @@ struct LibraryView: View {
                         .overlay(alignment: .topLeading) {
                             NoteProgressButton(note: note)
                                 .padding(.leading, 9)
-                                .padding(.top, 1)
+                                .padding(.top, 9)
                         }
                         .draggable(note.id.uuidString)
                         .contextMenu { noteMenu(note) }
@@ -1277,7 +1373,14 @@ struct LibraryView: View {
 
     private var emptyState: some View {
         VStack(spacing: 18) {
-            ZStack {
+            if !search.isEmpty {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 42, weight: .medium))
+                    .foregroundColor(Theme.accent)
+                    .frame(width: 92, height: 92)
+                    .background(Theme.accent.opacity(0.10), in: Circle())
+            } else {
+                ZStack {
                 ForEach(0..<3, id: \.self) { index in
                     NotebookCover(color: Theme.folderColor(index * 3 + (currentFolder?.colorIndex ?? 0)))
                         .frame(width: 84, height: 110)
@@ -1289,29 +1392,46 @@ struct LibraryView: View {
             }
             .frame(height: 150)
             .padding(.bottom, 6)
+            }
 
-            Text(search.isEmpty ? "A fresh page awaits" : "Nothing matches “\(search)”")
-                .font(.system(size: 26, weight: .bold, design: .serif))
+            Text(search.isEmpty ? "No notes here yet" : readingContents ? "Searching notes…" : "Nothing matches “\(search)”")
+                .font(.system(size: 26, weight: .bold, design: .rounded))
                 .multilineTextAlignment(.center)
-            if search.isEmpty {
-                Text("Start writing with New Note, or import a PDF, photos or an .inkwell note. You can also drag files in from other apps, or share them to Inkwell.")
+            if !search.isEmpty && !readingContents {
+                Button(searchHere ? "Search All Notes" : "Clear Search") {
+                    if searchHere { searchHere = false } else { search = "" }
+                }
+                .buttonStyle(.bordered)
+            } else if search.isEmpty {
+                Text("Create a note, take a photo or drop a file here. You can import PDFs, images and Inkwell notes.")
                     .font(.callout)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
-                Button { showImporter = true } label: {
+                HStack(spacing: 12) {
+                    Button { takePhoto = true } label: {
+                        Label("Take Photo", systemImage: "camera")
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(Theme.accent.opacity(0.1), in: Capsule())
+                    }
+                    .foregroundColor(Theme.accent)
+                    Button { showImporter = true } label: {
                     Label("Import a File", systemImage: "square.and.arrow.down")
                         .font(.system(size: 15, weight: .semibold))
                         .padding(.horizontal, 18)
                         .frame(height: 44)
                         .background(Capsule().fill(LibraryPalette.chip))
                 }
-                .buttonStyle(PressableStyle())
                 .foregroundColor(.primary)
+                }
+                .font(Theme.TypeScale.label)
+                .buttonStyle(PressableStyle())
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 90)
+        .padding(.top, 44)
+        .padding(.bottom, 110)
         .padding(.horizontal, 32)
     }
 

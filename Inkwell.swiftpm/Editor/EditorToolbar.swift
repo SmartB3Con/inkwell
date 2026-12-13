@@ -17,6 +17,7 @@ struct EditorNavBar: View {
     let onSettings: () -> Void
     let onShare: (ShareKind) -> Void
     let onSendToPC: () -> Void
+    let onTakePhoto: () -> Void
     let onInsertPhoto: () -> Void
     let onInsertImageFile: () -> Void
     let onAppendPDF: () -> Void
@@ -33,6 +34,7 @@ struct EditorNavBar: View {
         }
         .frame(height: 56)
         .background(Theme.surface)
+        .overlay(alignment: .bottom) { Theme.border.frame(height: 1) }
         .tint(Theme.accent)
     }
 
@@ -55,10 +57,14 @@ struct EditorNavBar: View {
             PageTimeBadge(session: session, chrome: chrome, activity: session.activity, tracker: session.tracker)
                 .padding(.horizontal, 4)
 
-            barButton("arrow.uturn.backward", label: "Undo") { session.undo() }
-                .disabled(!chrome.canUndo)
-            barButton("arrow.uturn.forward", label: "Redo") { session.redo() }
-                .disabled(!chrome.canRedo)
+            HStack(spacing: 0) {
+                barButton("arrow.uturn.backward", label: "Undo") { session.undo() }
+                    .disabled(!chrome.canUndo)
+                Divider().frame(height: 18)
+                barButton("arrow.uturn.forward", label: "Redo") { session.redo() }
+                    .disabled(!chrome.canRedo)
+            }
+            .background(Theme.inset.opacity(0.58), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
             Spacer(minLength: 8)
             titleButton
@@ -251,6 +257,7 @@ struct EditorNavBar: View {
             }
 
             Section {
+                Button(action: onTakePhoto) { Label("Take Photo", systemImage: "camera") }
                 Button(action: onInsertPhoto) { Label("Insert Photo", systemImage: "photo") }
                 Button(action: onInsertImageFile) { Label("Insert Image from Files", systemImage: "folder") }
                 Button(action: onAppendPDF) { Label("Import PDF Pages", systemImage: "doc.badge.plus") }
@@ -415,28 +422,17 @@ enum ToolboxPosition: String, CaseIterable {
 struct FloatingToolbox: View {
     @ObservedObject var tools: ToolState
     @Binding var position: ToolboxPosition
+    let onTakePhoto: () -> Void
     let onPhoto: () -> Void
+    let onFile: () -> Void
     @State private var showStyles = false
 
     var body: some View {
         Group {
             if position.vertical {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 2) {
-                        toolButtons
-                        photoButton
-                        positionMenu
-                        Button { showStyles = true } label: {
-                            Image(systemName: "slider.horizontal.3")
-                                .frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Tool colours and sizes")
-                        .popover(isPresented: $showStyles) {
-                            StyleTray(tools: tools).padding(12)
-                        }
-                    }
-                    .padding(6)
+                ViewThatFits(in: .vertical) {
+                    verticalTools.fixedSize()
+                    ScrollView(.vertical, showsIndicators: false) { verticalTools }
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .inkwellSurface()
@@ -444,6 +440,7 @@ struct FloatingToolbox: View {
                 ChromeStrip {
                     HStack(spacing: 2) {
                         toolButtons
+                        Divider().frame(height: 26).padding(.horizontal, 4)
                         photoButton
                         positionMenu
                         Divider().frame(height: 28).padding(.horizontal, 6)
@@ -457,6 +454,25 @@ struct FloatingToolbox: View {
         }
     }
 
+    private var verticalTools: some View {
+        VStack(spacing: 2) {
+            toolButtons
+            Divider().frame(width: 26).padding(.vertical, 4)
+            photoButton
+            positionMenu
+            Button { showStyles = true } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tool colours and sizes")
+            .popover(isPresented: $showStyles) {
+                StyleTray(tools: tools).padding(12)
+            }
+        }
+        .padding(6)
+    }
+
     private var toolButtons: some View {
         ForEach(EditorTool.allCases) { tool in
             ToolboxButton(tools: tools, tool: tool)
@@ -464,8 +480,12 @@ struct FloatingToolbox: View {
     }
 
     private var photoButton: some View {
-        Button(action: onPhoto) {
-            Image(systemName: "photo.on.rectangle")
+        Menu {
+            Button(action: onTakePhoto) { Label("Take Photo", systemImage: "camera") }
+            Button(action: onPhoto) { Label("Photo Library", systemImage: "photo.on.rectangle") }
+            Button(action: onFile) { Label("Choose File", systemImage: "folder") }
+        } label: {
+            Image(systemName: "photo.badge.plus")
                 .font(.system(size: 17, weight: .medium))
                 .frame(width: 44, height: 44)
                 .foregroundColor(Color.primary.opacity(0.75))
@@ -514,13 +534,17 @@ struct ToolboxButton: View {
                     .frame(height: 22)
                 Capsule()
                     .fill(indicatorColor)
-                    .frame(width: 16, height: 3.5)
+                    .frame(width: isSelected ? 22 : 14, height: 3.5)
+                    .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 0.6)
+                        .opacity(tools.preset(for: tool) == nil ? 0 : 1))
             }
             .frame(width: 44, height: 44)
             .foregroundColor(isSelected ? Theme.accent : Color.primary.opacity(0.75))
             .background(
                 RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                    .fill(isSelected ? Theme.accent.opacity(0.13) : Color.clear)
+                    .fill(isSelected ? Theme.accent.opacity(0.14) : Color.clear)
+                    .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                        .strokeBorder(Theme.accent.opacity(isSelected ? 0.28 : 0), lineWidth: 1))
             )
             .contentShape(Rectangle())
             .scaleEffect(isSelected ? 1 : 0.94)
@@ -528,6 +552,7 @@ struct ToolboxButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tool.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .popover(isPresented: $showSettings) {
             ToolSettingsView(tools: tools, tool: tool)
         }
@@ -566,7 +591,7 @@ struct StyleTray: View {
 
     private var hint: String {
         switch tools.tool {
-        case .lasso: return "Circle ink · tap shapes or paste an image"
+        case .lasso: return "Circle ink or tap a shape or photo"
         case .text: return "Tap the page to type"
         case .hand: return "Scroll · move images & text"
         default: return ""

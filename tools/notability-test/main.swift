@@ -946,7 +946,78 @@ for address in ["http://example.com:8766", "http://8.8.8.8", "http://192.168.1.1
     catch { check(true, "PC pairing rejects public or ambiguous addresses") }
 }
 checkEnergyAndOrdering()
+print("\n== editable photos and library search")
+do {
+    let page = PageInfo(id: UUID(), kind: .imported, sourcePhotoID: UUID())
+    let bounds = CGRect(x: 0, y: 0, width: 400, height: 600)
+    let fit = ImagePlacement.fit(CGSize(width: 800, height: 400), in: bounds)
+    check(fit == CGRect(x: 0, y: 200, width: 400, height: 200), "Fit Page centres and preserves the aspect ratio")
+    let rect = CGRect(x: 50, y: 120, width: 200, height: 100)
+    let resized = ImagePlacement.resize(rect, translation: CGPoint(x: 700, y: 550), in: bounds)
+    check(resized == CGSize(width: 350, height: 175), "diagonal resize stops at the page edge")
+    var photo = PageObject(id: page.sourcePhotoID!, pageID: page.id, kind: .image,
+                           frame: rect, text: "", fontSize: 18, colorHex: "000000")
+    var note = NoteMeta(id: UUID(), title: "Mécanique", createdAt: Date(), modifiedAt: Date(), folderID: nil,
+                        isFavorite: false, paperStyle: .blank, paperColor: .white, pageSize: .a4,
+                        pages: [page], objects: [photo], origin: ImportOrigin(place: "Files", fileName: "WME02_01-June2024.pdf"))
+    check(SearchQuery("mecanique").nameHit(in: note)?.source == .title, "title matches accents and case")
+    note.title = "Moments"
+    check(SearchQuery("mecanique").nameHit(in: note) == nil && SearchQuery("moments").nameHit(in: note) != nil,
+          "rename takes effect immediately without changing the note date")
+    check(SearchQuery("WME02 01 june 2024.pdf").nameHit(in: note)?.source == .file &&
+          SearchQuery("wme0201").nameHit(in: note)?.source == .file, "original name works with and without separators")
+    check(SearchQuery("WME03").nameHit(in: note) == nil && !SearchQuery.match(token: "wme03", word: "wme02"),
+          "nearby paper codes stay distinct")
+    let word = IndexedWord(text: "Equilibrium", rect: CGRect(x: 0.25, y: 0.5, width: 0.5, height: 0.25))
+    var index = NoteSearchIndex()
+    index.photos = [photo.id.uuidString: [[word]]]
+    check(SearchCorpus(meta: note, index: index).bestLine(for: SearchQuery("equilibrium"))?.source == .photo,
+          "text on a photo is searchable")
+    photo.frame = CGRect(x: 80, y: 50, width: 120, height: 60)
+    check(index.photoLines(photo).first?.first?.rect == CGRect(x: 110, y: 80, width: 60, height: 15),
+          "photo highlights follow the resized and moved image")
+    let paths = NotePaths(dir: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    paths.ensureDirectories()
+    defer { try? FileManager.default.removeItem(at: paths.dir) }
+    do {
+        try UIGraphicsPDFRenderer(bounds: bounds).writePDF(to: paths.pdf) { $0.beginPage() }
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 50, height: 40)).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 50, height: 40))
+        }
+        try picture.jpegData(compressionQuality: 0.9)!.write(to: paths.image(photo.id))
+        try NoteJSON.encoder.encode(note).write(to: paths.meta)
+        let paper = TopicalQuestions.sourceDocument(at: paths.pdf)
+        let originalSize = (try Data(contentsOf: paths.pdf)).count
+        check(paper?.page(at: 0)?.pageRef != nil && (paper?.dataRepresentation()?.count ?? 0) > originalSize,
+              "an imported scan still produces a usable study paper")
+        note.pages[0].sourcePhotoID = nil
+        try NoteJSON.encoder.encode(note).write(to: paths.meta)
+        let plain = TopicalQuestions.sourceDocument(at: paths.pdf)
+        check((plain?.dataRepresentation()?.count ?? 0) < (paper?.dataRepresentation()?.count ?? 0),
+              "later inserts are excluded from the study paper")
+    } catch { check(false, "photo import fixture failed \(error)") }
+}
 print("\n== draw and hold geometry")
+do {
+    let start = CGPoint(x: 10, y: 20), end = CGPoint(x: 510, y: 40)
+    check(ShapeRecognizer.snappedLineEnd(from: start, to: end) == end, "long shallow lines stay near the Pencil")
+    let near = CGPoint(x: 205, y: 26)
+    check(ShapeRecognizer.snappedLineEnd(from: start, to: near).y == 20 &&
+          ShapeRecognizer.snappedLineEnd(from: start, to: near, zoom: 2) == near, "snap distance is measured on screen")
+    check(ShapeRecognizer.snappedLineEnd(from: start, to: near, adjusting: true) == near,
+          "handle adjustments have a smaller capture distance")
+    let free = ShapeRecognizer.recognize(ShapeRecognizer.densify([start, near], closed: false), align: false)
+    check(free?.points.first == start && free?.points.last == near, "Free keeps both endpoints under the Pencil")
+    var guides = ShapeAlignment()
+    guides.addLine(start, end)
+    check(guides.nearest(CGPoint(x: 12, y: 19), within: 3) == start &&
+          guides.nearest(CGPoint(x: 15, y: 19), within: 3) == nil, "only endpoints within reach join")
+    guides.addOutline(CGRect(x: 120, y: 110, width: 40, height: 60))
+    let matched = guides.aligned(CGRect(x: 50, y: 52, width: 40, height: 60),
+                                 by: CGVector(dx: 68, dy: 60), reach: 3)
+    check(matched.delta.dx == 70 && matched.delta.dy == 58, "moving shapes can align to exact edges")
+}
 do {
     let line = (0...60).map { index -> CGPoint in
         let x = CGFloat(index) * 3

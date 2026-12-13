@@ -37,6 +37,7 @@ struct NoteEditorView: View {
     @State private var showSettings = false
     @State private var showRename = false
     @State private var titleDraft = ""
+    @State private var takePhoto = false
     @State private var showPhotoPicker = false
     @State private var photoItem: PhotosPickerItem?
     @State private var showImporter = false
@@ -65,6 +66,7 @@ struct NoteEditorView: View {
                 onSettings: { showSettings = true },
                 onShare: share,
                 onSendToPC: sendToPC,
+                onTakePhoto: { takePhoto = true },
                 onInsertPhoto: { showPhotoPicker = true },
                 onInsertImageFile: {
                     importPurpose = .image
@@ -162,6 +164,7 @@ struct NoteEditorView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(.bottom, 70)
             }
         }
+        .capturePhoto(requested: $takePhoto) { session.addImage($0) }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { item in
             guard let item = item else { return }
@@ -221,9 +224,13 @@ struct NoteEditorView: View {
                 FloatingToolbox(tools: session.tools, position: Binding(
                     get: { toolboxPosition },
                     set: { toolboxPositionRaw = $0.rawValue }
-                )) { showPhotoPicker = true }
-                .padding(12)
-                .padding(.bottom, toolboxPosition == .bottom && (session.inkSelection != nil || session.selectedObjectID != nil || session.showPaperPicker) ? 70 : 0)
+                ), onTakePhoto: { takePhoto = true }, onPhoto: { showPhotoPicker = true }, onFile: {
+                    importPurpose = .image
+                    showImporter = true
+                })
+                .padding(.horizontal, toolboxPosition.vertical ? 12 : 0)
+                .padding(.vertical, toolboxPosition.vertical ? 8 : 0)
+                .padding(.bottom, toolboxPosition == .top ? 0 : inspectorHeight)
             }
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {
@@ -239,8 +246,8 @@ struct NoteEditorView: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 PageCounter(session: session, chrome: session.chrome)
-                    .padding(.trailing, 18)
-                    .padding(.bottom, pageCounterInset)
+                    .padding(.trailing, toolboxPosition == .right ? 82 : 18)
+                    .padding(.bottom, inspectorHeight + (toolboxPosition == .bottom ? 86 : 18))
             }
     }
 
@@ -248,9 +255,9 @@ struct NoteEditorView: View {
         ToolboxPosition(rawValue: toolboxPositionRaw) ?? .top
     }
 
-    private var pageCounterInset: CGFloat {
-        if session.inkSelection != nil || session.selectedObjectID != nil { return 110 }
-        return session.showPaperPicker ? 144 : 18
+    private var inspectorHeight: CGFloat {
+        if session.inkSelection != nil || session.selectedObjectID != nil { return 92 }
+        return session.showPaperPicker ? 126 : 0
     }
 
     @ViewBuilder

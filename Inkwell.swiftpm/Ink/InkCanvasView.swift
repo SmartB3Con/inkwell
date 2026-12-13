@@ -63,6 +63,7 @@ struct InkToolConfig: Equatable {
     var pressure = true
     var prediction = false
     var shapeRecognition = true
+    var shapeAlignment = true
     var partialEraser = true
     var eraserSize: CGFloat = 10      // radius in screen points
     var fingerDrawing = false
@@ -168,6 +169,11 @@ final class InkCanvasView: UIView {
     private let handleLayer = CAShapeLayer()
     private let lassoLayer = CAShapeLayer()
     private let cursorLayer = CAShapeLayer()
+    private let guideLayer = CAShapeLayer()
+    private var alignment = ShapeAlignment()
+    private var movingBox = CGRect.null
+    private var heldOutline: [InkPoint] = []
+    private var heldPoint = CGPoint.zero
     private var strokeLayers: [UUID: CAShapeLayer] = [:]
     private var renderScale: CGFloat = UIScreen.main.scale
 
@@ -275,7 +281,9 @@ final class InkCanvasView: UIView {
         handleLayer.strokeColor = accent.cgColor
         lassoLayer.fillColor = accent.withAlphaComponent(0.05).cgColor
         lassoLayer.strokeColor = accent.cgColor
-        for overlay in [selectionLayer, handleLayer, lassoLayer, cursorLayer] {
+        guideLayer.strokeColor = UIColor.systemTeal.cgColor
+        guideLayer.fillColor = nil
+        for overlay in [guideLayer, selectionLayer, handleLayer, lassoLayer, cursorLayer] {
             overlay.actions = Self.noActions
             overlay.contentsScale = UIScreen.main.scale
             layer.addSublayer(overlay)
@@ -306,7 +314,7 @@ final class InkCanvasView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         withoutAnimation {
-            for sublayer in [highlightContainer, inkContainer, selectionLayer, handleLayer, lassoLayer, cursorLayer] {
+            for sublayer in [highlightContainer, inkContainer, guideLayer, selectionLayer, handleLayer, lassoLayer, cursorLayer] {
                 sublayer.frame = bounds
             }
         }
@@ -489,6 +497,7 @@ final class InkCanvasView: UIView {
             if isLocked { DispatchQueue.main.async { [weak self] in self?.applyLock() } }
         }
         if dragMode != .none {
+            moveSelection(to: touch.preciseLocation(in: self))
             endSelectionDrag()
             return
         }
@@ -503,6 +512,7 @@ final class InkCanvasView: UIView {
     }
 
     func inputCancelled() {
+        clearAlignment()
         holdWork?.cancel()
         withoutAnimation {
             liveLayer?.removeFromSuperlayer()
@@ -585,13 +595,7 @@ final class InkCanvasView: UIView {
         let location = touch.preciseLocation(in: self)
 
         if didSnapShape {
-            // After a line snaps, its end keeps following the Pencil until you lift.
-            if let start = snappedLineStart {
-                let end = boundedLineEnd(from: start, towards: location)
-                let pressure = livePoints.first?.pressure ?? 0.5
-                livePoints = ShapeRecognizer.densify([start, end], closed: false).map { InkPoint($0, pressure: pressure) }
-                renderLive(predicted: [])
-            }
+            adjustHeldShape(at: location)
             return
         }
 
@@ -614,7 +618,10 @@ final class InkCanvasView: UIView {
     private func endInk(_ touch: UITouch, event: UIEvent) {
         holdWork?.cancel()
         guard liveTemplate != nil else { return }
-        if !didSnapShape {
+        if didSnapShape {
+            adjustHeldShape(at: touch.preciseLocation(in: self))
+            clearAlignment()
+        } else {
             appendSamples(from: touch, event: event)
         }
         finishPiece()
@@ -836,15 +843,22 @@ final class InkCanvasView: UIView {
     }
 
     private func snapToShape() {
-        guard liveLayer != nil, !didCarry, finishedPieces.isEmpty, !didSnapShape, livePoints.count >= 4,
-              let shape = ShapeRecognizer.recognize(livePoints.map { $0.location }) else { return }
+        guard liveLayer != nil, !didCarry, finishedPieces.isEmpty, !didSnapShape, livePoints.count >= 3,
+              let last = livePoints.last?.location,
+              let shape = ShapeRecognizer.recognize(livePoints.map { $0.location }, align: config.shapeAlignment,
+                                                     zoom: zoom) else { return }
+        heldPoint = last
+        prepareAlignment()
 
         let pressure = livePoints.reduce(Float(0)) { $0 + $1.pressure } / Float(livePoints.count)
         let points: [CGPoint]
-        if shape.kind == .line, let fitStart = shape.points.first, let fitEnd = shape.points.last {
-            let start = CGPoint(x: min(bounds.maxX, max(bounds.minX, fitStart.x)),
-                                y: min(bounds.maxY, max(bounds.minY, fitStart.y)))
-            points = ShapeRecognizer.densify([start, boundedLineEnd(from: start, towards: fitEnd)], closed: false)
+        if shape.kind == .line, let fitStart = shape.points.first {
+            var start = fitStart
+            if config.shapeAlignment, let target = alignment.nearest(start, within: 5 / zoom),
+               InkGeometry.distance(target, last) > 8, bounds.contains(target) {
+                start = target
+            }
+            points = ShapeRecognizer.densify([start, boundedLineEnd(from: start, towards: last)], closed: false)
         } else {
             points = shape.points
         }
@@ -852,6 +866,10 @@ final class InkCanvasView: UIView {
         didSnapShape = true
         liveTemplate?.shape = shape.kind
         snappedLineStart = shape.kind == .line ? points.first : nil
+        if shape.kind == .outline {
+            heldOutline = livePoints
+            movingBox = ShapeRecognizer.boundingBox(points)
+        }
         renderLive(predicted: [])
 
         if #available(iOS 17.5, *) {
@@ -859,10 +877,79 @@ final class InkCanvasView: UIView {
         }
     }
 
-    private func boundedLineEnd(from start: CGPoint, towards point: CGPoint) -> CGPoint {
+    private func prepareAlignment() {
+        alignment = ShapeAlignment()
+        guard config.shapeAlignment else { return }
+        alignment.x.append(bounds.midX)
+        alignment.y.append(bounds.midY)
+        for stroke in strokes where !selectedIDs.contains(stroke.id) && stroke.shape != nil {
+            if stroke.shape == .line, let a = stroke.points.first, let b = stroke.points.last {
+                alignment.addLine(a.location, b.location)
+            } else {
+                alignment.addOutline(ShapeRecognizer.boundingBox(stroke.points.map(\.location)))
+            }
+        }
+    }
+
+    private func clearAlignment() {
+        guideLayer.path = nil
+        movingBox = .null
+        heldOutline = []
+        alignment = ShapeAlignment()
+    }
+
+    private func guidedOffset(_ raw: CGVector) -> CGVector {
+        guard config.shapeAlignment, !movingBox.isNull, hypot(raw.dx, raw.dy) > 2 / zoom else {
+            guideLayer.path = nil
+            return raw
+        }
+        let match = alignment.aligned(movingBox, by: raw, reach: 3.5 / zoom)
+        let path = CGMutablePath()
+        if let x = match.guideX {
+            path.move(to: CGPoint(x: x, y: bounds.minY))
+            path.addLine(to: CGPoint(x: x, y: bounds.maxY))
+        }
+        if let y = match.guideY {
+            path.move(to: CGPoint(x: bounds.minX, y: y))
+            path.addLine(to: CGPoint(x: bounds.maxX, y: y))
+        }
+        guideLayer.lineWidth = 1 / zoom
+        guideLayer.path = path
+        return match.delta
+    }
+
+    private func adjustHeldShape(at point: CGPoint) {
+        if let start = snappedLineStart {
+            let end = boundedLineEnd(from: start, towards: point)
+            guard InkGeometry.distance(start, end) >= 2 / zoom else { return }
+            let pressure = livePoints.first?.pressure ?? 0.5
+            livePoints = ShapeRecognizer.densify([start, end], closed: false).map { InkPoint($0, pressure: pressure) }
+        } else if !heldOutline.isEmpty {
+            var delta = guidedOffset(CGVector(dx: point.x - heldPoint.x, dy: point.y - heldPoint.y))
+            delta.dx = max(bounds.minX - movingBox.minX, min(bounds.maxX - movingBox.maxX, delta.dx))
+            delta.dy = max(bounds.minY - movingBox.minY, min(bounds.maxY - movingBox.maxY, delta.dy))
+            livePoints = heldOutline.map { sample in
+                let p = sample.location
+                return InkPoint(CGPoint(x: p.x + delta.dx, y: p.y + delta.dy), pressure: sample.pressure)
+            }
+        }
+        renderLive(predicted: [])
+    }
+
+    private func boundedLineEnd(from start: CGPoint, towards point: CGPoint, adjusting: Bool = false) -> CGPoint {
         let target = CGPoint(x: min(bounds.maxX, max(bounds.minX, point.x)),
                              y: min(bounds.maxY, max(bounds.minY, point.y)))
-        let end = ShapeRecognizer.snappedLineEnd(from: start, to: target)
+        guard config.shapeAlignment else { return target }
+        guideLayer.path = nil
+        if let joint = alignment.nearest(target, within: (adjusting ? 4 : 7) / zoom),
+           bounds.contains(joint), InkGeometry.distance(start, joint) > 4 / zoom {
+            let r = 6 / zoom
+            guideLayer.lineWidth = 1.5 / zoom
+            guideLayer.path = CGPath(ellipseIn: CGRect(x: joint.x - r, y: joint.y - r,
+                                                       width: r * 2, height: r * 2), transform: nil)
+            return joint
+        }
+        let end = ShapeRecognizer.snappedLineEnd(from: start, to: target, zoom: zoom, adjusting: adjusting)
         // Keep the snapped bearing if the angle adjustment puts the endpoint off-page.
         let dx = end.x - start.x, dy = end.y - start.y
         let horizontal = dx == 0 ? 1 : ((dx > 0 ? bounds.maxX : bounds.minX) - start.x) / dx
@@ -1095,7 +1182,8 @@ final class InkCanvasView: UIView {
         if let line = lineEdit {
             let startDistance = InkGeometry.distance(point, line.start)
             let endDistance = InkGeometry.distance(point, line.end)
-            if min(startDistance, endDistance) <= grab { return startDistance <= endDistance ? .lineStart : .lineEnd }
+            let endpointReach = min(grab, InkGeometry.distance(line.start, line.end) * 0.34)
+            if min(startDistance, endDistance) <= endpointReach { return startDistance <= endDistance ? .lineStart : .lineEnd }
             let width = CGFloat(strokes.first { $0.id == line.id }?.width ?? 2)
             if InkGeometry.distance(from: point, toSegment: line.start, line.end) <= max(14 / zoom, width) {
                 return .move
@@ -1105,8 +1193,9 @@ final class InkCanvasView: UIView {
         guard !selectionRect.isNull else { return nil }
         let handles = corners(of: selectionRect)
         let available = isOutlineSelected ? Array(handles.indices) : [2]
+        let reach = isOutlineSelected ? min(grab, max(selectionRect.width, selectionRect.height) * 0.34) : grab
         if let closest = available.min(by: { InkGeometry.distance(point, handles[$0]) < InkGeometry.distance(point, handles[$1]) }),
-           InkGeometry.distance(point, handles[closest]) <= grab { return .scale(closest) }
+           InkGeometry.distance(point, handles[closest]) <= reach { return .scale(closest) }
         if selectionRect.insetBy(dx: -12 / zoom, dy: -12 / zoom).contains(point) { return .move }
         return nil
     }
@@ -1128,6 +1217,12 @@ final class InkCanvasView: UIView {
         dragOrigins = [:]
         strokesBeforeDrag = strokes
         lineEditBeforeDrag = lineEdit
+        if lineEdit != nil || isOutlineSelected {
+            prepareAlignment()
+            if let stroke = strokes.first(where: { selectedIDs.contains($0.id) }) {
+                movingBox = ShapeRecognizer.boundingBox(stroke.points.map(\.location))
+            }
+        }
         switch hit {
         case .lineStart: dragMode = .lineStart
         case .lineEnd: dragMode = .lineEnd
@@ -1278,9 +1373,12 @@ final class InkCanvasView: UIView {
     }
 
     private func moveSelection(to point: CGPoint) {
+        // A tap on an endpoint must not re-snap a previously adjusted line.
+        if dragTransform.isIdentity, lineEdit?.start == lineEditBeforeDrag?.start, lineEdit?.end == lineEditBeforeDrag?.end,
+           InkGeometry.distance(point, dragStart) < 0.6 / zoom { return }
         switch dragMode {
         case .move:
-            let offset = CGVector(dx: point.x - dragStart.x, dy: point.y - dragStart.y)
+            let offset = guidedOffset(CGVector(dx: point.x - dragStart.x, dy: point.y - dragStart.y))
             applyDrag(CGAffineTransform(translationX: offset.dx, y: offset.dy))
             if !isFollowing {
                 delegate?.inkCanvas(self, movingSelection: .moved, by: offset, at: convert(point, to: nil))
@@ -1305,7 +1403,7 @@ final class InkCanvasView: UIView {
             let original = movingStart ? line.start : line.end
             let fixed = movingStart ? line.end : line.start
             let target = CGPoint(x: original.x + point.x - dragStart.x, y: original.y + point.y - dragStart.y)
-            let end = boundedLineEnd(from: fixed, towards: target)
+            let end = boundedLineEnd(from: fixed, towards: target, adjusting: true)
             guard InkGeometry.distance(fixed, end) >= min(6 / zoom, InkGeometry.distance(line.start, line.end)) else { return }
             if movingStart { line.start = end } else { line.end = end }
             lineEdit = line
@@ -1324,6 +1422,7 @@ final class InkCanvasView: UIView {
     }
 
     private func endSelectionDrag() {
+        defer { clearAlignment() }
         switch dragMode {
         case .move:
             // Its parts on other pages are put down too, in the same Undo.

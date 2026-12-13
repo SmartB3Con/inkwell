@@ -27,6 +27,35 @@ struct TopicalQuestion: Codable, Identifiable {
 }
 
 enum TopicalQuestions {
+    /// Study tools use only the original paper. Re-create imported scan pages in
+    /// memory, without including later photos, written solutions or other objects.
+    static func sourceDocument(at url: URL) -> PDFDocument? {
+        guard let document = PDFDocument(url: url), !document.isLocked else { return nil }
+        let paths = NotePaths(dir: url.deletingLastPathComponent())
+        guard url.lastPathComponent == paths.pdf.lastPathComponent,
+              let data = try? Data(contentsOf: paths.meta),
+              let note = try? NoteJSON.decoder.decode(NoteMeta.self, from: data),
+              note.pages.count == document.pageCount else { return document }
+        for (number, info) in note.pages.enumerated() {
+            guard let id = info.sourcePhotoID,
+                  note.objects.contains(where: { $0.id == id && $0.pageID == info.id && $0.kind == .image }),
+                  let page = document.page(at: number) else { continue }
+            let bounds = page.bounds(for: .cropBox)
+            let scan: PDFPage? = autoreleasepool {
+                guard let image = UIImage(contentsOfFile: paths.image(id).path) else { return nil }
+                let pdf = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
+                    context.beginPage()
+                    image.draw(in: ImagePlacement.fit(image.size, in: bounds))
+                }
+                return PDFDocument(data: pdf)?.page(at: 0)
+            }
+            guard let scan else { return nil }
+            document.removePage(at: number)
+            document.insert(scan, at: number)
+        }
+        return document
+    }
+
     private struct Marker {
         var number: Int
         var page: Int
@@ -120,7 +149,7 @@ enum TopicalQuestions {
         // Validate everything before starting: never silently produce a partial worksheet.
         for question in questions {
             if documents[question.noteID] == nil {
-                guard let url = sources[question.noteID], let doc = PDFDocument(url: url), !doc.isLocked else {
+                guard let url = sources[question.noteID], let doc = TopicalQuestions.sourceDocument(at: url), !doc.isLocked else {
                     throw Failure.missingPaper(question.paperTitle)
                 }
                 documents[question.noteID] = doc

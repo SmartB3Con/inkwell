@@ -43,15 +43,30 @@ struct NoteSearchIndex: Codable {
     var version = 1
     var pages: [String: IndexedPage] = [:]
 
+    // Normalised picture coordinates survive moves, resizes and transfers between pages.
+    var photos: [String: [[IndexedWord]]]? = nil
+
+    func photoLines(_ object: PageObject) -> [[IndexedWord]] {
+        guard let lines = photos?[object.id.uuidString] else { return [] }
+        let frame = object.frame
+        return lines.map { line in line.map { word in
+            let box = word.rect
+            return IndexedWord(text: word.t, rect: CGRect(x: frame.minX + box.minX * frame.width,
+                y: frame.minY + box.minY * frame.height, width: box.width * frame.width, height: box.height * frame.height))
+        } }
+    }
+
     func page(_ id: UUID) -> IndexedPage? { pages[id.uuidString] }
 }
 
 enum SearchSource {
-    case title, handwriting, typed, pdf
+    case title, file, handwriting, typed, pdf, photo
 
     var label: String {
         switch self {
         case .title: return "Title"
+        case .file: return "Filename"
+        case .photo: return "Photo"
         case .handwriting: return "Handwriting"
         case .typed: return "Typed text"
         case .pdf: return "PDF text"
@@ -61,6 +76,8 @@ enum SearchSource {
     var symbol: String {
         switch self {
         case .title: return "textformat"
+        case .file: return "doc"
+        case .photo: return "photo"
         case .handwriting: return "scribble"
         case .typed: return "character.cursor.ibeam"
         case .pdf: return "doc.text"
@@ -94,6 +111,26 @@ struct SearchQuery {
             .filter { !$0.isEmpty }
     }
 
+    /// Search file names as well as display names. WME02_01, WME02-01 and
+    /// WME0201 should all be reachable without guessing the original punctuation.
+    func nameHit(in note: NoteMeta) -> SearchHit? {
+        guard !isEmpty else { return nil }
+        if matchesName(note.title) { return SearchHit(snippet: nil, source: .title, page: 0) }
+        if let file = note.origin?.fileName, !file.isEmpty, matchesName(file) {
+            return SearchHit(snippet: file, source: .file, page: 0)
+        }
+        return nil
+    }
+
+    func matchesName(_ name: String) -> Bool {
+        guard !tokens.isEmpty else { return false }
+        let words = Self.words(in: name)
+        let compact = words.joined()
+        return compact.contains(tokens.joined()) || tokens.allSatisfy { token in
+            words.contains { $0.contains(token) } || (token.count > 2 && compact.contains(token))
+        }
+    }
+
     /// Does this (normalised) word match any of the query's words?
     func matches(word: String) -> Bool {
         tokens.contains { Self.match(token: $0, word: word) }
@@ -101,7 +138,7 @@ struct SearchQuery {
 
     static func match(token: String, word: String) -> Bool {
         if word.contains(token) { return true }
-        guard token.count >= 5, abs(word.count - token.count) <= 1 else { return false }
+        guard token.count >= 5, !token.contains(where: { $0.isNumber }), abs(word.count - token.count) <= 1 else { return false }
         return editDistanceIsAtMostOne(Array(token), Array(word))
     }
 
@@ -139,7 +176,6 @@ struct SearchCorpus {
 
     let lines: [Line]
     let titleWords: [String]
-    let modifiedAt: Date
 
     init(meta: NoteMeta, index: NoteSearchIndex) {
         var lines: [Line] = []
@@ -157,6 +193,12 @@ struct SearchCorpus {
                     }
                 }
             }
+            for object in meta.objects where object.pageID == info.id && object.kind == .image {
+                for line in index.photos?[object.id.uuidString] ?? [] {
+                    let text = line.map(\.t).joined(separator: " ")
+                    lines.append(Line(text: text, words: SearchQuery.words(in: text), source: .photo, page: number))
+                }
+            }
             for object in meta.objects where object.pageID == info.id && object.kind == .text {
                 for raw in object.text.components(separatedBy: .newlines) {
                     let text = raw.trimmingCharacters(in: .whitespaces)
@@ -166,14 +208,13 @@ struct SearchCorpus {
             }
         }
         self.lines = lines
-        titleWords = SearchQuery.words(in: meta.title)
-        modifiedAt = meta.modifiedAt
+        titleWords = SearchQuery.words(in: meta.title + " " + (meta.origin?.fileName ?? ""))
     }
 
     /// Every word you typed is found somewhere in the note (title included).
     func matches(_ query: SearchQuery) -> Bool {
         query.tokens.allSatisfy { token in
-            titleWords.contains { SearchQuery.match(token: token, word: $0) }
+            titleWords.contains { $0.contains(token) }
                 || lines.contains { line in line.words.contains { SearchQuery.match(token: token, word: $0) } }
         }
     }
@@ -200,6 +241,40 @@ struct SearchHit {
     let page: Int
 }
 
+/// Run potentially long PDF/handwriting searches away from the SwiftUI render pass.
+/// A cancelled query never replaces a newer result.
+actor LibraryContentSearch {
+    private struct Cached {
+        let meta: NoteMeta
+        let corpus: SearchCorpus
+    }
+    private var cache: [UUID: Cached] = [:]
+
+    func invalidate(_ id: UUID?) {
+        if let id = id { cache[id] = nil } else { cache.removeAll() }
+    }
+
+    func results(_ query: SearchQuery, notes: [(NoteMeta, NotePaths)]) -> [UUID: SearchHit] {
+        var hits: [UUID: SearchHit] = [:]
+        for (meta, paths) in notes {
+            if Task.isCancelled { break }
+            if query.nameHit(in: meta) != nil { continue }
+            let corpus: SearchCorpus
+            if let cached = cache[meta.id], cached.meta == meta {
+                corpus = cached.corpus
+            } else {
+                let index = SearchIndexer.shared.index(noteID: meta.id, paths: paths)
+                corpus = SearchCorpus(meta: meta, index: index)
+                cache[meta.id] = Cached(meta: meta, corpus: corpus)
+            }
+            if corpus.matches(query), let line = corpus.bestLine(for: query) {
+                hits[meta.id] = SearchHit(snippet: line.text, source: line.source, page: line.page)
+            }
+        }
+        return hits
+    }
+}
+
 // MARK: - Indexer
 
 /// Reads handwriting on the iPad (Apple Vision, nothing leaves the device) in the background,
@@ -216,6 +291,7 @@ final class SearchIndexer {
         /// Index of the page in base.pdf when its PDF text should be read (imported pages).
         let pdfIndex: Int?
         let stamp: Double
+        var photoIDs: [UUID] = []
     }
 
     private let state = DispatchQueue(label: "inkwell.search.state")
@@ -392,16 +468,18 @@ final class SearchIndexer {
         var jobs: [PageJob] = []
         var document: PDFDocument?
 
+        let photos = Dictionary(grouping: meta.objects.filter { $0.kind == .image }, by: \.pageID)
         for (number, info) in meta.pages.enumerated() {
+            let missing = (photos[info.id] ?? []).map(\.id).filter { current.photos?[$0.uuidString] == nil }
             let inkDate = Self.modified(paths.ink(info.id)) ?? Self.modified(paths.drawing(info.id))
             let entry = current.page(info.id)
-            let needsPDF = info.kind == .imported && (entry?.pdfText == nil || entry?.needsPictureReading == true)
-            if let entry = entry, !needsPDF, let indexDate = indexDate {
+            let needsPDF = info.kind == .imported && info.sourcePhotoID == nil && (entry?.pdfText == nil || entry?.needsPictureReading == true)
+            if missing.isEmpty, let entry = entry, !needsPDF, let indexDate = indexDate {
                 let inkIsOlder = (inkDate ?? .distantPast) <= indexDate
                 let stillAccurate = inkDate != nil || entry.lines.isEmpty
                 if inkIsOlder && stillAccurate { continue }
             }
-            if entry == nil && inkDate == nil && !needsPDF { continue }   // blank page
+            if missing.isEmpty && entry == nil && inkDate == nil && !needsPDF { continue }   // blank page
 
             if document == nil { document = PDFDocument(url: paths.pdf) }
             let size = document?.page(at: number)?.bounds(for: .cropBox).size ?? meta.pageSize.size
@@ -409,8 +487,8 @@ final class SearchIndexer {
                 pageID: info.id,
                 pageSize: size,
                 strokes: InkStorage.load(pageID: info.id, paths: paths),
-                pdfIndex: info.kind == .imported ? number : nil,
-                stamp: inkDate?.timeIntervalSinceReferenceDate ?? 0
+                pdfIndex: info.kind == .imported && info.sourcePhotoID == nil ? number : nil,
+                stamp: inkDate?.timeIntervalSinceReferenceDate ?? 0, photoIDs: missing
             ))
         }
         process(noteID: meta.id, paths: paths, jobs: jobs, pdf: document, urgent: urgent)
@@ -420,6 +498,7 @@ final class SearchIndexer {
         let current = index(noteID: noteID, paths: paths)
         var document = pdf
         var results: [(String, IndexedPage)] = []
+        var photos: [String: [[IndexedWord]]] = [:]
 
         var remaining: [PageJob] = []
         for (offset, job) in jobs.enumerated() {
@@ -429,6 +508,13 @@ final class SearchIndexer {
             if !EnergyPolicy.shared.snapshot.allowsRecognition(urgent: requested) {
                 remaining = Array(jobs[offset...])
                 break
+            }
+            for id in job.photoIDs where current.photos?[id.uuidString] == nil {
+                autoreleasepool {
+                    guard let image = UIImage(contentsOfFile: paths.image(id).path),
+                          let cg = image.cgImage else { return }
+                    photos[id.uuidString] = Self.readText(in: cg, area: CGRect(x: 0, y: 0, width: 1, height: 1))
+                }
             }
             let key = job.pageID.uuidString
             var page = current.pages[key]
@@ -462,8 +548,12 @@ final class SearchIndexer {
 
         let updated = state.sync { () -> NoteSearchIndex? in
             pending[noteID] = max(0, (pending[noteID] ?? 1) - 1)
-            guard !results.isEmpty else { return nil }
+            guard !results.isEmpty || !photos.isEmpty else { return nil }
             var index = cache[noteID] ?? current
+            if !photos.isEmpty {
+                if index.photos == nil { index.photos = [:] }
+                index.photos?.merge(photos) { _, latest in latest }
+            }
             for (key, page) in results {
                 if let existing = index.pages[key], existing.stamp > page.stamp { continue }
                 index.pages[key] = page

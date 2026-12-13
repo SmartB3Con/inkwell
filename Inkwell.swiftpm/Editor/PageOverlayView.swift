@@ -21,6 +21,7 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInte
     private let objectsLayer = PassthroughView()
     private var objectViews: [UUID: PageObjectView] = [:]
     private var objectsInteractive = false
+    private var selectingImages = false
     private var tapToEdit = false
     private lazy var pasteMenu = UIEditMenuInteraction(delegate: self)
     /// The tool writes on pages (not the Hand).
@@ -133,10 +134,11 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInte
         toolUsesInk = tools.tool != .hand
         ink.isUserInteractionEnabled = toolUsesInk && !isVaulted
 
-        objectsInteractive = (tools.tool == .hand || tools.tool == .text) && !isVaulted
+        objectsInteractive = tools.tool == .hand || tools.tool == .text
+        selectingImages = tools.tool == .lasso
         tapToEdit = tools.tool == .text
         for view in objectViews.values {
-            view.isInteractive = objectsInteractive
+            view.isInteractive = canManipulate(view)
             view.tapToEdit = tapToEdit
         }
     }
@@ -149,7 +151,6 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInte
         ink.isLocked = vaulted
         ink.isUserInteractionEnabled = toolUsesInk && !vaulted
         if vaulted {
-            objectsInteractive = false
             for view in objectViews.values { view.isInteractive = false }
             let cover = VaultCover(frame: bounds)
             cover.opens = opens
@@ -159,14 +160,27 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInte
             vaultView = cover
             UIView.animate(withDuration: 0.35) { cover.alpha = 1 }
         } else if let cover = vaultView {
+            for view in objectViews.values { view.isInteractive = canManipulate(view) }
             vaultView = nil
             UIView.animate(withDuration: 0.25, animations: { cover.alpha = 0 }, completion: { _ in cover.removeFromSuperview() })
         }
     }
 
+    // Lasso first tests ink and taps on the canvas. Only the selected image receives
+    // drags, so you can still circle handwriting on top of a full-page photo.
+    private func canManipulate(_ view: PageObjectView) -> Bool {
+        !isVaulted && (objectsInteractive || (selectingImages && view.object.hasImage && view.isSelectedObject))
+    }
+
     private func objectContains(_ point: CGPoint) -> Bool {
-        guard objectsInteractive else { return false }
-        return objectViews.values.contains { $0.frame.insetBy(dx: -14, dy: -14).contains(point) }
+        guard !isVaulted, objectsInteractive || selectingImages else { return false }
+        return objectsLayer.hitTest(point, with: nil) != nil
+    }
+
+    func imageID(at point: CGPoint) -> UUID? {
+        guard !isVaulted else { return nil }
+        return objectsLayer.subviews.reversed().compactMap { $0 as? PageObjectView }
+            .first { $0.object.hasImage && $0.frame.contains(point) }?.object.id
     }
 
     // MARK: Objects
@@ -205,9 +219,9 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInte
                 view.onMoveOffPage = { [weak self] moved, point in
                     self?.session?.moveObject(moved, droppedAt: point) ?? false
                 }
-                view.isInteractive = objectsInteractive
-                view.tapToEdit = tapToEdit
                 view.isSelectedObject = (session?.selectedObjectID == object.id)
+                view.isInteractive = canManipulate(view)
+                view.tapToEdit = tapToEdit
                 objectsLayer.addSubview(view)
                 objectViews[object.id] = view
             }
@@ -217,6 +231,7 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInte
     func setSelected(_ id: UUID?) {
         for (objectID, view) in objectViews {
             view.isSelectedObject = (objectID == id)
+            view.isInteractive = canManipulate(view)
         }
     }
 

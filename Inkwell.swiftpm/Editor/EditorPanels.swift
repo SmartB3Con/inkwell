@@ -209,6 +209,22 @@ struct PaperPickerBar: View {
 
 // MARK: - Lasso selection bar
 
+private struct AlignmentButton: View {
+    @ObservedObject var tools: ToolState
+    var body: some View {
+        Button { tools.shapeAlignment.toggle() } label: {
+            Label(tools.shapeAlignment ? "Align" : "Free", systemImage: "ruler")
+                .font(Theme.TypeScale.label)
+                .foregroundColor(tools.shapeAlignment ? Theme.accent : .secondary)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 40)
+                .background(tools.shapeAlignment ? Theme.accent.opacity(0.10) : Theme.inset, in: Capsule())
+        }
+        .accessibilityLabel("Align lines and shapes")
+        .accessibilityValue(tools.shapeAlignment ? "On" : "Off")
+    }
+}
+
 struct InkSelectionBar: View {
     @ObservedObject var session: NoteSession
     let info: InkSelectionInfo
@@ -221,6 +237,7 @@ struct InkSelectionBar: View {
 
     private var selectionControls: some View {
         HStack(spacing: 4) {
+            AlignmentButton(tools: session.tools)
             Text(info.count == 1 ? "1 stroke" : "\(info.count) strokes")
                 .font(.callout.weight(.semibold))
 
@@ -352,9 +369,14 @@ struct ObjectInspector: View {
                 textControls(object, style: object.textStyle ?? TextBoxStyle())
                 Divider().frame(height: 22)
             } else {
-                Text("Drag to move · corner dot to resize")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
+                Label(object.kind == .math ? "Maths" : "Image", systemImage: object.kind == .math ? "function" : "photo")
+                    .font(Theme.TypeScale.label)
+                Divider().frame(height: 22)
+                Button { session.fitSelectedImage() } label: {
+                    Label("Fit Page", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(Theme.TypeScale.label)
+                }
+                Divider().frame(height: 22)
             }
 
             Button(role: .destructive) {
@@ -363,6 +385,9 @@ struct ObjectInspector: View {
                 Image(systemName: "trash")
             }
             .accessibilityLabel("Delete")
+            if object.hasImage {
+                Button { session.selectObject(nil) } label: { Text("Done").fontWeight(.semibold) }
+            }
         }
         .buttonStyle(ChromeButtonStyle())
         .padding(.horizontal, 12)

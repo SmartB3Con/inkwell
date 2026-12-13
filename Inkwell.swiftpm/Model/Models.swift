@@ -92,6 +92,8 @@ struct PageInfo: Codable, Identifiable, Equatable {
 
     var id: UUID
     var kind: Kind
+    /// The original page scan, distinct from pictures inserted later.
+    var sourcePhotoID: UUID? = nil
 }
 
 /// A text box, image or typed maths placed on a page (lives underneath the ink layer).
@@ -395,6 +397,7 @@ struct ImportOrigin: Codable, Equatable {
         case "iCloud Drive": return "icloud"
         case "Google Drive", "OneDrive": return "cloud"
         case "Another app": return "square.and.arrow.down"
+        case "Camera": return "camera"
         case "Photos": return "photo"
         case "Pasted": return "doc.on.clipboard"
         case "Dragged in": return "hand.draw"

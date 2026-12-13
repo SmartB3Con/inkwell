@@ -44,7 +44,7 @@ final class TopicQuestionIndex: ObservableObject {
             throw TopicIndexFailure.server("Couldn't read this paper's saved question tags. The index was kept for recovery instead of being replaced.")
         }
         let worker = Task.detached(priority: .userInitiated) { () throws -> PaperTopicIndex in
-            guard let doc = PDFDocument(url: url), !doc.isLocked else { throw TopicalQuestions.Failure.missingPaper(note.title) }
+            guard let doc = TopicalQuestions.sourceDocument(at: url), !doc.isLocked else { throw TopicalQuestions.Failure.missingPaper(note.title) }
             let stamp = Self.fingerprint(url)
             let header = (0..<min(2, doc.pageCount)).compactMap { doc.page(at: $0)?.string }.joined(separator: "\n")
             let found = PastPaperSorter.module(in: header)
@@ -96,7 +96,7 @@ final class TopicQuestionIndex: ObservableObject {
 
     func update(_ question: TopicalQuestion, catalog: ModuleTopicCatalog, url: URL) async throws {
         let details = try await Task.detached(priority: .userInitiated) { () throws -> (String, Int) in
-            guard let doc = PDFDocument(url: url) else { throw TopicalQuestions.Failure.missingPaper(question.paperTitle) }
+            guard let doc = TopicalQuestions.sourceDocument(at: url) else { throw TopicalQuestions.Failure.missingPaper(question.paperTitle) }
             return (Self.text(question, in: doc), doc.pageCount)
         }.value
         var result = papers[question.noteID] ?? PaperTopicIndex(fingerprint: Self.fingerprint(url), catalog: catalog, questions: [], pageCount: details.1)
@@ -148,7 +148,7 @@ final class TopicQuestionIndex: ObservableObject {
     }
 
     nonisolated private static func pictures(_ questions: [TopicalQuestion], url: URL) -> [TopicClassifierRequest.Picture] {
-        guard let doc = PDFDocument(url: url) else { return [] }
+        guard let doc = TopicalQuestions.sourceDocument(at: url) else { return [] }
         var result: [TopicClassifierRequest.Picture] = []
         var bytes = 0
         for question in questions {

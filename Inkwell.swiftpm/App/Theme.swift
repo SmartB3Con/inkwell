@@ -2,24 +2,24 @@ import SwiftUI
 import UIKit
 
 enum Theme {
-    /// Indigo ink, warm paper and quiet graphite. Paper previews keep their actual colour.
+    /// Indigo ink on cool neutral surfaces. Paper previews keep their actual colour.
     static let uiAccent = adaptive(
-        UIColor(red: 0.27, green: 0.32, blue: 0.72, alpha: 1),
-        UIColor(red: 0.66, green: 0.71, blue: 1, alpha: 1)
+        UIColor(red: 0.28, green: 0.30, blue: 0.82, alpha: 1),
+        UIColor(red: 0.68, green: 0.73, blue: 1, alpha: 1)
     )
     static let accent = Color(uiAccent)
-    static let action = Color(red: 0.27, green: 0.32, blue: 0.72)
-    static let ink = Color(red: 0.10, green: 0.12, blue: 0.19)
+    static let action = Color(red: 0.28, green: 0.30, blue: 0.82)
+    static let ink = Color(red: 0.12, green: 0.15, blue: 0.29)
     static let paper = Color(adaptive(
-        UIColor(red: 0.965, green: 0.955, blue: 0.935, alpha: 1),
-        UIColor(red: 0.075, green: 0.085, blue: 0.115, alpha: 1)
+        UIColor(red: 0.952, green: 0.960, blue: 0.985, alpha: 1),
+        UIColor(red: 0.062, green: 0.073, blue: 0.115, alpha: 1)
     ))
     static let surface = Color(adaptive(
-        UIColor(red: 0.995, green: 0.99, blue: 0.975, alpha: 1),
-        UIColor(red: 0.125, green: 0.14, blue: 0.185, alpha: 1)
+        UIColor(red: 1, green: 1, blue: 1, alpha: 1),
+        UIColor(red: 0.111, green: 0.132, blue: 0.196, alpha: 1)
     ))
     static let inset = Color(adaptive(
-        UIColor(red: 0.925, green: 0.915, blue: 0.895, alpha: 1),
+        UIColor(red: 0.895, green: 0.914, blue: 0.963, alpha: 1),
         UIColor(red: 0.18, green: 0.20, blue: 0.255, alpha: 1)
     ))
     static let border = Color(adaptive(
@@ -27,7 +27,7 @@ enum Theme {
         UIColor(white: 1, alpha: 0.12)
     ))
     static let shadow = Color(adaptive(
-        UIColor(red: 0.12, green: 0.14, blue: 0.22, alpha: 0.10),
+        UIColor(red: 0.082, green: 0.116, blue: 0.30, alpha: 0.085),
         UIColor(white: 0, alpha: 0.28)
     ))
     static let success = Color(adaptive(
@@ -40,9 +40,9 @@ enum Theme {
     ))
 
     enum TypeScale {
-        static let title = Font.system(.largeTitle, design: .serif).weight(.bold)
-        static let heading = Font.system(.title3, design: .serif).weight(.semibold)
-        static let noteTitle = Font.system(.headline, design: .serif)
+        static let title = Font.system(.largeTitle, design: .rounded).weight(.bold)
+        static let heading = Font.system(.title3, design: .rounded).weight(.semibold)
+        static let noteTitle = Font.system(.headline, design: .rounded).weight(.semibold)
         static let body = Font.system(.subheadline)
         static let label = Font.system(.subheadline).weight(.semibold)
         static let caption = Font.system(.caption).weight(.medium)
@@ -55,8 +55,8 @@ enum Theme {
 
     /// The desk around the pages also follows the system appearance.
     static let canvasBackground = adaptive(
-        UIColor(red: 0.925, green: 0.915, blue: 0.895, alpha: 1),
-        UIColor(red: 0.075, green: 0.085, blue: 0.115, alpha: 1)
+        UIColor(red: 0.895, green: 0.914, blue: 0.963, alpha: 1),
+        UIColor(red: 0.062, green: 0.073, blue: 0.115, alpha: 1)
     )
 
     private static func adaptive(_ light: UIColor, _ dark: UIColor) -> UIColor {
@@ -88,18 +88,18 @@ enum Theme {
     }
 }
 
-/// Library colours: a dark "ink" sidebar next to a warm paper desk.
+/// Library colours for the sidebar, paper and primary actions.
 enum LibraryPalette {
     static let paper = Theme.paper
     static let chip = Theme.inset
     static let card = Theme.surface
     static let sidebar = LinearGradient(
-        colors: [Theme.ink, Color(red: 0.075, green: 0.09, blue: 0.15)],
+        colors: [Theme.ink, Color(red: 0.075, green: 0.096, blue: 0.19), Color(red: 0.063, green: 0.076, blue: 0.14)],
         startPoint: .top,
         endPoint: .bottom
     )
     static let ink = LinearGradient(
-        colors: [Theme.action, Color(red: 0.36, green: 0.40, blue: 0.78)],
+        colors: [Color(red: 0.24, green: 0.37, blue: 0.88), Theme.action, Color(red: 0.415, green: 0.265, blue: 0.81)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
@@ -125,7 +125,8 @@ private struct InkwellSurface: ViewModifier {
         content
             .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Theme.surface))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
-            .shadow(color: Theme.shadow, radius: 12, y: 4)
+            .shadow(color: Theme.shadow, radius: 2, y: 1)
+            .shadow(color: Theme.shadow, radius: 14, y: 5)
     }
 }
 

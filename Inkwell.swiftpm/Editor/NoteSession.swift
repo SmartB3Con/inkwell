@@ -561,7 +561,8 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             view.twoFingerScroll = tools.fingerDrawing
             view.allowsPencilScroll = tools.tool == .hand
         }
-        if tools.tool != .hand && tools.tool != .text && selectedObjectID != nil {
+        if tools.tool != .hand && tools.tool != .text && selectedObjectID != nil,
+           !(tools.tool == .lasso && selectedObject?.hasImage == true) {
             selectObject(nil)
         }
     }
@@ -730,6 +731,14 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             for page in canvases { page.selectLinked(links) }
         }
         refreshInkSelection(preferring: canvas)
+        guard inkSelection == nil, !canvas.isLocked else { return }
+        let loop = CGMutablePath()
+        loop.addLines(between: windowPoints.map { canvas.convert($0, from: nil) })
+        loop.closeSubpath()
+        let image = objects(on: canvas.pageID).last {
+            $0.hasImage && loop.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY))
+        }
+        if let image = image { selectObject(image.id) }
     }
 
     /// Strokes moved onto another page while a selection on several pages is being put down
@@ -832,7 +841,10 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         let hadSelection = inkSelection != nil || selectedObjectID != nil
         clearInkSelection()
         selectObject(nil)
-        if !canvas.selectShape(at: point), allowPaste, !hadSelection {
+        guard !canvas.selectShape(at: point) else { return }
+        if let id = overlay.imageID(at: point) {
+            selectObject(id)
+        } else if allowPaste && !hadSelection {
             overlay.offerImagePaste(at: point)
         }
     }
@@ -1314,7 +1326,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
                 pageSize: page.bounds(for: .cropBox).size,
                 strokes: ink(for: info.id),
                 pdfIndex: nil,
-                stamp: stamp
+                stamp: stamp, photoIDs: objects(on: info.id).filter { $0.kind == .image }.map(\.id)
             ))
         }
         searchDirty.removeAll()
@@ -1356,6 +1368,14 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
                     let text = line.map { $0.t }.joined(separator: " ")
                     for word in line where query.matches(word: SearchQuery.normalize(word.t)) {
                         found.append((number, info.id, word.rect, text, .handwriting))
+                    }
+                }
+            }
+            for object in meta.objects where object.pageID == info.id && object.kind == .image {
+                for line in index.photoLines(object) {
+                    let text = line.map(\.t).joined(separator: " ")
+                    for word in line where query.matches(word: SearchQuery.normalize(word.t)) {
+                        found.append((number, info.id, word.rect, text, .photo))
                     }
                 }
             }
@@ -2056,6 +2076,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
     func selectObject(_ id: UUID?) {
         guard id != selectedObjectID else { return }
+        if id != nil { clearInkSelection() }
         selectedObjectID = id
         for overlay in overlays.values {
             overlay.setSelected(id)
@@ -2131,14 +2152,27 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
     func addImage(_ image: UIImage) {
         let index = chrome.currentPageIndex
         guard meta.pages.indices.contains(index) else { return }
-        addImage(image, pageID: meta.pages[index].id)
+        let pageID = meta.pages[index].id
+        var center: CGPoint?
+        if let canvas = overlays[pageID]?.ink, let view = pdfView, canvas.window != nil {
+            let visible = canvas.convert(view.bounds, from: view).intersection(canvas.bounds)
+            if !visible.isNull { center = CGPoint(x: visible.midX, y: visible.midY) }
+        }
+        addImage(image, pageID: pageID, at: center)
     }
 
     func addImage(_ image: UIImage, pageID: UUID, at point: CGPoint? = nil) {
         guard let pageSize = pageSize(of: pageID), pageSize.width > 0, pageSize.height > 0 else { return }
 
-        let prepared = NoteSession.downscaled(image, maxDimension: 2000)
-        guard let data = prepared.jpegData(compressionQuality: 0.88) else { return }
+        guard !vaultedPages.contains(pageID) else {
+            store.errorMessage = "This page is locked."
+            return
+        }
+        let prepared = Self.downscaled(image, maxDimension: 2400)
+        guard let data = prepared.jpegData(compressionQuality: 0.91) else {
+            store.banner = "Couldn’t read this photo."
+            return
+        }
 
         let width = min(pageSize.width * 0.6, max(120, prepared.size.width))
         let height = min(pageSize.height * 0.9, width * prepared.size.height / max(prepared.size.width, 1))
@@ -2158,20 +2192,31 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
 
         paths.ensureDirectories()
         do {
-            try data.write(to: paths.image(object.id))
+            try data.write(to: paths.image(object.id), options: .atomic)
         } catch {
+            store.banner = "Couldn’t save this photo. Check the available storage."
             return
         }
 
         meta.objects.append(object)
         metaDirty = true
         showPaperPicker = false
-        tools.tool = .hand
+        searchDirty.insert(pageID)
+        scheduleIndexing()
+        tools.tool = .lasso
         overlays[pageID]?.apply(tools: tools)
         overlays[pageID]?.reloadObjects(objects(on: pageID))
         selectObject(object.id)
         thumbs.pageChanged(pageID)
         scheduleSave()
+    }
+
+    func fitSelectedImage() {
+        guard let object = selectedObject, object.hasImage, let size = pageSize(of: object.pageID),
+              let image = image(for: object) else { return }
+        let box = CGRect(origin: .zero, size: size).insetBy(dx: size.width * 0.06, dy: size.height * 0.06)
+        let fit = ImagePlacement.fit(image.size, in: box)
+        updateSelectedObject { $0.frame = fit }
     }
 
     /// Called by the page overlay when the user finishes moving, resizing or editing an object.
@@ -2245,10 +2290,10 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         metaDirty = true
     }
 
-    private static func downscaled(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+    static func downscaled(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
         let longest = max(image.size.width, image.size.height)
-        guard longest > maxDimension else { return image }
-        let ratio = maxDimension / longest
+        guard longest > maxDimension || image.imageOrientation != .up || image.scale != 1 else { return image }
+        let ratio = min(image.scale, maxDimension / max(1, longest))
         let size = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

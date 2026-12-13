@@ -8,7 +8,7 @@ struct RecognizedShape {
 /// "Draw and hold" shape snapping: lines, triangles, rectangles, pentagons, circles and ellipses.
 enum ShapeRecognizer {
 
-    static func recognize(_ input: [CGPoint]) -> RecognizedShape? {
+    static func recognize(_ input: [CGPoint], align: Bool = true, zoom: CGFloat = 1) -> RecognizedShape? {
         guard input.count >= 3, input.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
         let box = boundingBox(input)
         let diagonal = hypot(box.width, box.height)
@@ -20,7 +20,7 @@ enum ShapeRecognizer {
         let chord = InkGeometry.distance(first, last)
         let samples = resample(input, count: 97)
 
-        if chord > pathLength * 0.83, let endpoints = fitLine(samples, chord: chord) {
+        if chord > pathLength * 0.83, let endpoints = fitLine(samples, chord: chord, align: align, zoom: zoom) {
             return RecognizedShape(points: densify(endpoints, closed: false), kind: .line)
         }
 
@@ -28,7 +28,7 @@ enum ShapeRecognizer {
               min(box.width, box.height) > 8 else { return nil }
         let loop = Array(resample(input + [first], count: 97).dropLast())
         let ellipse = fitEllipse(loop, scale: diagonal)
-        let polygon = fitPolygon(loop, scale: diagonal)
+        let polygon = fitPolygon(loop, scale: diagonal, align: align, zoom: zoom)
         // An ellipse can be approximated by many short edges. Prefer it when it fits
         // substantially better than straight edges, but keep clean, shallow corners.
         if let ellipse = ellipse, ellipse.error < (polygon?.error ?? .infinity) * 0.80 {
@@ -60,7 +60,7 @@ enum ShapeRecognizer {
     }
 
     /// Orthogonal least squares: the leading covariance axis minimises perpendicular error.
-    private static func fitLine(_ points: [CGPoint], chord: CGFloat) -> [CGPoint]? {
+    private static func fitLine(_ points: [CGPoint], chord: CGFloat, align: Bool, zoom: CGFloat) -> [CGPoint]? {
         let center = mean(points)
         var xx: CGFloat = 0, xy: CGFloat = 0, yy: CGFloat = 0
         for p in points {
@@ -79,9 +79,10 @@ enum ShapeRecognizer {
             $0 + max(0, (b > a ? 1 : -1) * ($1.0 - $1.1))
         }
         guard backtrack <= chord * 0.08 else { return nil }
-        let start = CGPoint(x: center.x + a * ux, y: center.y + a * uy)
-        let end = CGPoint(x: center.x + b * ux, y: center.y + b * uy)
-        return [start, snappedLineEnd(from: start, to: end)]
+        // The fit decides if it is straight. Preserve the points the user actually
+        // aimed at instead of shifting both ends onto the statistical centre line.
+        let start = points[0], end = points[points.count - 1]
+        return [start, align ? snappedLineEnd(from: start, to: end, zoom: zoom) : end]
     }
 
     private static func mean(_ points: [CGPoint]) -> CGPoint {
@@ -91,7 +92,7 @@ enum ShapeRecognizer {
 
     private typealias Fit = (points: [CGPoint], error: CGFloat)
 
-    private static func fitPolygon(_ loop: [CGPoint], scale: CGFloat) -> Fit? {
+    private static func fitPolygon(_ loop: [CGPoint], scale: CGFloat, align: Bool, zoom: CGFloat) -> Fit? {
         guard let opposite = loop.max(by: { InkGeometry.distance($0, loop[0]) < InkGeometry.distance($1, loop[0]) }),
               let pivot = loop.indices.max(by: { InkGeometry.distance(loop[$0], opposite) < InkGeometry.distance(loop[$1], opposite) })
         else { return nil }
@@ -100,7 +101,7 @@ enum ShapeRecognizer {
         for tolerance: CGFloat in [0.046, 0.033, 0.023] {
             let corners = removeStraightCorners(Array(rdp(closed, epsilon: scale * tolerance).dropLast()))
             guard (3...6).contains(corners.count), convex(corners, scale: scale) else { continue }
-            let fitted = regularRectangle(corners) ?? corners
+            let fitted = regularRectangle(corners, align: align, zoom: zoom) ?? corners
             let error = rmsDistance(loop, toPolygon: fitted)
             if error <= max(1.8, scale * 0.023) {
                 return (fitted, error)
@@ -207,18 +208,26 @@ enum ShapeRecognizer {
 
     // MARK: Helpers
 
-    static func snappedLineEnd(from start: CGPoint, to end: CGPoint) -> CGPoint {
-        let dx = end.x - start.x
-        let dy = end.y - start.y
-        let length = hypot(dx, dy)
-        guard length > 0 else { return end }
+    /// Project onto the nearest 45° ray. A distance cap in screen points keeps
+    /// long lines adjustable even when the page is zoomed in.
+    static func snappedLineEnd(from start: CGPoint, to end: CGPoint, zoom: CGFloat = 1,
+                               adjusting: Bool = false) -> CGPoint {
+        let dx = end.x - start.x, dy = end.y - start.y
+        let distance = hypot(dx, dy)
+        guard distance > 0 else { return end }
         let angle = atan2(dy, dx)
         let step = CGFloat.pi / 4
         let direction = (angle / step).rounded()
-        let snapped = direction * step
-        let tolerance: CGFloat = Int(direction).isMultiple(of: 2) ? 0.12 : 0.085
-        guard abs(angle - snapped) < tolerance else { return end }
-        return CGPoint(x: start.x + cos(snapped) * length, y: start.y + sin(snapped) * length)
+        let bearing = direction * step
+        let delta = abs(angle - bearing)
+        let axis = Int(direction).isMultiple(of: 2)
+        let threshold: CGFloat = adjusting ? 0.045 : (axis ? 0.105 : 0.07)
+        let reach: CGFloat = adjusting ? 3.5 : 10
+        guard delta < threshold, distance * sin(delta) * max(0.01, zoom) <= reach else { return end }
+        let ux = cos(bearing), uy = sin(bearing)
+        let along = dx * ux + dy * uy
+        if axis { return abs(ux) > 0.5 ? CGPoint(x: end.x, y: start.y) : CGPoint(x: start.x, y: end.y) }
+        return CGPoint(x: start.x + ux * along, y: start.y + uy * along)
     }
 
     static func densify(_ corners: [CGPoint], closed: Bool) -> [CGPoint] {
@@ -238,7 +247,8 @@ enum ShapeRecognizer {
         return out
     }
 
-    private static func boundingBox(_ points: [CGPoint]) -> CGRect {
+    static func boundingBox(_ points: [CGPoint]) -> CGRect {
+        guard !points.isEmpty else { return .null }
         var minX = CGFloat.greatestFiniteMagnitude, minY = CGFloat.greatestFiniteMagnitude
         var maxX = -CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
         for p in points {
@@ -322,7 +332,7 @@ enum ShapeRecognizer {
     }
 
     /// Turns a rough quadrilateral with ~90° corners into a clean rectangle.
-    private static func regularRectangle(_ c: [CGPoint]) -> [CGPoint]? {
+    private static func regularRectangle(_ c: [CGPoint], align: Bool, zoom: CGFloat) -> [CGPoint]? {
         guard c.count == 4 else { return nil }
         for i in 0..<4 {
             let prev = c[(i + 3) % 4]
@@ -337,11 +347,19 @@ enum ShapeRecognizer {
             if abs(cosine) > 0.3 { return nil }
         }
 
-        // Average the two opposite edge directions before imposing orthogonality.
-        var angle = atan2(c[1].y - c[0].y + c[2].y - c[3].y, c[1].x - c[0].x + c[2].x - c[3].x)
-        let quarter = CGFloat.pi / 2
-        let snapped = (angle / quarter).rounded() * quarter
-        if abs(angle - snapped) < 0.1 { angle = snapped }
+        // All four sides vote for the orientation, weighted by edge length.
+        // Multiplying by four makes opposite and perpendicular sides agree.
+        var cx: CGFloat = 0, cy: CGFloat = 0
+        for i in c.indices {
+            let from = c[i], to = c[(i + 1) % 4]
+            let theta = 4 * atan2(to.y - from.y, to.x - from.x)
+            let weight = InkGeometry.distance(from, to)
+            cx += weight * cos(theta)
+            cy += weight * sin(theta)
+        }
+        var angle = atan2(cy, cx) / 4
+        let radius = InkGeometry.distance(c[0], c[2]) / 2
+        if align && abs(angle) < 0.09 && radius * abs(sin(angle)) * zoom <= 9 { angle = 0 }
 
         let center = CGPoint(
             x: c.reduce(0) { $0 + $1.x } / 4,
@@ -349,10 +367,10 @@ enum ShapeRecognizer {
         )
         let toLocal = CGAffineTransform(rotationAngle: -angle)
         let local = c.map { CGPoint(x: $0.x - center.x, y: $0.y - center.y).applying(toLocal) }
-        let minX = local.map { $0.x }.min() ?? 0
-        let maxX = local.map { $0.x }.max() ?? 0
-        let minY = local.map { $0.y }.min() ?? 0
-        let maxY = local.map { $0.y }.max() ?? 0
+        // Average each opposing pair, rather than expanding to the noisiest corner.
+        let xs = local.map(\.x).sorted(), ys = local.map(\.y).sorted()
+        let minX = (xs[0] + xs[1]) / 2, maxX = (xs[2] + xs[3]) / 2
+        let minY = (ys[0] + ys[1]) / 2, maxY = (ys[2] + ys[3]) / 2
 
         let toWorld = CGAffineTransform(rotationAngle: angle)
         return [

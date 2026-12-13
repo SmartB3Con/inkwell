@@ -400,3 +400,9 @@ The full list of your instructions, kept up to date as new ones come in.
 56. 🛠️ **Selected shape still does not duplicate on Pencil squeeze (owner report).** Fix squeeze handling for lasso-selected ink, including older/unmarked or multiple strokes, without switching to the eraser. Handle missing squeeze-began events and use the Pencil hover pose to begin moving the copy. Released in 3.1.15; physical Pencil Pro verification pending.
 
     - Released **3.1.15 (1015)**, app commit `b3a8e31`. [IPA build](https://github.com/SmartB3Con/inkwell/actions/runs/47560672618) and [iOS 16 type check and simulator checks](https://github.com/SmartB3Con/inkwell/actions/runs/47560672758) passed, including seven squeeze-routing checks. Public SideStore IPA and GitHub release match SHA-256 `e66822fa4d10335ee22c75de18fbccc6bbe92281992c9cbda68f773a52c084b9` (99,087,931 bytes). Pencil hardware and hover still require physical iPad testing.
+
+## Editor and library refresh (13 Dec)
+57. 🔨 **Select, move and resize pictures with Lasso and Hand. Add Take Photo to the note and library.**
+58. 🔨 **Fix file search**, including imported filenames and renamed notes.
+59. 🔨 **Improve draw-and-hold lines and shapes and precise alignment.**
+60. 🔨 **Refresh the look of the app**, covering shared styling, navigation, library, editor and settings.

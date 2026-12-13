@@ -119,8 +119,7 @@ struct NoteTagChip: View {
     }
 }
 
-/// Grid card: the first page as a notebook with a subject-coloured spine, pages peeking out
-/// behind it when the note has more than one, and a serif title underneath.
+/// The preview, title and search context stay together as a single tappable card.
 struct NoteCardView: View {
     @EnvironmentObject private var store: NoteStore
     let note: NoteMeta
@@ -140,39 +139,28 @@ struct NoteCardView: View {
     private let pageShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ZStack {
-                if note.pages.count > 1 {
-                    pageShape
-                        .fill(Theme.surface)
-                        .overlay(pageShape.stroke(Color.black.opacity(0.06), lineWidth: 1))
-                        .rotationEffect(.degrees(2))
-                        .offset(x: 5, y: 3)
-                        .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
-                }
-                cover
-            }
-            .aspectRatio(0.77, contentMode: .fit)
+        VStack(alignment: .leading, spacing: 11) {
+            cover
+                .aspectRatio(0.90, contentMode: .fit)
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 if let tag = note.tag {
                     NoteTagChip(tag: tag)
                 }
                 Text(note.title)
                     .font(Theme.TypeScale.noteTitle)
                     .foregroundColor(.primary)
-                    .lineLimit(2)
+                    .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
-                HStack(spacing: 6) {
-                    if let folder = folder {
-                        Text(folder.name.uppercased())
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .tracking(0.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 5) {
+                    if let folder {
+                        Circle().fill(spine).frame(width: 7, height: 7)
+                        Text(folder.name)
+                            .font(Theme.TypeScale.caption)
                             .foregroundColor(spine)
                             .lineLimit(1)
-                        Circle()
-                            .fill(Color.secondary.opacity(0.5))
-                            .frame(width: 3, height: 3)
+                        Spacer(minLength: 0)
                     }
                     Text(note.modifiedAt.formatted(.relative(presentation: .named)))
                         .font(Theme.TypeScale.caption)
@@ -190,8 +178,14 @@ struct NoteCardView: View {
                     SearchSnippetView(hit: hit, query: query)
                 }
             }
-            .padding(.horizontal, 2)
+            .padding(.horizontal, 4)
+            .padding(.bottom, 5)
         }
+        .padding(9)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .shadow(color: Theme.shadow, radius: 8, y: 3)
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var cover: some View {
@@ -210,7 +204,7 @@ struct NoteCardView: View {
             }
             .overlay(alignment: .leading) {
                 LinearGradient(colors: [spine, spine.opacity(0.82)], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 9)
+                    .frame(width: 5)
                     .overlay(alignment: .trailing) {
                         Rectangle().fill(Color.black.opacity(0.15)).frame(width: 1)
                     }
@@ -221,9 +215,9 @@ struct NoteCardView: View {
                 if note.isFavorite {
                     Image(systemName: "bookmark.fill")
                         .font(.system(size: 22))
-                        .foregroundColor(Theme.warmAccent)
-                        .shadow(color: .black.opacity(0.2), radius: 1, y: 1)
-                        .offset(y: -3)
+                        .foregroundColor(.orange)
+                        .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
+                        .offset(y: -1)
                         .padding(.trailing, 12)
                 }
             }
@@ -231,8 +225,11 @@ struct NoteCardView: View {
                 // Next to the ring (which sits over the card, see LibraryView).
                 if let status = NoteStatus.of(note, in: store) {
                     status.label
-                        .padding(.leading, 52)
-                        .padding(.top, 15)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.70)
+                        .padding(.leading, 44)
+                        .padding(.trailing, note.isFavorite ? 34 : 6)
+                        .padding(.top, 13)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -246,13 +243,13 @@ struct NoteCardView: View {
                         .padding(8)
                 }
             }
-            .shadow(color: Theme.shadow, radius: 10, y: 4)
             .contentShape(pageShape)
     }
 }
 
 /// List row: a paper strip with the subject colour down its edge.
 struct NoteRowView: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @EnvironmentObject private var store: NoteStore
     let note: NoteMeta
     var hit: SearchHit? = nil
@@ -318,7 +315,7 @@ struct NoteRowView: View {
 
             NoteProgressRing(fraction: store.progress[note.id]?.fraction ?? 0, complete: note.completed != nil, size: 26)
 
-            if let folder = folder {
+            if let folder = folder, sizeClass != .compact {
                 Text(folder.name)
                     .font(Theme.TypeScale.caption)
                     .lineLimit(1)
@@ -371,11 +368,11 @@ struct SearchSnippetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent.opacity(0.08)))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(hit.source.label) on page \(hit.page + 1): \(hit.snippet ?? "")")
+        .accessibilityLabel(hit.source == .file ? "Filename \(hit.snippet ?? "")" : "\(hit.source.label) on page \(hit.page + 1): \(hit.snippet ?? "")")
     }
 
     private var pageLabel: Text {
-        Text("p.\(hit.page + 1)  ")
+        Text(hit.source == .file ? "File  " : "p.\(hit.page + 1)  ")
             .font(.system(size: 11, weight: .bold, design: .rounded))
             .foregroundColor(Theme.accent)
     }

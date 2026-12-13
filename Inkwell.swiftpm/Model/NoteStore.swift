@@ -36,7 +36,7 @@ final class NoteStore: ObservableObject {
     var freshNotes = Set<UUID>()
     /// Goes up whenever handwriting has been read, so library search results refresh.
     @Published private(set) var searchRevision = 0
-    private var corpusCache: [UUID: SearchCorpus] = [:]
+    let librarySearch = LibraryContentSearch()
     private var searchObserver: NSObjectProtocol?
     private var searchRefresh: DispatchWorkItem?
 
@@ -72,7 +72,7 @@ final class NoteStore: ObservableObject {
 
         searchObserver = NotificationCenter.default.addObserver(forName: SearchIndexer.didUpdate, object: nil, queue: .main) { [weak self] notification in
             guard let self = self else { return }
-            if let id = notification.userInfo?["note"] as? UUID { self.corpusCache[id] = nil }
+            if let id = notification.userInfo?["note"] as? UUID { self.invalidateSearch(id) }
             self.scheduleSearchRefresh()
         }
     }
@@ -87,7 +87,7 @@ final class NoteStore: ObservableObject {
     func reloadFromDisk() {
         loadAll()
         tidyLibrary()
-        corpusCache = [:]
+        invalidateSearch(nil)
         thumbCache.removeAllObjects()
         refreshStudyStats(invalidate: true)
         indexLibraryInBackground()
@@ -194,6 +194,7 @@ final class NoteStore: ObservableObject {
 
     /// The editor already wrote the file; just refresh the library's copy.
     func publish(_ meta: NoteMeta) {
+        searchRevision += 1
         if let index = notes.firstIndex(where: { $0.id == meta.id }) {
             notes[index] = meta
         } else {
@@ -203,11 +204,7 @@ final class NoteStore: ObservableObject {
 
     func update(_ meta: NoteMeta) {
         persist(meta)
-        if let index = notes.firstIndex(where: { $0.id == meta.id }) {
-            notes[index] = meta
-        } else {
-            notes.append(meta)
-        }
+        publish(meta)
     }
 
     @discardableResult
@@ -283,7 +280,7 @@ final class NoteStore: ObservableObject {
         study[id] = nil
         notes.removeAll { $0.id == id }
         SearchIndexer.shared.forget(noteID: id)
-        corpusCache[id] = nil
+        invalidateSearch(id)
     }
 
     func duplicate(_ id: UUID) {
@@ -779,7 +776,10 @@ final class NoteStore: ObservableObject {
             var reviewed: [ImportedNote] = []
             for note in notes {
                 var item = ImportedNote(id: note.id)
-                if findPastPapers, let module = await PastPaperSorter.module(inPDFAt: self.paths(for: note.id).pdf) {
+                let paths = self.paths(for: note.id)
+                let photo = note.objects.first { $0.kind == .image && $0.pageID == note.pages.first?.id }
+                if findPastPapers, let module = await PastPaperSorter.module(inPDFAt: paths.pdf,
+                                                                            photo: photo.map { paths.image($0.id) }) {
                     if let folder = self.subject(for: module) {
                         self.move(note.id, to: folder)
                     }
@@ -914,27 +914,48 @@ final class NoteStore: ObservableObject {
         let paths = self.paths(for: id)
         paths.ensureDirectories()
 
-        let width: CGFloat = 612
-        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: width, height: 792))
-        let data = renderer.pdfData { ctx in
-            for image in images {
-                let ratio = image.size.height / max(image.size.width, 1)
-                let rect = CGRect(x: 0, y: 0, width: width, height: max(120, width * ratio))
-                ctx.beginPage(withBounds: rect, pageInfo: [:])
-                UIColor.white.setFill()
-                UIRectFill(rect)
-                image.draw(in: rect)
-            }
-        }
-
+        // Keep the picture separate from the paper so it can be selected after reopening.
+        let pages = images.map { _ in PageInfo(id: UUID(), kind: .imported, sourcePhotoID: UUID()) }
+        var objects: [PageObject] = []
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
         do {
-            try data.write(to: paths.pdf)
+            try renderer.writePDF(to: paths.pdf) { ctx in
+                for (page, image) in zip(pages, images) {
+                    let ratio = image.size.height / max(image.size.width, 1)
+                    let rect = CGRect(x: 0, y: 0, width: 612, height: max(120, min(2448, 612 * ratio)))
+                    ctx.beginPage(withBounds: rect, pageInfo: [:])
+                    UIColor.white.setFill()
+                    UIRectFill(rect)
+                    let fit = ImagePlacement.fit(image.size, in: rect)
+                    guard let photoID = page.sourcePhotoID else { continue }
+                    objects.append(PageObject(id: photoID, pageID: page.id, kind: .image,
+                                              frame: fit, text: "", fontSize: 18, colorHex: "000000"))
+                }
+            }
+            guard objects.count == images.count else { throw CocoaError(.fileWriteUnknown) }
+            for (object, image) in zip(objects, images) {
+                try autoreleasepool {
+                    let prepared = NoteSession.downscaled(image, maxDimension: 3200)
+                    guard let data = prepared.jpegData(compressionQuality: 0.94) else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    try data.write(to: paths.image(object.id), options: .atomic)
+                }
+            }
+            let now = Date()
+            let note = NoteMeta(id: id, title: title, createdAt: now, modifiedAt: now, folderID: folderID,
+                                isFavorite: false, paperStyle: .blank, paperColor: .white, pageSize: .letter,
+                                pages: pages, objects: objects, origin: origin)
+            try NoteJSON.encoder.encode(note).write(to: paths.meta, options: .atomic)
+            publish(note)
+            regenerateThumbnail(for: note)
+            SearchIndexer.shared.indexFromDisk(meta: note, paths: paths)
+            return note
         } catch {
-            errorMessage = "Couldn't import the images: \(error.localizedDescription)"
+            try? FileManager.default.removeItem(at: paths.dir)
+            errorMessage = "Couldn’t import the images. " + error.localizedDescription
             return nil
         }
-
-        return finishImport(id: id, title: title, folderID: folderID, pageCount: images.count, origin: origin)
     }
 
     private func importPDF(at url: URL, folderID: UUID?, origin: ImportOrigin?) -> NoteMeta? {
@@ -1482,7 +1503,7 @@ final class NoteStore: ObservableObject {
         if let style = paperStyle { meta.paperStyle = style }
         update(meta)
         regenerateThumbnail(for: meta)
-        corpusCache[meta.id] = nil
+        invalidateSearch(meta.id)
         SearchIndexer.shared.reset(noteID: meta.id, paths: target)
         SearchIndexer.shared.indexFromDisk(meta: meta, paths: target)
         return meta
@@ -1697,25 +1718,8 @@ final class NoteStore: ObservableObject {
         }
     }
 
-    /// Why a note matches the search (title, a line of handwriting, typed or PDF text), or nil.
-    func searchHit(for meta: NoteMeta, query: SearchQuery) -> SearchHit? {
-        guard !query.isEmpty else { return nil }
-        let corpus = corpus(for: meta)
-        guard corpus.matches(query) else { return nil }
-        let inTitle = query.tokens.allSatisfy { token in
-            corpus.titleWords.contains { SearchQuery.match(token: token, word: $0) }
-        }
-        if !inTitle, let line = corpus.bestLine(for: query) {
-            return SearchHit(snippet: line.text, source: line.source, page: line.page)
-        }
-        return SearchHit(snippet: nil, source: .title, page: 0)
-    }
-
-    private func corpus(for meta: NoteMeta) -> SearchCorpus {
-        if let cached = corpusCache[meta.id], cached.modifiedAt == meta.modifiedAt { return cached }
-        let corpus = SearchCorpus(meta: meta, index: SearchIndexer.shared.index(noteID: meta.id, paths: paths(for: meta.id)))
-        corpusCache[meta.id] = corpus
-        return corpus
+    private func invalidateSearch(_ id: UUID?) {
+        Task { await librarySearch.invalidate(id) }
     }
 
     private func scheduleSearchRefresh() {
