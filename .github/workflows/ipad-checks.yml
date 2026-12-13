@@ -27,8 +27,9 @@ jobs:
                      if "iOS" in os for d in devices if "iPad" in d["name"]))')
           echo "UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
-          brew install xcodegen
-          xcodegen generate
+          bash ../../tools/prepare-xcodegen.sh
+      - name: Generate the iPad project
+        run: xcodegen generate
       - name: Search by filename, select and drag an image
         run: |
           set -o pipefail
