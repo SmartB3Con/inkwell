@@ -261,6 +261,11 @@ struct EditorNavBar: View {
                 Button(action: onInsertPhoto) { Label("Insert Photo", systemImage: "photo") }
                 Button(action: onInsertImageFile) { Label("Insert Image from Files", systemImage: "folder") }
                 Button(action: onAppendPDF) { Label("Import PDF Pages", systemImage: "doc.badge.plus") }
+                if session.canCopyPrintedPage(at: chrome.currentPageIndex) {
+                    Button { session.copyPrintedPageAsImage(at: chrome.currentPageIndex) } label: {
+                        Label("Copy Paper as Movable Image", systemImage: "doc.on.doc")
+                    }
+                }
             }
 
             Section {

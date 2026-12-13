@@ -16,11 +16,7 @@ targets:
       INFOPLIST_KEY_UILaunchScreen_Generation: YES
       INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
     sources:
-      - path: ../../Inkwell.swiftpm
-        excludes:
-          - Package.swift
-          - App/InkwellApp.swift
-          - Resources
+      - path: AppSources
       - path: TestDesk.swift
   EditorTests:
     type: bundle.ui-testing

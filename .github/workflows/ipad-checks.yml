@@ -29,7 +29,10 @@ jobs:
           xcrun simctl boot "$udid"
           bash ../../tools/prepare-xcodegen.sh
       - name: Generate the iPad project
-        run: xcodegen generate
+        run: |
+          rsync -a --exclude 'Package.swift' --exclude 'InkwellApp.swift' --exclude 'Resources' --exclude '.*' ../../Inkwell.swiftpm/ AppSources/
+          xcodegen generate
+          grep -q 'NoteStore.swift' InkwellChecks.xcodeproj/project.pbxproj
       - name: Search by filename, select and drag an image
         run: |
           set -o pipefail

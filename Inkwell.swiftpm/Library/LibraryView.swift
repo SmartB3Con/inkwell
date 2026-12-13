@@ -1381,17 +1381,17 @@ struct LibraryView: View {
                     .background(Theme.accent.opacity(0.10), in: Circle())
             } else {
                 ZStack {
-                ForEach(0..<3, id: \.self) { index in
-                    NotebookCover(color: Theme.folderColor(index * 3 + (currentFolder?.colorIndex ?? 0)))
-                        .frame(width: 84, height: 110)
-                        .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
-                        .rotationEffect(.degrees(Double(index - 1) * 13))
-                        .offset(x: CGFloat(index - 1) * 50, y: index == 1 ? -10 : 6)
-                        .zIndex(index == 1 ? 1 : 0)
+                    ForEach(0..<3, id: \.self) { index in
+                        NotebookCover(color: Theme.folderColor(index * 3 + (currentFolder?.colorIndex ?? 0)))
+                            .frame(width: 84, height: 110)
+                            .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+                            .rotationEffect(.degrees(Double(index - 1) * 13))
+                            .offset(x: CGFloat(index - 1) * 50, y: index == 1 ? -10 : 6)
+                            .zIndex(index == 1 ? 1 : 0)
+                    }
                 }
-            }
-            .frame(height: 150)
-            .padding(.bottom, 6)
+                .frame(height: 150)
+                .padding(.bottom, 6)
             }
 
             Text(search.isEmpty ? "No notes here yet" : readingContents ? "Searching notes…" : "Nothing matches “\(search)”")
@@ -1417,13 +1417,13 @@ struct LibraryView: View {
                     }
                     .foregroundColor(Theme.accent)
                     Button { showImporter = true } label: {
-                    Label("Import a File", systemImage: "square.and.arrow.down")
-                        .font(.system(size: 15, weight: .semibold))
-                        .padding(.horizontal, 18)
-                        .frame(height: 44)
-                        .background(Capsule().fill(LibraryPalette.chip))
-                }
-                .foregroundColor(.primary)
+                        Label("Import a File", systemImage: "square.and.arrow.down")
+                            .font(.system(size: 15, weight: .semibold))
+                            .padding(.horizontal, 18)
+                            .frame(height: 44)
+                            .background(Capsule().fill(LibraryPalette.chip))
+                    }
+                    .foregroundColor(.primary)
                 }
                 .font(Theme.TypeScale.label)
                 .buttonStyle(PressableStyle())

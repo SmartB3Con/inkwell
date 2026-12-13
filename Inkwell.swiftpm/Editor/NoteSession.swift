@@ -966,6 +966,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         thumbs.pageChanged(object.pageID)
         thumbs.pageChanged(target.pageID)
         metaDirty = true
+        if search.isActive { updateSearchResults(resetPosition: false) }
         scheduleSave()
         return true
     }
@@ -1917,6 +1918,47 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         structureChanged(goTo: at)
     }
 
+    /// Older photo imports have the picture baked into the PDF. Make a separate
+    /// movable copy, keeping the original paper and all annotations untouched.
+    func canCopyPrintedPage(at index: Int) -> Bool {
+        guard meta.pages.indices.contains(index) else { return false }
+        let info = meta.pages[index]
+        return info.kind == .imported && info.sourcePhotoID == nil && !vaultedPages.contains(info.id)
+    }
+
+    func copyPrintedPageAsImage(at index: Int) {
+        guard canCopyPrintedPage(at: index), let page = document.page(at: index) else { return }
+        let size = NoteExporter.pageRect(page).size
+        guard size.width > 0, size.height > 0 else { return }
+        let longest: CGFloat = 2400
+        let image = page.thumbnail(of: CGSize(width: longest, height: longest), for: .cropBox)
+        let id = UUID()
+        let info = PageInfo(id: UUID(), kind: .imported, sourcePhotoID: id)
+        let box = CGRect(origin: .zero, size: size).insetBy(dx: size.width * 0.1, dy: size.height * 0.1)
+        let photo = PageObject(id: id, pageID: info.id, kind: .image,
+                               frame: ImagePlacement.fit(image.size, in: box), text: "", fontSize: 18, colorHex: "000000")
+        paths.ensureDirectories()
+        do {
+            guard let data = Self.downscaled(image, maxDimension: longest).jpegData(compressionQuality: 0.93)
+            else { throw CocoaError(.fileWriteUnknown) }
+            try data.write(to: paths.image(id), options: .atomic)
+        } catch {
+            store.banner = "Couldn’t save a copy of this page."
+            return
+        }
+        let blank = PaperRenderer.makePage(style: .blank, color: .white, size: size)
+        meta.pages.insert(info, at: index + 1)
+        meta.objects.append(photo)
+        document.insert(blank, at: index + 1)
+        showPaperPicker = false
+        tools.tool = .lasso
+        structureChanged(goTo: index + 1)
+        selectObject(id)
+        searchDirty.insert(info.id)
+        scheduleIndexing()
+        store.banner = "Movable copy on the next page. The original is unchanged."
+    }
+
     func duplicatePage(at index: Int) {
         guard index < meta.pages.count,
               let copy = document.page(at: index)?.copy() as? PDFPage else { return }
@@ -1937,7 +1979,17 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
             duplicate.id = UUID()
             duplicate.pageID = newID
             if object.hasImage {
-                try? FileManager.default.copyItem(at: paths.image(object.id), to: paths.image(duplicate.id))
+                do {
+                    try FileManager.default.copyItem(at: paths.image(object.id), to: paths.image(duplicate.id))
+                } catch {
+                    store.banner = "Couldn’t copy an image on this page."
+                    continue
+                }
+                if object.id == meta.pages[index].sourcePhotoID {
+                    meta.pages[index + 1].sourcePhotoID = duplicate.id
+                }
+                searchDirty.insert(newID)
+                scheduleIndexing()
             }
             meta.objects.append(duplicate)
         }
@@ -1985,9 +2037,11 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         if !previous.isEmpty {
             applyInk(pageID: id, [], previous: previous, actionName: "Clear Page", fromCanvas: false)
         }
-        if meta.objects.contains(where: { $0.pageID == id }) {
-            removeObjects { $0.pageID == id }
-            overlays[id]?.reloadObjects([])
+        // Clearing annotations on a scanned page keeps its original image.
+        let scan = meta.pages[index].sourcePhotoID
+        if meta.objects.contains(where: { $0.pageID == id && $0.id != scan }) {
+            removeObjects { $0.pageID == id && $0.id != scan }
+            overlays[id]?.reloadObjects(objects(on: id))
             thumbs.pageChanged(id)
         }
         scheduleSave()
@@ -2230,6 +2284,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         meta.objects[index] = object
         metaDirty = true
         thumbs.pageChanged(object.pageID)
+        if search.isActive { updateSearchResults(resetPosition: false) }
         scheduleSave()
     }
 
@@ -2243,6 +2298,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         metaDirty = true
         overlays[object.pageID]?.reloadObjects(objects(on: object.pageID))
         thumbs.pageChanged(object.pageID)
+        if search.isActive { updateSearchResults(resetPosition: false) }
         scheduleSave()
     }
 
@@ -2268,6 +2324,10 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         typing[id] = nil
         guard let object = meta.objects.first(where: { $0.id == id }) else { return }
         meta.objects.removeAll { $0.id == id }
+        if let page = meta.pages.firstIndex(where: { $0.sourcePhotoID == id }) {
+            meta.pages[page].sourcePhotoID = nil
+            meta.pages[page].kind = .template
+        }
         if object.hasImage {
             try? FileManager.default.removeItem(at: paths.image(id))
             imageCache.removeObject(forKey: id.uuidString as NSString)
@@ -2276,6 +2336,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         overlays[object.pageID]?.reloadObjects(objects(on: object.pageID))
         thumbs.pageChanged(object.pageID)
         metaDirty = true
+        if search.isActive { updateSearchResults(resetPosition: false) }
         scheduleSave()
     }
 

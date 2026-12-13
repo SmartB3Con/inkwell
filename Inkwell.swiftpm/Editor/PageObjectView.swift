@@ -301,25 +301,26 @@ final class PageObjectView: UIView, UITextViewDelegate, UIGestureRecognizerDeleg
         switch gesture.state {
         case .began:
             startFrame = object.frame
-        case .changed:
-            let translation = gesture.translation(in: container)
-            var next = startFrame
-            if object.hasImage {
-                next.size = ImagePlacement.resize(startFrame, translation: translation, in: container.bounds)
-            } else {
-                next.size = CGSize(width: max(48, startFrame.width + translation.x),
-                                   height: max(36, startFrame.height + translation.y))
-            }
-            object.frame = next
-            frame = next
-        case .cancelled:
+        case .changed, .ended:
+            break
+        case .cancelled, .failed:
             object.frame = startFrame
             frame = startFrame
-        case .ended:
-            onCommit?(object)
+            return
         default:
-            break
+            return
         }
+        let translation = gesture.translation(in: container)
+        var next = startFrame
+        if object.hasImage {
+            next.size = ImagePlacement.resize(startFrame, translation: translation, in: container.bounds)
+        } else {
+            next.size = CGSize(width: max(48, startFrame.width + translation.x),
+                               height: max(36, startFrame.height + translation.y))
+        }
+        object.frame = next
+        frame = next
+        if gesture.state == .ended { onCommit?(object) }
     }
 
     // MARK: Text editing

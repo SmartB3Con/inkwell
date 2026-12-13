@@ -16,6 +16,7 @@ on:
       - 'NativeCodex/include/**'
       - 'tools/native-codex-smoke/**'
       - '.github/workflows/native-codex.yml'
+      - 'tools/prepare-xcodegen.sh'
       - 'project.yml'
       - '.github/workflows/build-ipa.yml'
 
@@ -61,7 +62,7 @@ jobs:
           tar -xzf Frameworks/InkwellCodex.xcframework.tar.gz -C Frameworks
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: bash tools/prepare-xcodegen.sh
 
       - name: Copy the app sources out of the Swift Playgrounds package
         run: |
