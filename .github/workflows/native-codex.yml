@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   native:
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: macos-15-intel
+    timeout-minutes: 90
     outputs:
       archive_sha256: ${{ steps.ready.outputs.archive_sha256 }}
     steps:
@@ -84,7 +84,7 @@ jobs:
         working-directory: upstream/codex-rs
         run: |
           rustup show active-toolchain
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - name: Build the native library for iPad and simulator
         if: steps.cache.outputs.hit != 'true'
         working-directory: upstream/codex-rs
@@ -96,14 +96,16 @@ jobs:
         run: |
           cargo build --release -p inkwell-native-codex --target aarch64-apple-ios
           cargo build --release -p inkwell-native-codex --target aarch64-apple-ios-sim
+          cargo build --release -p inkwell-native-codex --target x86_64-apple-ios
       - name: Package framework and license notices
         if: steps.cache.outputs.hit != 'true'
         env:
           COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
         run: |
+          lipo -create upstream/codex-rs/target/aarch64-apple-ios-sim/release/libinkwell_native_codex.a upstream/codex-rs/target/x86_64-apple-ios/release/libinkwell_native_codex.a -output libinkwell-simulator.a
           xcodebuild -create-xcframework \
             -library upstream/codex-rs/target/aarch64-apple-ios/release/libinkwell_native_codex.a -headers NativeCodex/include \
-            -library upstream/codex-rs/target/aarch64-apple-ios-sim/release/libinkwell_native_codex.a -headers NativeCodex/include \
+            -library libinkwell-simulator.a -headers NativeCodex/include \
             -output InkwellCodex.xcframework
           mkdir -p Licenses
           cp upstream/LICENSE Licenses/Codex-LICENSE.txt
@@ -137,7 +139,7 @@ jobs:
           PY
           )
           xcrun --sdk iphonesimulator swiftc -swift-version 5 \
-            -target arm64-apple-ios16.0-simulator \
+            -target x86_64-apple-ios16.0-simulator \
             -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             -import-objc-header NativeCodex/include/InkwellCodex.h \
             tools/native-codex-smoke/main.swift "$library" \

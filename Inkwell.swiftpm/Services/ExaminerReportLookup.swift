@@ -11,7 +11,7 @@ enum ExaminerReportLookup {
     }
 
     static func identity(code: String, paper: URL, title: String) async -> ExaminerReportEvidence.Identity? {
-        await Task.detached(priority: .utility) {
+        await Task.detached(priority: .utility) { () -> ExaminerReportEvidence.Identity? in
             let document = TopicalQuestions.sourceDocument(at: paper)
             let header = (0..<min(document?.pageCount ?? 0, 3)).compactMap { document?.page(at: $0)?.string }.joined(separator: " ") + " " + title
             let expression = try? NSRegularExpression(pattern: #"(?i)\b(january|jan|may|june|jun|october|oct|november|nov)\s*[-/]?\s*(20\d{2})\b"#)
@@ -45,7 +45,7 @@ enum ExaminerReportLookup {
                   http.url?.host?.lowercased() == "qualifications.pearson.com",
                   let size = try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                   size > 0, size <= 20_000_000 else { return nil }
-            return await Task.detached(priority: .utility) {
+            return await Task.detached(priority: .utility) { () -> Verified? in
                 guard let document = PDFDocument(url: temporary), !document.isLocked,
                       (1...80).contains(document.pageCount) else { return nil }
                 let pages = (0..<document.pageCount).map { String((document.page(at: $0)?.string ?? "").prefix(20_000)) }
