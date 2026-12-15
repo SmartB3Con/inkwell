@@ -178,6 +178,31 @@ def find_run(workflow, sha):
     raise Failure(f"No {workflow} run appeared for {sha}.")
 
 
+def build_commit(head):
+    # Documentation and this Windows launcher do not affect either build.
+    # Reuse an existing run after a docs-only push instead of canceling it.
+    runs = json.loads(gh("run", "list", "--repo", REPO, "--workflow", "build-ipa.yml",
+                         "--branch", "main", "--limit", "10", "--json", "headSha,status,conclusion"))
+    harmless = {".gitignore", "Build-Inkwell.cmd", "BUILD-AND-PUBLISH.md",
+                "tools/build-and-publish.py", "REQUIREMENTS.md", "README.md",
+                "SIDESTORE-SETUP.md", "SPECIFICATION-TOPICS.md"}
+    for run in runs:
+        candidate = run["headSha"]
+        if candidate == head:
+            return head
+        try:
+            changed = set(git("diff", "--name-only", candidate, head, "--").splitlines())
+            if changed <= harmless:
+                checks = json.loads(gh("run", "list", "--repo", REPO, "--workflow", "notability-test.yml",
+                                        "--commit", candidate, "--limit", "1", "--json", "headSha"))
+                if checks and checks[0]["headSha"] == candidate:
+                    print(f"Reusing the build for {candidate[:12]}; only documentation or launcher files changed.", flush=True)
+                    return candidate
+        except Failure:
+            continue
+    return head
+
+
 def failure_details(run_id):
     parts = []
     try:
@@ -359,6 +384,7 @@ def main():
         if STATE.exists():
             state = json.loads(STATE.read_text(encoding="utf-8"))
             save_state(state["root"], snapshot(CHECKOUT))
+    sha = build_commit(sha)
     build = watch("build-ipa.yml", sha)
     watch("notability-test.yml", sha)
     OUTPUT.mkdir(exist_ok=True)
