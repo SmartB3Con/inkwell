@@ -159,8 +159,17 @@ def authenticate():
 
 
 def git_network(*args):
-    return git("-c", "credential.https://github.com.helper=",
-               "-c", "credential.https://github.com.helper=!gh auth git-credential", *args)
+    for attempt in range(3):
+        try:
+            return git("-c", "credential.https://github.com.helper=",
+                       "-c", "credential.https://github.com.helper=!gh auth git-credential", *args)
+        except Failure as exc:
+            transient = re.search(r"timed out|timeout|connection|could not resolve|HTTP 5\d\d|"
+                                  r"remote end hung up|early EOF", str(exc), re.I)
+            if not transient or attempt == 2:
+                raise
+            print("GitHub connection interrupted. Retrying Git in 10s.", flush=True)
+            time.sleep(10)
 
 
 def find_run(workflow, sha):
@@ -225,7 +234,7 @@ def failure_details(run_id):
     return "\n".join(parts) or "No job logs available."
 
 
-def watch(workflow, sha):
+def watch(workflow, sha, retry_failed=False):
     run = find_run(workflow, sha)
     for retry in range(3):
         run_id = run["databaseId"]
@@ -254,6 +263,11 @@ def watch(workflow, sha):
         capacity = any(x in details.lower() for x in
                        ("not acquired by runner", "capacity constraints", "runner failed to start",
                         "hosted runner", "infrastructure failure"))
+        if retry_failed and retry == 0:
+            print("Retrying the failed run as requested.", flush=True)
+            gh("run", "rerun", str(run_id), "--repo", REPO, attempts=1)
+            time.sleep(10)
+            continue
         if capacity and retry < 2:
             print("Hosted runner unavailable. Retrying the same commit in 30s. "
                   "The workflows use Intel Macs to avoid the known ARM queue.", flush=True)
@@ -354,6 +368,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--init-baseline", action="store_true", help="Record existing workspace differences without uploading")
     parser.add_argument("--checkout-only", action="store_true", help="Publish edits made directly in release-work-toolbar")
+    parser.add_argument("--retry", action="store_true", help="Retry a failed GitHub run once after fixing an external problem")
     args = parser.parse_args()
     if args.init_baseline:
         if STATE.exists():
@@ -385,8 +400,8 @@ def main():
             state = json.loads(STATE.read_text(encoding="utf-8"))
             save_state(state["root"], snapshot(CHECKOUT))
     sha = build_commit(sha)
-    build = watch("build-ipa.yml", sha)
-    watch("notability-test.yml", sha)
+    build = watch("build-ipa.yml", sha, args.retry)
+    watch("notability-test.yml", sha, args.retry)
     OUTPUT.mkdir(exist_ok=True)
     folder = OUTPUT / f"{build['number']}-{sha[:12]}"
     folder.mkdir(exist_ok=True)

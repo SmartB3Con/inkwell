@@ -25,3 +25,6 @@ Compile errors, billing limits, authentication errors and mismatched releases
 stop the process. Failure logs are saved under .inkwell-builds. Fix the issue
 and run the command again. Existing SideStore updates remain in place until
 both builds pass and the IPA is verified.
+
+After fixing an external problem, run `Build-Inkwell.cmd --retry` to retry
+a failed GitHub run without making a new commit. This does not bypass quotas.
