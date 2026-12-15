@@ -11,7 +11,7 @@ enum NativeCodexProtocol {
         let topic = object(["id": string, "name": string, "keywords": strings])
         let catalog = object(["code": string, "name": string, "syllabusURL": string,
                               "topics": ["type": "array", "items": topic]])
-        let assignment = object(["id": string, "topicIDs": strings, "needsReview": ["type": "boolean"]])
+        let assignment = object(["id": string, "topicIDs": strings, "needsReview": ["type": "boolean"], "difficulty": ["type": "string", "enum": ["easy", "medium", "hard", "unknown"]], "examinerExcerpt": string])
         return object(["catalog": catalog, "assignments": ["type": "array", "items": assignment]])
     }
 
@@ -48,7 +48,16 @@ enum NativeCodexProtocol {
         Return exactly one assignment per question ID. A centres-of-mass question also testing
         rigid-body equilibrium belongs to BOTH topics. Use needsReview=true for uncertainty;
         leave topicIDs empty rather than guessing when the evidence is insufficient.
-        Images are attached in the order listed in the JSON.
+        Assign each question a difficulty of easy, medium, hard or unknown relative to this module's
+        specification and exam standard. Easy is direct recall or a familiar one-step calculation.
+        Medium requires several familiar steps or standard interpretation. Hard combines ideas,
+        uses unfamiliar reasoning or demands substantial interpretation. Consider all subparts and
+        diagrams. Marks alone do not determine difficulty. Use unknown if evidence is insufficient.
+        If a verified examinerReport is supplied, use examinerExcerpt only for a question the
+        report explicitly identifies as especially difficult. Copy an exact passage that includes
+        the question number. Return an empty string when the report has no such evidence. Never
+        invent a report, quote, page number or performance statistic. A multi-topic question alone
+        does not establish that it was the hardest. Images are attached in the order listed in the JSON.
         Send brief user-facing progress updates in the commentary channel as you work.
         Describe progress only; do not include private reasoning or solutions.
         The final response must use only the output schema.

@@ -11,6 +11,8 @@ on:
       - 'Inkwell.swiftpm/Services/Notability*.swift'
       - 'Inkwell.swiftpm/Services/ImportDates.swift'
       - 'Inkwell.swiftpm/Services/PastPaperSorter.swift'
+      - 'Inkwell.swiftpm/Services/ExaminerReportEvidence.swift'
+      - 'Inkwell.swiftpm/Services/ExaminerReportLookup.swift'
       - 'Inkwell.swiftpm/Services/TopicalQuestions.swift'
       - 'Inkwell.swiftpm/Services/QuestionTopics.swift'
       - 'Inkwell.swiftpm/Services/SpecificationTopics.swift'
@@ -99,6 +101,8 @@ jobs:
             Inkwell.swiftpm/Services/NotabilityImporter.swift \
             Inkwell.swiftpm/Services/ImportDates.swift \
             Inkwell.swiftpm/Services/PastPaperSorter.swift \
+            Inkwell.swiftpm/Services/ExaminerReportEvidence.swift \
+            Inkwell.swiftpm/Services/ExaminerReportLookup.swift \
             Inkwell.swiftpm/Services/TopicalQuestions.swift \
             Inkwell.swiftpm/Services/QuestionTopics.swift \
             Inkwell.swiftpm/Services/SpecificationTopics.swift \

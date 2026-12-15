@@ -38,7 +38,7 @@ async fn run(home: PathBuf, callback: Callback, mut commands: mpsc::Receiver<Str
     overrides.extend([
         ("forced_login_method".into(), "chatgpt".into()),
         ("cli_auth_credentials_store".into(), "file".into()),
-        ("web_search".into(), "disabled".into()),
+        ("web_search".into(), "live".into()),
         ("analytics.enabled".into(), false.into()),
     ]);
     let base = ConfigBuilder::default().codex_home(home.clone()).fallback_cwd(Some(inbox.clone()))

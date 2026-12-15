@@ -958,7 +958,7 @@ final class NoteStore: ObservableObject {
         }
     }
 
-    private func importPDF(at url: URL, folderID: UUID?, origin: ImportOrigin?) -> NoteMeta? {
+    func importPDF(at url: URL, folderID: UUID?, origin: ImportOrigin?) -> NoteMeta? {
         guard let document = PDFDocument(url: url) else { return nil }
         return importPDFDocument(
             document,

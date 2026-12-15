@@ -52,6 +52,8 @@ struct TopicClassification: Codable {
         var id: String
         var topicIDs: [String]
         var needsReview: Bool
+        var difficulty: String? = nil
+        var examinerExcerpt: String? = nil
     }
     var catalog: ModuleTopicCatalog
     var assignments: [Assignment]
@@ -70,6 +72,7 @@ struct TopicClassification: Codable {
             guard !question.topicsReviewed, let assignment = byID[question.id] else { return question }
             var updated = question
             updated.topicIDs = assignment.topicIDs
+            if let level = assignment.difficulty?.lowercased(), ["easy", "medium", "hard"].contains(level) { updated.difficulty = level }
             updated.topicSource = assignment.needsReview || assignment.topicIDs.isEmpty ? "Codex · needs review" : "Codex"
             return updated
         }
@@ -89,6 +92,11 @@ struct TopicClassifierRequest: Encodable {
         var text: String
     }
     var specificationExcerpt: SpecificationExcerpt? = nil
+    struct ExaminerReport: Encodable {
+        var sourceURL: String
+        var pages: [String]
+    }
+    var examinerReport: ExaminerReport? = nil
 }
 
 private final class TopicRedirectPolicy: NSObject, URLSessionTaskDelegate {

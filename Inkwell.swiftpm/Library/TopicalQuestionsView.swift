@@ -21,6 +21,7 @@ struct TopicalQuestionsView: View {
     @State private var indexStatus = ""
     @State private var indexTask: Task<Void, Never>?
     @State private var showingCodexActivity = false
+    @State private var showPaperLords = false
 
     private var catalog: ModuleTopicCatalog? { store.folders.first { $0.id == subject.id }?.topicCatalog }
     private var sourcePapers: [NoteMeta] {
@@ -45,6 +46,7 @@ struct TopicalQuestionsView: View {
                 } header: { Text("New topical document") }
 
                 Section {
+                    Button { showPaperLords = true } label: { Label("Import papers from PaperLords", systemImage: "square.and.arrow.down.on.square") }
                     NavigationLink {
                         ModuleTopicsEditor(catalog: catalog, subjectName: subject.name) { store.setTopicCatalog($0, for: subject.id) }
                     } label: { Label(catalog.map { "\($0.name) · \($0.code)" } ?? "Module & Topics", systemImage: "square.stack.3d.up") }
@@ -158,6 +160,9 @@ struct TopicalQuestionsView: View {
             .alert("Couldn't create document", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(failure ?? "") }
+        }
+        .sheet(isPresented: $showPaperLords) {
+            PaperLordsImportView(store: store, folderID: subject.id, module: catalog?.code ?? "")
         }
         .interactiveDismissDisabled(creating)
         .onAppear { if title.isEmpty { title = "\(subject.name) — Topical Questions" } }
@@ -337,8 +342,9 @@ private struct TopicalPaperView: View {
                             HStack(alignment: .top, spacing: 12) {
                                 QuestionImagePreview(url: url, question: question)
                                 VStack(alignment: .leading, spacing: 4) {
-                                Text(question.label).font(.headline)
+                                HStack { Text(question.label).font(.headline); if question.examinerEvidence != nil { Image(systemName: "star.fill").foregroundColor(.orange).accessibilityLabel("Examiner report flagged this question") } }
                                 Text(question.pageLabel).font(.caption).foregroundColor(.secondary)
+                                if let difficulty = question.difficulty { Text(difficulty.capitalized).font(.caption.bold()).foregroundColor(Theme.accent) }
                                 Text(question.topicSource).font(.caption2).foregroundColor(.secondary)
                                 }
                             }

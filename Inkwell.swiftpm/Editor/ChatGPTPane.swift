@@ -1,7 +1,6 @@
 import SwiftUI
-import WebKit
+import UIKit
 
-/// What to show ChatGPT: rendered images of the selection / pages plus a starting prompt.
 struct ChatGPTRequest: Identifiable {
     let id = UUID()
     let images: [UIImage]
@@ -9,225 +8,102 @@ struct ChatGPTRequest: Identifiable {
     let title: String
 }
 
-/// ChatGPT in a side pane, using chatgpt.com in a web view – no API key, it's your normal
-/// ChatGPT account (you sign in once). Inkwell drops your selection and prompt into the chat box.
-final class ChatGPTBridge: ObservableObject {
-    let webView: WKWebView
-    @Published var status: String?
-
-    init() {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()          // stay signed in
-        webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.allowsBackForwardNavigationGestures = true
-        reload()
+@MainActor final class ChatGPTBridge: ObservableObject {
+    struct Message: Identifiable {
+        let id = UUID()
+        let role: String
+        let text: String
     }
+    @Published var messages: [Message] = []
+    @Published var busy = false
+    @Published var error: String?
+    private var work: Task<Void, Never>?
 
-    func reload() {
-        if let url = URL(string: "https://chatgpt.com/") {
-            webView.load(URLRequest(url: url))
-        }
-    }
-
-    /// Puts the images (as attachments) and the prompt into ChatGPT's message box.
-    /// You press send yourself. The images are also on the clipboard in case the site changed.
-    func attach(_ request: ChatGPTRequest) {
-        UIPasteboard.general.images = request.images
-        let encoded = request.images.compactMap { $0.pngData()?.base64EncodedString() }
-
-        let script = """
-        const files = [];
-        for (let i = 0; i < images.length; i++) {
-          const blob = await (await fetch('data:image/png;base64,' + images[i])).blob();
-          files.push(new File([blob], 'inkwell-' + (i + 1) + '.png', { type: 'image/png' }));
-        }
-        let attached = false;
-        const input = document.querySelector('input[type="file"]');
-        if (input && files.length) {
-          const transfer = new DataTransfer();
-          files.forEach(f => transfer.items.add(f));
-          input.files = transfer.files;
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-          attached = true;
-        }
-        const box = document.querySelector('#prompt-textarea')
-          || document.querySelector('[contenteditable="true"]')
-          || document.querySelector('textarea');
-        if (box) {
-          box.focus();
-          if (box.tagName === 'TEXTAREA') {
-            box.value = prompt;
-            box.dispatchEvent(new Event('input', { bubbles: true }));
-          } else {
-            document.execCommand('insertText', false, prompt);
-          }
-        }
-        return (attached ? 'attached' : 'clipboard') + '|' + (box ? 'prompt' : 'noprompt');
-        """
-
-        webView.callAsyncJavaScript(
-            script,
-            arguments: ["images": encoded, "prompt": request.prompt],
-            in: nil,
-            in: .page
-        ) { [weak self] result in
-            DispatchQueue.main.async {
-                switch result {
-                case .success(let value):
-                    let text = (value as? String) ?? ""
-                    self?.status = text.hasPrefix("attached")
-                        ? "Added to ChatGPT – check it and tap send."
-                        : "Tap the message box and Paste to add the picture."
-                case .failure:
-                    self?.status = "Sign in to ChatGPT first, then tap the prompt again. The picture is on your clipboard."
-                }
-            }
+    func reset() { work?.cancel(); work = nil; busy = false; error = nil; messages = [] }
+    func send(_ prompt: String, images: [UIImage]) {
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !busy else { return }
+        let history = messages.map { ($0.role, $0.text) }
+        messages.append(Message(role: "You", text: text))
+        busy = true
+        error = nil
+        work = Task { @MainActor in
+            defer { busy = false; work = nil }
+            do {
+                let answer = try await NativeCodexClient.shared.chat(prompt: text, images: images, history: history)
+                guard !Task.isCancelled else { return }
+                messages.append(Message(role: "Codex", text: answer))
+            } catch is CancellationError { } catch { self.error = error.localizedDescription }
         }
     }
+    func cancel() { work?.cancel() }
 }
 
-struct ChatGPTWebView: UIViewRepresentable {
-    let webView: WKWebView
-
-    func makeUIView(context: Context) -> WKWebView { webView }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-
-/// The side pane: thumbnails of what you're asking about, quick prompts, and ChatGPT itself.
 struct ChatGPTPane: View {
     @ObservedObject var bridge: ChatGPTBridge
     let request: ChatGPTRequest?
     let onClose: () -> Void
-
     @State private var prompt = ""
-    @State private var shareItems: ShareItem?
-
-    private let quickPrompts: [(String, String)] = [
-        ("Explain", "Explain this clearly, step by step."),
-        ("Check my work", "Check my working. Point out any mistakes and show the correct steps."),
-        ("Solve", "Solve this and show every step."),
-        ("Mark it", "Mark my work like a teacher: check each answer, explain mistakes, give the correct working and a score."),
-        ("Summarise", "Summarise these notes into clear bullet points.")
-    ]
+    @State private var showSettings = false
+    private let prompts = ["Explain", "Check my work", "Solve", "Mark it", "Summarise"]
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            HStack {
+                Image(systemName: "sparkles").foregroundColor(Theme.accent)
+                Text("Ask Codex").font(.headline)
+                Spacer()
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Codex settings")
+                Button { bridge.reset() } label: { Image(systemName: "plus.bubble") }.accessibilityLabel("New conversation").disabled(bridge.busy)
+                Button(action: onClose) { Image(systemName: "xmark") }.accessibilityLabel("Close")
+            }.padding()
             Divider()
-            if let request = request {
-                requestStrip(request)
+            if let request {
+                HStack {
+                    Image(systemName: "doc.text.image").foregroundColor(Theme.accent)
+                    Text(request.title).font(.subheadline)
+                    Spacer()
+                    Text("\(request.images.count) pages or images").font(.caption).foregroundColor(.secondary)
+                }.padding(12)
                 Divider()
             }
-            ChatGPTWebView(webView: bridge.webView)
-            if let status = bridge.status {
-                Text(status)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .padding(8)
-                    .frame(maxWidth: .infinity)
-                    .background(Color(.secondarySystemBackground))
-            }
-        }
-        .frame(width: 400)
-        .background(Color(.systemBackground))
-        .onAppear { prompt = request?.prompt ?? "" }
-        .sheet(item: $shareItems) { item in
-            ShareSheet(items: item.urls)
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                Circle().fill(Color(red: 0.06, green: 0.64, blue: 0.5))
-                Image(systemName: "sparkles")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(.white)
-            }
-            .frame(width: 26, height: 26)
-            Text("ChatGPT")
-                .font(.system(size: 17, weight: .semibold, design: .serif))
-            Spacer()
-            Button { bridge.reload() } label: { Image(systemName: "arrow.clockwise") }
-                .accessibilityLabel("Reload ChatGPT")
-            if let request = request {
-                Button { shareToApp(request) } label: { Image(systemName: "square.and.arrow.up") }
-                    .accessibilityLabel("Send to ChatGPT app")
-            }
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(Color(.tertiarySystemFill)))
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 50)
-    }
-
-    private func requestStrip(_ request: ChatGPTRequest) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                ForEach(Array(request.images.prefix(4).enumerated()), id: \.offset) { _, image in
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(height: 54)
-                        .background(Color.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.1)))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if bridge.messages.isEmpty { Text("Ask a question about the selected content. Sign in through settings if needed.").foregroundColor(.secondary) }
+                        ForEach(bridge.messages) { message in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(message.role).font(.caption.bold()).foregroundColor(Theme.accent)
+                                Text(message.text).textSelection(.enabled)
+                            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Theme.inset.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+                                .id(message.id)
+                        }
+                        if bridge.busy { ProgressView("Waiting for Codex…") }
+                        if let error = bridge.error { Text(error).font(.caption).foregroundColor(.red) }
+                    }.padding()
+                }.onChange(of: bridge.messages.count) { _ in
+                    if let id = bridge.messages.last?.id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
                 }
-                Text(request.title)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(2)
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(quickPrompts, id: \.0) { item in
-                        Button(item.0) {
-                            prompt = item.1
-                            send(request)
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Theme.accent.opacity(0.12)))
-                        .buttonStyle(.plain)
-                    }
-                }
+                HStack { ForEach(prompts, id: \.self) { value in Button(value) { prompt = value; send() }.buttonStyle(.bordered) } }.padding(.horizontal)
             }
-            HStack(spacing: 8) {
-                TextField("Ask anything about this…", text: $prompt)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.subheadline)
-                Button("Add") { send(request) }
-                    .font(.subheadline.weight(.semibold))
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-            }
+            HStack {
+                TextField("Ask about your note…", text: $prompt, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...4)
+                if bridge.busy { Button("Stop") { bridge.cancel() } }
+                else { Button("Send") { send() }.buttonStyle(.borderedProminent).disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+            }.padding()
         }
-        .padding(12)
+        .frame(width: 400).background(Theme.surface)
+        .onAppear { prompt = request?.prompt ?? "" }
+        .onChange(of: request?.id) { _ in bridge.reset(); prompt = request?.prompt ?? "" }
+        .sheet(isPresented: $showSettings) { NavigationStack { TopicClassifierSettingsView() } }
     }
-
-    private func send(_ request: ChatGPTRequest) {
-        var updated = request
-        updated.prompt = prompt
-        bridge.attach(updated)
-    }
-
-    /// The native ChatGPT app, through the share sheet.
-    private func shareToApp(_ request: ChatGPTRequest) {
-        let dir = NoteExporter.makeExportDirectory()
-        var urls: [URL] = []
-        for (index, image) in request.images.enumerated() {
-            let url = dir.appendingPathComponent("Inkwell \(index + 1).png")
-            if let data = image.pngData(), (try? data.write(to: url)) != nil {
-                urls.append(url)
-            }
-        }
-        UIPasteboard.general.string = prompt
-        shareItems = ShareItem(urls: urls)
+    private func send() {
+        let text = prompt
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        bridge.send(text, images: request?.images ?? [])
+        prompt = ""
     }
 }

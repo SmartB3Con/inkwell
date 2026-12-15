@@ -998,6 +998,23 @@ do {
               "later inserts are excluded from the study paper")
     } catch { check(false, "photo import fixture failed \(error)") }
 }
+print("\n== examiner evidence validation")
+do {
+    let source = URL(string: "https://qualifications.pearson.com/reports/example.pdf")!
+    let identity = ExaminerReportEvidence.Identity(code: "WCH14", year: 2025, session: "October")
+    let report = "Principal Examiner Feedback October 2025 WCH14. Question 19e was the most difficult question in the paper."
+    let quote = "Question 19e was the most difficult question in the paper"
+    check(ExaminerReportEvidence.validate(url: source, reportText: report, identity: identity, question: "19e", excerpt: quote), "matching source and quoted question evidence are accepted")
+    check(!ExaminerReportEvidence.validate(url: source, reportText: report, identity: .init(code: "WCH14", year: 2024, session: "October"), question: "19e", excerpt: quote), "a different exam year is rejected")
+    check(!ExaminerReportEvidence.validate(url: URL(string: "https://example.com/report.pdf")!, reportText: report, identity: identity, question: "19e", excerpt: quote), "unverified source hosts are rejected")
+    check(!ExaminerReportEvidence.validate(url: source, reportText: report, identity: identity, question: "19e", excerpt: "Question 19e had the lowest success rate of all candidates"), "an invented quotation is rejected")
+}
+print("\n== additional module catalogues")
+for code in ["WMA13", "WMA14", "WME03", "WST02"] {
+    let catalog = SpecificationTopics.catalog(code: code)
+    check(catalog != nil && !(catalog?.topics.isEmpty ?? true), "\(code) has a topical catalogue")
+    check(catalog?.syllabusURL == ModuleTopicCatalog.mechanics2.syllabusURL, "\(code) uses the Pearson maths specification")
+}
 print("\n== draw and hold geometry")
 do {
     let start = CGPoint(x: 10, y: 20), end = CGPoint(x: 510, y: 40)

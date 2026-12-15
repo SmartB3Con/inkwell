@@ -140,7 +140,40 @@ enum SpecificationTopics {
         topic("volumetric-analysis", "Volumetric methods", "U6 pp.70–72", "Titration technique, standard solutions, dilutions and endpoint decisions.", ["burette", "pipette", "volumetric", "endpoint", "dilution"])
     ] + chemistry4Topics + chemistry5Topics)
 
-    static let all = [fp1, fp2, fp3, mechanics2, physics4, physics5, physics6,
+    static let p3 = maths("WMA13", "Pure Mathematics 3", [
+        topic("algebra", "Algebra and functions", "P3.3", "Algebraic functions, transformations and composite functions.", ["function", "inverse", "composite"]),
+        topic("trigonometry", "Trigonometry", "P3.3", "Trigonometric identities, equations and functions.", ["trigonometric", "sine", "cosine", "tangent"]),
+        topic("exponentials", "Exponentials and logarithms", "P3.3", "Exponential and logarithmic functions and equations.", ["logarithm", "exponential", "ln"]),
+        topic("differentiation", "Differentiation", "P3.3", "Differentiation and its applications.", ["differentiate", "derivative", "stationary"]),
+        topic("integration", "Integration", "P3.3", "Integration and its applications.", ["integrate", "integral", "area"]),
+        topic("numerical-methods", "Numerical methods", "P3.3", "Numerical solution of equations and iteration.", ["iteration", "numerical", "root"])
+    ])
+    static let p4 = maths("WMA14", "Pure Mathematics 4", [
+        topic("proof", "Proof", "P4.3", "Mathematical proof and reasoning.", ["prove", "proof"]),
+        topic("algebra", "Algebra and functions", "P4.3", "Algebraic functions, fractions and partial fractions.", ["partial fraction", "algebra", "function"]),
+        topic("coordinate", "Coordinate geometry", "P4.3", "Coordinate geometry and parametric equations.", ["parametric", "coordinate", "curve"]),
+        topic("binomial", "Binomial expansion", "P4.3", "Binomial expansion including rational powers.", ["binomial", "expansion"]),
+        topic("differentiation", "Differentiation", "P4.3", "Differentiation of implicit and parametric functions.", ["differentiate", "derivative", "implicit"]),
+        topic("integration", "Integration", "P4.3", "Integration techniques and applications.", ["integration", "integrate", "volume"]),
+        topic("vectors", "Vectors", "P4.3", "Vectors, lines and geometry in three dimensions.", ["vector", "scalar product", "line"])
+    ])
+    static let mechanics3 = maths("WME03", "Mechanics 3", [
+        topic("kinematics", "Further kinematics", "M3.3", "Further kinematics and variable acceleration.", ["velocity", "acceleration", "displacement"]),
+        topic("elasticity", "Elastic strings and springs", "M3.3", "Elastic tension, extension and energy.", ["elastic", "spring", "extension", "tension"]),
+        topic("dynamics", "Further dynamics", "M3.3", "Further dynamics and forces.", ["force", "dynamics", "motion"]),
+        topic("circular-motion", "Motion in a circle", "M3.3", "Circular motion and centripetal acceleration.", ["circular", "circle", "angular", "centripetal"]),
+        topic("rigid-bodies", "Statics of rigid bodies", "M3.3", "Equilibrium, moments and rigid bodies.", ["equilibrium", "moment", "rigid"])
+    ])
+    static let statistics2 = maths("WST02", "Statistics 2", [
+        topic("binomial", "Binomial distribution", "S2.3", "Binomial probabilities and modelling.", ["binomial", "bernoulli"]),
+        topic("poisson", "Poisson distribution", "S2.3", "Poisson probabilities and modelling.", ["poisson", "rate"]),
+        topic("continuous-variables", "Continuous random variables", "S2.3", "Density, distribution functions and moments.", ["density", "continuous", "expectation", "variance"]),
+        topic("continuous-distributions", "Continuous distributions", "S2.3", "Continuous probability distributions and approximations.", ["uniform", "normal approximation", "continuous distribution"]),
+        topic("sampling", "Samples", "S2.3", "Sampling methods and distributions.", ["sample", "sampling", "population"]),
+        topic("hypothesis-tests", "Hypothesis tests", "S2.3", "Hypothesis tests and significance.", ["hypothesis", "significance", "critical region"])
+    ])
+
+    static let all = [p3, p4, mechanics3, statistics2, fp1, fp2, fp3, mechanics2, physics4, physics5, physics6,
                       chemistry4, chemistry5, chemistry6]
 
     static func catalog(code: String) -> ModuleTopicCatalog? {
@@ -153,6 +186,7 @@ enum SpecificationTopics {
     /// Page numbers below are PDF indices, not the printed page numbers.
     static func excerpt(for catalog: ModuleTopicCatalog) async throws -> TopicClassifierRequest.SpecificationExcerpt? {
         let ranges: [String: [Range<Int>]] = [
+            "WMA13": [26..<31], "WMA14": [31..<35], "WME03": [55..<58], "WST02": [62..<65],
             "WFM01": [35..<41], "WFM02": [41..<45], "WFM03": [45..<49], "WME02": [52..<55],
             "WPH14": [30..<35], "WPH15": [35..<41], "WPH16": [30..<44, 78..<81],
             "WCH14": [45..<59], "WCH15": [59..<71], "WCH16": [17..<74]

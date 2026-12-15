@@ -519,6 +519,22 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         syncZoom()
     }
 
+    private lazy var verifiedExaminerQuestions: [TopicalQuestion] = {
+        let file = paths.dir.appendingPathComponent("topics.json")
+        guard let data = try? Data(contentsOf: file),
+              let index = try? JSONDecoder().decode(PaperTopicIndex.self, from: data),
+              index.fingerprint == TopicQuestionIndex.fingerprint(paths.pdf) else { return [] }
+        return index.questions.filter { $0.examinerEvidence != nil }
+    }()
+
+    func examinerQuestions(on pageID: UUID) -> [(String, Double)] {
+        guard let page = meta.pages.firstIndex(where: { $0.id == pageID }) else { return [] }
+        return verifiedExaminerQuestions.compactMap { question in
+            guard let portion = question.portions.first(where: { $0.page == page }) else { return nil }
+            return (question.label, portion.top)
+        }
+    }
+
     // MARK: PDFPageOverlayViewProvider
 
     func pdfView(_ pdfView: PDFView, overlayViewFor page: PDFPage) -> UIView? {
@@ -1262,6 +1278,21 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         openChatGPT(ChatGPTRequest(images: images, prompt: "", title: title))
     }
 
+    func askChatGPTAboutDocument() {
+        guard meta.pages.count <= 30 else {
+            store.errorMessage = "This note has more than 30 pages. Ask about individual pages instead."
+            return
+        }
+        let images = meta.pages.compactMap { page in
+            renderImage(pageID: page.id, crop: nil).map { Self.downscaled($0, maxDimension: 1400) }
+        }
+        guard images.count == meta.pages.count else {
+            store.errorMessage = "Couldn’t render every page of this note."
+            return
+        }
+        openChatGPT(ChatGPTRequest(images: images, prompt: "", title: "Entire note · \(images.count) pages"))
+    }
+
     /// When the timer ends: send the pages you worked on during it for marking.
     func markWithChatGPT() {
         let since = timer.startedAt ?? Date().addingTimeInterval(-3600)
@@ -1281,10 +1312,7 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         chatGPTRequest = request
         closeVersions()
         showChatGPT = true
-        if !request.prompt.isEmpty {
-            let bridge = chatGPT
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { bridge.attach(request) }
-        }
+
     }
 
     /// Math: writes the answer next to the handwriting (keeps the ink).

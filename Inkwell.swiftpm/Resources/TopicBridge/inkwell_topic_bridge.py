@@ -37,10 +37,11 @@ SCHEMA = {
         },
         "assignments": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
-            "required": ["id", "topicIDs", "needsReview"],
+            "required": ["id", "topicIDs", "needsReview", "difficulty", "examinerExcerpt"],
             "properties": {"id": {"type": "string"},
                            "topicIDs": {"type": "array", "items": {"type": "string"}},
-                           "needsReview": {"type": "boolean"}}
+                           "needsReview": {"type": "boolean"},
+                           "difficulty": {"type": "string", "enum": ["easy", "medium", "hard", "unknown"]}, "examinerExcerpt": {"type": "string"}}
         }}
     }
 }
@@ -129,6 +130,8 @@ def classify(request, executable="codex"):
             "do not invent a reference or claim the draft was verified against a syllabus. "
             "Return one assignment for every input question ID, with multiple topicIDs where relevant. "
             "A centres-of-mass question that also tests rigid-body equilibrium belongs to BOTH. "
+            "Rate difficulty as easy, medium, hard, or unknown against the module specification and exam standard. Consider all subparts and diagrams, and do not use marks alone. "
+            "Only quote exact text from a supplied verified examinerReport identifying a particularly difficult question. Otherwise return an empty examinerExcerpt. Never invent evidence. "
             "Set needsReview=true when text, diagrams or module knowledge are insufficient. "
             "If unsure, do not guess tags. Use an empty topicIDs list and needsReview=true. "
             "Pictures are attached in the order described in the JSON. Respond only using the schema.\n\n"

@@ -1,6 +1,12 @@
 import UIKit
 import PDFKit
 
+struct ExaminerFinding: Codable, Equatable {
+    var url: String
+    var excerpt: String
+    var reportPage: Int
+}
+
 /// Fractions measured down the displayed page, so scans and rotated PDFs can be cropped too.
 struct QuestionPortion: Codable, Equatable {
     var page: Int
@@ -15,6 +21,9 @@ struct TopicalQuestion: Codable, Identifiable {
     var label: String
     var portions: [QuestionPortion]
     var text: String = ""
+    var difficulty: String? = nil
+    /// Verified against the report PDF before being saved.
+    var examinerEvidence: ExaminerFinding? = nil
     var topicIDs: [String] = []
     /// A person's corrections must survive rerunning automatic classification.
     var topicsReviewed: Bool = false

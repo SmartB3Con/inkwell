@@ -172,11 +172,13 @@ struct TopicQuestionList: View {
     var needsReview = false
     @Binding var selection: [TopicalQuestion]
     @State private var search = ""
+    @State private var difficultyFilter = "all"
     @State private var errorMessage: String?
 
     private var questions: [TopicalQuestion] {
         index.papers.filter { allowedPaperIDs.contains($0.key) }.values.filter { $0.catalog.code == catalog.code }.flatMap { $0.questions }.filter {
-            (topicID == nil || $0.topicIDs.contains(topicID!))
+            (difficultyFilter == "all" || (difficultyFilter == "unrated" ? $0.difficulty == nil : $0.difficulty == difficultyFilter))
+                && (topicID == nil || $0.topicIDs.contains(topicID!))
                 && (!needsReview || $0.topicIDs.isEmpty || (!$0.topicsReviewed && $0.topicSource != "Codex"))
                 && (search.isEmpty || ($0.paperTitle + " " + $0.label + " " + $0.text).localizedCaseInsensitiveContains(search))
         }.sorted { ($0.paperTitle + $0.label).localizedStandardCompare($1.paperTitle + $1.label) == .orderedAscending }
@@ -184,6 +186,13 @@ struct TopicQuestionList: View {
 
     var body: some View {
         List {
+            Picker("Difficulty", selection: $difficultyFilter) {
+                Text("All").tag("all")
+                Text("Easy").tag("easy")
+                Text("Medium").tag("medium")
+                Text("Hard").tag("hard")
+                Text("Unrated").tag("unrated")
+            }
             if questions.isEmpty { Text("No matching questions yet. Index your papers, or review their topic tags.").foregroundColor(.secondary) }
             ForEach(questions) { question in
                 HStack(spacing: 12) {
@@ -204,8 +213,9 @@ struct TopicQuestionList: View {
                         HStack(alignment: .top, spacing: 12) {
                             QuestionImagePreview(url: store.paths(for: question.noteID).pdf, question: question)
                             VStack(alignment: .leading, spacing: 4) {
-                            Text(question.label).font(.headline)
+                            HStack { Text(question.label).font(.headline); if question.examinerEvidence != nil { Image(systemName: "star.fill").foregroundColor(.orange).accessibilityLabel("Examiner report flagged this question") } }
                             Text(question.paperTitle).font(.subheadline)
+                            if let difficulty = question.difficulty { Text(difficulty.capitalized).font(.caption.bold()).foregroundColor(Theme.accent) }
                             Text(catalog.topics.filter { question.topicIDs.contains($0.id) }.map { $0.name }.joined(separator: " · "))
                                 .font(.caption).foregroundColor(Theme.accent)
                             Text(question.pageLabel + " · " + question.topicSource).font(.caption2).foregroundColor(.secondary)
@@ -237,6 +247,13 @@ private struct TopicQuestionEditor: View {
                 Text(question.paperTitle)
                 NavigationLink("Preview / adjust question crop") {
                     QuestionCropView(url: url, pageCount: pageCount, question: question) { question = $0; saved = false }
+                }
+            }
+            if let evidence = question.examinerEvidence, let reportURL = URL(string: evidence.url) {
+                Section("Examiner report evidence") {
+                    Text(evidence.excerpt).textSelection(.enabled)
+                    Link("Open Pearson report · page \(evidence.reportPage)", destination: reportURL)
+                    Text("The excerpt was checked against the matching report. Verify its context before relying on the star.").font(.caption).foregroundColor(.secondary)
                 }
             }
             Section {

@@ -43,6 +43,9 @@ struct NoteEditorView: View {
     @State private var showImporter = false
     @State private var importPurpose: ImportPurpose = .image
     @State private var errorText: String?
+    @State private var showFormulaSheet = false
+    @State private var formulaSheetWidth: Double = 0.4
+    @State private var showFormulaPicker = false
     @State private var showPC = false
     @State private var sendingToPC = false
     @State private var pcReceipt: String?
@@ -79,6 +82,7 @@ struct NoteEditorView: View {
                 onVersions: {
                     withAnimation(.easeInOut(duration: 0.22)) { session.openVersions() }
                 },
+                onFormulaSheet: { showFormulaSheet.toggle() },
                 onReplay: { session.replay(pageIndex: session.chrome.currentPageIndex) },
                 onAskChatGPT: { session.askChatGPT() }
             )
@@ -164,6 +168,13 @@ struct NoteEditorView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(.bottom, 70)
             }
         }
+        .fileImporter(isPresented: $showFormulaPicker, allowedContentTypes: [.pdf]) { result in
+            do {
+                let source = try result.get()
+                try FormulaSheetStore.save(source)
+                FormulaSheetStore.change.send()
+            } catch { errorText = "Couldn’t open the formula sheet: " + error.localizedDescription }
+        }
         .capturePhoto(requested: $takePhoto) { session.addImage($0) }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { item in
@@ -231,6 +242,21 @@ struct NoteEditorView: View {
                 .padding(.horizontal, toolboxPosition.vertical ? 12 : 0)
                 .padding(.vertical, toolboxPosition.vertical ? 8 : 0)
                 .padding(.bottom, toolboxPosition == .top ? 0 : inspectorHeight)
+            }
+            .overlay(alignment: .topTrailing) {
+                if showFormulaSheet {
+                    GeometryReader { geometry in
+                        ZStack(alignment: .topTrailing) {
+                            Color.black.opacity(0.001)
+                                .contentShape(Rectangle())
+                                .onTapGesture { showFormulaSheet = false }
+                            FormulaSheetPanel(widthFraction: $formulaSheetWidth, onClose: { showFormulaSheet = false }, onChoose: { showFormulaPicker = true })
+                                .frame(width: min(geometry.size.width - 24, max(260, geometry.size.width * CGFloat(formulaSheetWidth))),
+                                       height: min(geometry.size.height - 24, max(280, geometry.size.height * 0.78)))
+                                .padding(12)
+                        }
+                    }
+                }
             }
             .overlay(alignment: .top) {
                 VStack(spacing: 8) {

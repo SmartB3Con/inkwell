@@ -77,11 +77,33 @@ final class TopicQuestionIndex: ObservableObject {
             var input = TopicClassifierRequest(catalog: result.catalog, paperTitle: note.title,
                 questions: result.questions.map { .init(id: $0.id, label: $0.label, text: String($0.text.prefix(12_000))) }, pictures: pictures)
             input.specificationExcerpt = try await SpecificationTopics.excerpt(for: result.catalog)
+            var report: ExaminerReportLookup.Verified?
+            if TopicServerSettings.connection == .native,
+               let identity = await ExaminerReportLookup.identity(code: result.catalog.code, paper: url, title: note.title) {
+                report = await ExaminerReportLookup.find(identity)
+            }
+            try Task.checkCancellation()
+            if let report { input.examinerReport = .init(sourceURL: report.url.absoluteString, pages: report.pages) }
             var response = try await TopicClassifier.classify(input)
             if result.catalog.topics.isEmpty {
                 for index in response.assignments.indices { response.assignments[index].needsReview = true }
             }
             result.questions = try response.applying(to: result.questions, moduleCode: result.catalog.code)
+            if let report {
+                for assignment in response.assignments {
+                    guard let excerpt = assignment.examinerExcerpt, !excerpt.isEmpty,
+                          let index = result.questions.firstIndex(where: { $0.id == assignment.id }) else { continue }
+                    let question = result.questions[index]
+                    for (page, text) in report.pages.enumerated() {
+                        if ExaminerReportEvidence.validate(url: report.url, reportText: report.pages.joined(separator: "\n"),
+                            identity: report.identity, question: question.label, excerpt: excerpt),
+                            text.localizedCaseInsensitiveContains(excerpt) {
+                            result.questions[index].examinerEvidence = ExaminerFinding(url: report.url.absoluteString, excerpt: excerpt, reportPage: page + 1)
+                            break
+                        }
+                    }
+                }
+            }
             // Stable IDs from the supplied catalog are required so corrections stay meaningful.
             if !result.catalog.topics.isEmpty && (result.catalog.topics.map({ $0.id + "|" + $0.name }) != response.catalog.topics.map({ $0.id + "|" + $0.name }) || result.catalog.syllabusURL != response.catalog.syllabusURL) {
                 throw TopicIndexFailure.invalidResponse

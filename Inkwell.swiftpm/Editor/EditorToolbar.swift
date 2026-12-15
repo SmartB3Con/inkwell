@@ -22,6 +22,7 @@ struct EditorNavBar: View {
     let onInsertImageFile: () -> Void
     let onAppendPDF: () -> Void
     let onVersions: () -> Void
+    let onFormulaSheet: () -> Void
     let onReplay: () -> Void
     let onAskChatGPT: () -> Void
 
@@ -113,6 +114,7 @@ struct EditorNavBar: View {
                 }
             }
             chatGPTButton
+            barButton("function", label: "Formula sheet") { onFormulaSheet() }
             barButton("plus.rectangle.on.rectangle", label: "Add page") { session.addPage() }
             shareMenu
             barButton("desktopcomputer", label: "Send to PC") { onSendToPC() }
@@ -238,6 +240,7 @@ struct EditorNavBar: View {
                 Button { showInfo = true } label: { Label("Note Info", systemImage: "info.circle") }
                 Button(action: onRename) { Label("Rename", systemImage: "pencil") }
                 Button(action: onPaper) { Label("Paper & Template", systemImage: "doc.richtext") }
+                Button(action: onFormulaSheet) { Label("Formula Sheet", systemImage: "function") }
                 Menu {
                     Button("Fit Width") { session.zoom(.fitWidth) }
                     Button("Fit Page") { session.zoom(.fitPage) }
@@ -250,7 +253,8 @@ struct EditorNavBar: View {
             }
 
             Section {
-                Button(action: onAskChatGPT) { Label("Ask ChatGPT About This Page", systemImage: "bubble.left.and.text.bubble.right") }
+                Button(action: onAskChatGPT) { Label("Ask Codex About This Page", systemImage: "bubble.left.and.text.bubble.right") }
+                Button { session.askChatGPTAboutDocument() } label: { Label("Ask Codex About This Note", systemImage: "doc.text.image") }
                 Button(action: onReplay) { Label("Replay This Page", systemImage: "play.rectangle") }
                 Button { session.replayWholeNote() } label: { Label("Replay Whole Note", systemImage: "play.square.stack") }
                 Button(action: onVersions) { Label("Version History", systemImage: "clock.arrow.circlepath") }

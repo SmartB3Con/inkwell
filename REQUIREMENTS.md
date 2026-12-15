@@ -412,3 +412,12 @@ The full list of your instructions, kept up to date as new ones come in.
 61. 🔨 **Choose source papers for topical classification and browsing, mark recently imported papers, and show question images while selecting.**
 62. 🔨 **Reduce memory use and UI lag while preparing and classifying papers with Codex.**
 63. 🔨 **Show newly added papers across subjects in the topical picker, including notes without an imported-page marker.**
+64. 🔨 **Ask Codex to classify topical questions as easy, medium or hard relative to the specification and show the suggested difficulty.**
+65. 🔨 **Filter topical questions by easy, medium, hard or unrated difficulty.**
+66. 🔨 **Import multiple years of PaperLords papers for a selected module.**
+
+67. 🔨 **Provide functional Codex conversations about selected ink, the current page and the full note in a side pane.**
+68. 🔨 **Add specification-based topical catalogues for P3, P4, M3 and S2.**
+69. 🔨 **In Topical Questions, use a matching examiner report where available to identify difficult questions and show a starred marker with evidence, including when browsing the original paper without creating a topical document.**
+70. 🔨 **Open the owner’s formula sheet PDF in an overlay covering roughly 40% of the note, with a button to choose or replace the file.**
+71. 🔨 **Dismiss the formula sheet when tapping elsewhere on the note.**
