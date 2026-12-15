@@ -30,11 +30,50 @@ permissions:
   contents: write
 
 jobs:
+  prepared:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      archive_sha256: ${{ steps.native.outputs.archive_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find a tested native component for these sources
+        id: native
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
+        run: |
+          # The native workflow publishes these assets after its simulator smoke test.
+          if ! gh release view native-codex --json assets > native-assets.json; then
+            exit 0
+          fi
+          if ! gh release download native-codex --pattern 'native-codex.json'; then
+            exit 0
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, os, re
+
+          release = json.loads(Path('native-assets.json').read_text())
+          meta = json.loads(Path('native-codex.json').read_text())
+          assets = {asset['name']: asset for asset in release['assets']}
+          digest = meta.get('archiveSHA256', '')
+          if (os.environ['COMPONENT_KEY'] and meta.get('componentKey') == os.environ['COMPONENT_KEY']
+                  and re.fullmatch(r'[0-9a-f]{64}', digest)
+                  and assets.get('InkwellCodex.xcframework.tar.gz', {}).get('digest') == 'sha256:' + digest):
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  output.write('archive_sha256=' + digest + '\n')
+              print('Found a tested native component for these exact inputs.')
+          PY
   native:
+    needs: prepared
+    if: needs.prepared.outputs.archive_sha256 == ''
     uses: ./.github/workflows/native-codex.yml
   build:
-    needs: native
-    # Device cross-compilation works on Intel; keep scarce ARM capacity for simulator checks.
+    needs: [prepared, native]
+    if: ${{ !cancelled() && needs.prepared.result == 'success' && (needs.native.result == 'success' || needs.prepared.outputs.archive_sha256 != '') }}
+    # Xcode can cross-compile the iPad app on an Intel Mac.
     runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
@@ -45,7 +84,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          EXPECTED_SHA256: ${{ needs.native.outputs.archive_sha256 }}
+          EXPECTED_SHA256: ${{ needs.prepared.outputs.archive_sha256 || needs.native.outputs.archive_sha256 }}
           COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
         run: |
           mkdir -p Frameworks

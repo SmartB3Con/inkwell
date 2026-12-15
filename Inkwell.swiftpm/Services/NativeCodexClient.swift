@@ -241,7 +241,7 @@ final class NativeCodexClient: ObservableObject {
     }
 
     /// One conversational turn using the same signed-in Codex connection as topical classification.
-    func chat(prompt: String, images: [UIImage], history: [(String, String)]) async throws -> String {
+    func chat(prompt: String, images: [UIImage], history: [(String, String)], searchWeb: Bool = false) async throws -> String {
         guard !isClassifying, !isConnecting else { throw TopicIndexFailure.server("Codex is busy. Wait for the current request to finish.") }
         let operation = UUID()
         activeClassification = operation
@@ -283,8 +283,10 @@ final class NativeCodexClient: ObservableObject {
                     guard total <= 10_000_000 else { throw TopicIndexFailure.server("The selected pages are too large to send together. Try a smaller selection.") }
                     items.append(["type": "image", "url": "data:image/jpeg;base64," + data.base64EncodedString()])
                 }
-                let created = try await request("thread/start", params: ["ephemeral": true, "model": model.id,
-                    "serviceTier": tier, "approvalPolicy": "never", "sandbox": "read-only"])
+                var threadParams: [String: Any] = ["ephemeral": true, "model": model.id,
+                    "serviceTier": tier, "approvalPolicy": "never", "sandbox": "read-only"]
+                if searchWeb { threadParams["config"] = ["web_search": "live"] }
+                let created = try await request("thread/start", params: threadParams)
                 guard let thread = created["thread"] as? [String: Any], let id = thread["id"] as? String else { throw TopicIndexFailure.invalidResponse }
                 activeThread = id
                 activityStatus = "Codex is responding…"

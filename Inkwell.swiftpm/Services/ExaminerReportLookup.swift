@@ -31,7 +31,7 @@ enum ExaminerReportLookup {
         report can be found, return NOT FOUND. Do not invent URLs.
         """
         do {
-            let answer = try await NativeCodexClient.shared.chat(prompt: prompt, images: [], history: [])
+            let answer = try await NativeCodexClient.shared.chat(prompt: prompt, images: [], history: [], searchWeb: true)
             try Task.checkCancellation()
             let regex = try NSRegularExpression(pattern: #"https://qualifications\.pearson\.com/[^\s<>\"\)\]]+\.pdf"#, options: [.caseInsensitive])
             guard let match = regex.firstMatch(in: answer, range: NSRange(answer.startIndex..., in: answer)),
