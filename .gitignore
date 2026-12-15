@@ -11,3 +11,8 @@ GitHub-build-failure.log
 Frameworks/
 __pycache__/
 *.pyc
+
+# Local release state and downloaded builds
+.inkwell-release-state.json
+.inkwell-builds/
+release-work-toolbar/
