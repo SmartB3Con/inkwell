@@ -409,17 +409,19 @@ The full list of your instructions, kept up to date as new ones come in.
 
     - Released **3.1.17 (1017)** from app commit `7a6fd2d`. [IPA build](https://github.com/SmartB3Con/inkwell/actions/runs/49143751984), [iOS 16 type check and simulator suite](https://github.com/SmartB3Con/inkwell/actions/runs/49143783870) and [iPad UI check](https://github.com/SmartB3Con/inkwell/actions/runs/49143751985) passed. The iPad test found an imported image by its original filename, opened the renamed note, selected the photo with Lasso, dragged it and verified the saved position and size. The public SideStore and GitHub release IPAs match SHA-256 `9823f40fedc524669c166a9e79b1a540acb476189e8ce4e7b5fecd1791c2a19a` (99,213,382 bytes). Real camera capture and physical Pencil feel still need device testing.
 
-61. 🔨 **Choose source papers for topical classification and browsing, mark recently imported papers, and show question images while selecting.**
-62. 🔨 **Reduce memory use and UI lag while preparing and classifying papers with Codex.**
-63. 🔨 **Show newly added papers across subjects in the topical picker, including notes without an imported-page marker.**
-64. 🔨 **Ask Codex to classify topical questions as easy, medium or hard relative to the specification and show the suggested difficulty.**
-65. 🔨 **Filter topical questions by easy, medium, hard or unrated difficulty.**
-66. 🔨 **Import multiple years of PaperLords papers for a selected module.**
+61. ✅ **Choose source papers for topical classification and browsing, mark recently imported papers, and show question images while selecting.**
+62. ✅ **Reduce memory use and UI lag while preparing and classifying papers with Codex.** Physical iPad memory and battery measurements remain pending.
+63. ✅ **Show newly added papers across subjects in the topical picker, including notes without an imported-page marker.**
+64. ✅ **Ask Codex to classify topical questions as easy, medium or hard relative to the specification and show the suggested difficulty.**
+65. ✅ **Filter topical questions by easy, medium, hard or unrated difficulty.**
+66. ✅ **Import multiple years of PaperLords papers for a selected module.**
 
-67. 🔨 **Provide functional Codex conversations about selected ink, the current page and the full note in a side pane.**
-68. 🔨 **Add specification-based topical catalogues for P3, P4, M3 and S2.**
-69. 🔨 **In Topical Questions, use a matching examiner report where available to identify difficult questions and show a starred marker with evidence, including when browsing the original paper without creating a topical document.**
-70. 🔨 **Open the owner’s formula sheet PDF in an overlay covering roughly 40% of the note, with a button to choose or replace the file.**
-71. 🔨 **Dismiss the formula sheet when tapping elsewhere on the note.**
+67. ✅ **Provide functional Codex conversations about selected ink, the current page and the full note in a side pane.** Signed-in use on a physical iPad remains pending.
+68. ✅ **Add specification-based topical catalogues for P3, P4, M3 and S2.**
+69. ✅ **In Topical Questions, use a matching examiner report where available to identify difficult questions and show a starred marker with evidence, including when browsing the original paper without creating a topical document.** The simulator suite verifies evidence matching. Live report search via signed-in Codex remains pending on a physical iPad.
+70. ✅ **Open the owner’s formula sheet PDF in an overlay covering roughly 40% of the note, with a button to choose or replace the file.**
+71. ✅ **Dismiss the formula sheet when tapping elsewhere on the note.**
 
-72. ✅ **Provide a Windows command to push changes, monitor GitHub builds and checks, and update the existing SideStore source without a Codex session.** Build-Inkwell.cmd uses the local GitHub CLI login, retries hosted-runner capacity failures, verifies the IPA and public source, and records failure logs. The workflows use Intel Macs to avoid the observed Apple Silicon queue. GitHub availability and quotas still apply.
+    - Released **3.1.23 (1023)** from app commit `387fdd6`. The [IPA build](https://github.com/SmartB3Con/inkwell/actions/runs/49670986740) and [iOS 16 type check and simulator suite](https://github.com/SmartB3Con/inkwell/actions/runs/49670986857) passed. The public SideStore IPA matches the GitHub release SHA-256 `61e74921b90eedc7b5c129a4f4250e1d5c72d2d444d30b3f1672ff5f0fa9e46e` (99,344,032 bytes).
+
+72. ✅ **Provide a Windows command to push changes, monitor GitHub builds and checks, and update the existing SideStore source without a Codex session.** Build-Inkwell.cmd uses the local GitHub CLI login, retries hosted-runner capacity failures, verifies the IPA and public source, and records failure logs. The IPA build and simulator checks run on Intel Macs. When the Codex engine inputs match a previously tested build, the IPA build verifies and reuses that engine. GitHub availability and quotas still apply.

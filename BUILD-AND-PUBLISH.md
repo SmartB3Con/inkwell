@@ -19,8 +19,10 @@ The initial workspace baseline is stored in .inkwell-release-state.json.
 If it is missing, run `Build-Inkwell.cmd --init-baseline` before making
 workspace edits. This records the current files without uploading them.
 
-Runner capacity failures are retried twice. The workflows use Intel macOS
-runners to avoid the observed Apple Silicon queue. Network reads are retried.
+Runner capacity failures are retried twice. The IPA build and simulator checks
+run on Intel Macs. If the native Codex sources and build settings are unchanged,
+the IPA build reuses the tested engine. Changes to the engine require a separate
+native build. Network reads are retried.
 Compile errors, billing limits, authentication errors and mismatched releases
 stop the process. Failure logs are saved under .inkwell-builds. Fix the issue
 and run the command again. Existing SideStore updates remain in place until

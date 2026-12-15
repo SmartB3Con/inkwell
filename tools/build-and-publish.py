@@ -322,11 +322,17 @@ def inspect_ipa(ipa, run, sha):
     return expected
 
 
-def public_source(config):
+def public_source(config, latest_revision=False):
     url = f"https://gist.githubusercontent.com/{config['owner']}/{config['gist']}/raw/source.json"
+    if latest_revision:
+        raw_url = gh("api", f"gists/{config['gist']}", "--jq", '.files["source.json"].raw_url')
+        if not raw_url:
+            raise Failure("The Gist is missing source.json.")
+    else:
+        raw_url = url
     for attempt in range(3):
         try:
-            request = urllib.request.Request(url + "?check=" + str(time.time_ns()),
+            request = urllib.request.Request(raw_url + "?check=" + str(time.time_ns()),
                                              headers={"Cache-Control": "no-cache"})
             with urllib.request.urlopen(request, timeout=30) as response:
                 return json.load(response), url
@@ -356,7 +362,7 @@ def version_tuple(version):
 
 def publish(ipa, version):
     config = json.loads((CHECKOUT / "tools" / "update-source.json").read_text(encoding="utf-8"))
-    listing, url = public_source(config)
+    listing, url = public_source(config, latest_revision=True)
     app = next((a for a in listing.get("apps", []) if a.get("bundleIdentifier") ==
                 "com.inkwellnotes.app.igaxcy"), None)
     if not app:
@@ -373,7 +379,8 @@ def publish(ipa, version):
         print(f"Publishing verified Inkwell {version} to the existing SideStore source.", flush=True)
         command([sys.executable, str(CHECKOUT / "tools" / "publish-update.py"), str(ipa),
                  f"Inkwell {version}"], capture=False)
-    for attempt in range(3):
+    deadline = time.monotonic() + 6 * 60
+    while True:
         listing, _ = public_source(config)
         app = next((a for a in listing.get("apps", []) if a.get("bundleIdentifier") ==
                     "com.inkwellnotes.app.igaxcy"), None)
@@ -381,8 +388,11 @@ def publish(ipa, version):
             if download_digest(app["versions"][0]["downloadURL"]) == expected:
                 print(f"SideStore source: {url}", flush=True)
                 return
-        time.sleep(5 * (attempt + 1))
-    raise Failure("Publication could not be verified. Check the source before retrying.")
+        if time.monotonic() >= deadline:
+            raise Failure("The permanent SideStore URL still serves an older listing. "
+                          "GitHub caches the source. Run the command again to recheck.")
+        print("Waiting for GitHub to refresh the public SideStore source.", flush=True)
+        time.sleep(30)
 
 
 def main():
