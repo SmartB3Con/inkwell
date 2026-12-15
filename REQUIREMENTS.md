@@ -411,3 +411,4 @@ The full list of your instructions, kept up to date as new ones come in.
 
 61. 🔨 **Choose source papers for topical classification and browsing, mark recently imported papers, and show question images while selecting.**
 62. 🔨 **Reduce memory use and UI lag while preparing and classifying papers with Codex.**
+63. 🔨 **Show newly added papers across subjects in the topical picker, including notes without an imported-page marker.**

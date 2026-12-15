@@ -11,7 +11,7 @@ struct TopicalQuestionsView: View {
     @State private var selection: [TopicalQuestion] = []
     @State private var title = ""
     @State private var search = ""
-    @State private var allSubjects = false
+    @State private var allSubjects = true
     @State private var excludedPapers: Set<UUID> = []
     @State private var answerPages = false
     @State private var creating = false
@@ -24,14 +24,14 @@ struct TopicalQuestionsView: View {
 
     private var catalog: ModuleTopicCatalog? { store.folders.first { $0.id == subject.id }?.topicCatalog }
     private var sourcePapers: [NoteMeta] {
-        store.notes.filter { (allSubjects || $0.folderID == subject.id) && $0.pages.contains { $0.kind == .imported } }
+        store.notes.filter { (allSubjects || $0.folderID == subject.id) && !$0.pages.isEmpty }
     }
 
     private var papers: [NoteMeta] {
         let query = SearchQuery(search)
         return store.notes.filter { note in
             (allSubjects || note.folderID == subject.id)
-                && note.pages.contains { $0.kind == .imported }
+                && !note.pages.isEmpty
                 && (query.isEmpty || query.nameHit(in: note) != nil)
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
@@ -104,7 +104,7 @@ struct TopicalQuestionsView: View {
                         Button("Deselect all") { excludedPapers.formUnion(papers.map(\.id)) }
                     }.disabled(indexing)
                     if papers.isEmpty {
-                        Text("No imported papers found. Import your past paper PDFs into this subject, or browse all subjects.")
+                        Text("No papers match this search. Clear the search or browse all subjects.")
                             .foregroundColor(.secondary)
                     }
                     ForEach(papers) { paper in
