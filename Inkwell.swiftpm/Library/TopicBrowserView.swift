@@ -167,6 +167,7 @@ struct TopicQuestionList: View {
     @ObservedObject var store: NoteStore
     @ObservedObject var index: TopicQuestionIndex
     let catalog: ModuleTopicCatalog
+    var allowedPaperIDs: Set<UUID>
     var topicID: String? = nil
     var needsReview = false
     @Binding var selection: [TopicalQuestion]
@@ -174,7 +175,7 @@ struct TopicQuestionList: View {
     @State private var errorMessage: String?
 
     private var questions: [TopicalQuestion] {
-        index.papers.values.filter { $0.catalog.code == catalog.code }.flatMap { $0.questions }.filter {
+        index.papers.filter { allowedPaperIDs.contains($0.key) }.values.filter { $0.catalog.code == catalog.code }.flatMap { $0.questions }.filter {
             (topicID == nil || $0.topicIDs.contains(topicID!))
                 && (!needsReview || $0.topicIDs.isEmpty || (!$0.topicsReviewed && $0.topicSource != "Codex"))
                 && (search.isEmpty || ($0.paperTitle + " " + $0.label + " " + $0.text).localizedCaseInsensitiveContains(search))
@@ -200,12 +201,15 @@ struct TopicQuestionList: View {
                             if let position = selection.firstIndex(where: { $0.id == updated.id }) { selection[position] = updated }
                         }
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .top, spacing: 12) {
+                            QuestionImagePreview(url: store.paths(for: question.noteID).pdf, question: question)
+                            VStack(alignment: .leading, spacing: 4) {
                             Text(question.label).font(.headline)
                             Text(question.paperTitle).font(.subheadline)
                             Text(catalog.topics.filter { question.topicIDs.contains($0.id) }.map { $0.name }.joined(separator: " · "))
                                 .font(.caption).foregroundColor(Theme.accent)
                             Text(question.pageLabel + " · " + question.topicSource).font(.caption2).foregroundColor(.secondary)
+                            }
                         }
                     }
                 }

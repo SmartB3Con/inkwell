@@ -12,6 +12,7 @@ struct TopicalQuestionsView: View {
     @State private var title = ""
     @State private var search = ""
     @State private var allSubjects = false
+    @State private var excludedPapers: Set<UUID> = []
     @State private var answerPages = false
     @State private var creating = false
     @State private var failure: String?
@@ -64,12 +65,12 @@ struct TopicalQuestionsView: View {
 
                 if let catalog = catalog {
                     Section {
-                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, selection: $selection) } label: {
+                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: Set(sourcePapers.map(\.id)).subtracting(excludedPapers), selection: $selection) } label: {
                             Label("All indexed questions", systemImage: "list.bullet")
                         }
                         ForEach(catalog.topics) { topic in
                             NavigationLink {
-                                TopicQuestionList(store: store, index: topicIndex, catalog: catalog, topicID: topic.id, selection: $selection)
+                                TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: Set(sourcePapers.map(\.id)).subtracting(excludedPapers), topicID: topic.id, selection: $selection)
                             } label: {
                                 HStack {
                                     Text(topic.name)
@@ -79,7 +80,7 @@ struct TopicalQuestionsView: View {
                                 }
                             }
                         }
-                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, needsReview: true, selection: $selection) } label: {
+                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: Set(sourcePapers.map(\.id)).subtracting(excludedPapers), needsReview: true, selection: $selection) } label: {
                             Label("Needs review / unclassified", systemImage: "tag")
                         }
                     } header: { Text("Browse by topic") } footer: { Text("A question with several tags appears under each topic. Adding it twice still selects it only once.") }
@@ -97,18 +98,38 @@ struct TopicalQuestionsView: View {
                 }
 
                 Section {
+                    HStack {
+                        Button("Select all") { excludedPapers.subtract(papers.map(\.id)) }
+                        Spacer()
+                        Button("Deselect all") { excludedPapers.formUnion(papers.map(\.id)) }
+                    }.disabled(indexing)
                     if papers.isEmpty {
                         Text("No imported papers found. Import your past paper PDFs into this subject, or browse all subjects.")
                             .foregroundColor(.secondary)
                     }
                     ForEach(papers) { paper in
+                        HStack {
+                        Button {
+                            if excludedPapers.contains(paper.id) { excludedPapers.remove(paper.id) }
+                            else { excludedPapers.insert(paper.id) }
+                        } label: {
+                            Image(systemName: excludedPapers.contains(paper.id) ? "circle" : "checkmark.circle.fill")
+                                .frame(width: 44, height: 44)
+                        }.buttonStyle(.borderless).disabled(indexing)
+                         .accessibilityLabel("Include \(paper.title) in topical papers")
                         NavigationLink {
                             TopicalPaperView(note: paper, url: store.paths(for: paper.id).pdf, index: topicIndex, catalog: catalog, selection: $selection)
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "doc.text").foregroundColor(Theme.accent)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(paper.title).lineLimit(2)
+                                    HStack {
+                                        Text(paper.title).lineLimit(2)
+                                        if paper.origin != nil && store.isNew(paper) {
+                                            Text("NEW").font(.caption2.bold()).foregroundColor(Theme.accent)
+                                                .padding(4).background(Theme.accent.opacity(0.1), in: Capsule())
+                                        }
+                                    }
                                     Text("\(paper.pages.count) pages").font(.caption).foregroundColor(.secondary)
                                 }
                                 Spacer()
@@ -119,8 +140,9 @@ struct TopicalQuestionsView: View {
                             }
                             .padding(.vertical, 5)
                         }
+                        }
                     }
-                } header: { Text("Past papers") }
+                } header: { Text("Past papers · \(sourcePapers.filter { !excludedPapers.contains($0.id) }.count) included") }
             }
             .searchable(text: $search, prompt: "Find a past paper")
             .navigationTitle("Topical Questions")
@@ -152,7 +174,8 @@ struct TopicalQuestionsView: View {
         showingCodexActivity = useCodex && TopicServerSettings.connection == .native
         if showingCodexActivity { NativeCodexClient.shared.prepareActivity() }
         indexStatus = "Preparing question index…"
-        let notes = sourcePapers
+        let notes = sourcePapers.filter { !excludedPapers.contains($0.id) }
+        guard !notes.isEmpty else { indexing = false; failure = "Select at least one paper first."; return }
         indexTask = Task { @MainActor in
             defer { indexing = false }
             for (number, paper) in notes.enumerated() {
@@ -311,10 +334,13 @@ private struct TopicalPaperView: View {
                             QuestionCropView(url: url, pageCount: pageCount,
                                              question: selection.first { $0.id == question.id } ?? question) { add($0) }
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .top, spacing: 12) {
+                                QuestionImagePreview(url: url, question: question)
+                                VStack(alignment: .leading, spacing: 4) {
                                 Text(question.label).font(.headline)
                                 Text(question.pageLabel).font(.caption).foregroundColor(.secondary)
                                 Text(question.topicSource).font(.caption2).foregroundColor(.secondary)
+                                }
                             }
                         }
                     }
@@ -469,3 +495,31 @@ struct QuestionCropView: View {
         }
     }
 }
+
+/// Shows the first cropped portion so diagrams are visible when selecting questions.
+struct QuestionImagePreview: View {
+    let url: URL
+    let question: TopicalQuestion
+    @State private var image: UIImage?
+    var body: some View {
+        Group {
+            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            else { ProgressView() }
+        }
+        .frame(width: 180, height: 120)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+        .clipped()
+        .task(id: question.id) {
+            let portion = question.portions.first
+            image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let portion, let page = TopicalQuestions.sourceDocument(at: url)?.page(at: portion.page) else { return nil }
+                let thumbnail = page.thumbnail(of: CGSize(width: 600, height: 850), for: .cropBox)
+                guard let cg = thumbnail.cgImage else { return thumbnail }
+                let top = max(0, min(1, portion.top)), bottom = max(top, min(1, portion.bottom))
+                let rect = CGRect(x: 0, y: CGFloat(cg.height) * CGFloat(top), width: CGFloat(cg.width), height: CGFloat(cg.height) * CGFloat(bottom - top)).integral
+                return cg.cropping(to: rect).map { UIImage(cgImage: $0) }
+            }.value
+        }
+    }
+}
+
