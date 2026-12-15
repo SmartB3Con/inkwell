@@ -421,3 +421,5 @@ The full list of your instructions, kept up to date as new ones come in.
 69. 🔨 **In Topical Questions, use a matching examiner report where available to identify difficult questions and show a starred marker with evidence, including when browsing the original paper without creating a topical document.**
 70. 🔨 **Open the owner’s formula sheet PDF in an overlay covering roughly 40% of the note, with a button to choose or replace the file.**
 71. 🔨 **Dismiss the formula sheet when tapping elsewhere on the note.**
+
+72. ✅ **Provide a Windows command to push changes, monitor GitHub builds and checks, and update the existing SideStore source without a Codex session.** Build-Inkwell.cmd uses the local GitHub CLI login, retries hosted-runner capacity failures, verifies the IPA and public source, and records failure logs. The workflows use Intel Macs to avoid the observed Apple Silicon queue. GitHub availability and quotas still apply.
