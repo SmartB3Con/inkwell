@@ -5,6 +5,7 @@ of truth. Safe changes from the workspace are copied when their baseline
 matches the release checkout. No credentials are written to disk by this tool.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -33,6 +34,26 @@ ENV["GH_PROMPT_DISABLED"] = "1"
 
 class Failure(Exception):
     pass
+
+
+@contextmanager
+def release_lock():
+    OUTPUT.mkdir(exist_ok=True)
+    with (OUTPUT / "release.lock").open("a+b") as lock:
+        if lock.seek(0, os.SEEK_END) == 0:
+            lock.write(b"0")
+            lock.flush()
+        lock.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise Failure("Another Inkwell release command is already running.") from exc
+        yield
 
 
 def command(args, cwd=CHECKOUT, capture=True, attempts=1):
@@ -417,7 +438,8 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        with release_lock():
+            main()
     except (Failure, OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         print(f"\nStopped: {exc}", file=sys.stderr)
         print("The script never force-pushes the app repository. Check the message above before retrying.",
