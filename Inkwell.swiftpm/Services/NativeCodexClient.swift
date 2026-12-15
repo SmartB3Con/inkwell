@@ -172,7 +172,6 @@ final class NativeCodexClient: ObservableObject {
 
     func classify(_ input: TopicClassifierRequest) async throws -> TopicClassification {
         guard !isClassifying else { throw TopicIndexFailure.server("Another paper is being classified. Wait for it to finish.") }
-        let items = try NativeCodexProtocol.input(for: input)
         let operation = UUID()
         activeClassification = operation
         isClassifying = true
@@ -194,6 +193,9 @@ final class NativeCodexClient: ObservableObject {
         }
         return try await withTaskCancellationHandler(operation: {
             do {
+                let preparation = Task.detached(priority: .userInitiated) { try NativeCodexProtocol.input(for: input) }
+                let items = try await withTaskCancellationHandler(operation: { try await preparation.value }, onCancel: { preparation.cancel() })
+                try Task.checkCancellation()
                 try await readAccount()
                 guard isSignedIn else { throw TopicIndexFailure.server("Sign in with ChatGPT in Classifier Settings first.") }
                 try await loadModels()

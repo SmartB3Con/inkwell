@@ -510,16 +510,25 @@ struct QuestionImagePreview: View {
         .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
         .clipped()
         .task(id: question.id) {
-            let portion = question.portions.first
-            image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                guard let portion, let page = TopicalQuestions.sourceDocument(at: url)?.page(at: portion.page) else { return nil }
-                let thumbnail = page.thumbnail(of: CGSize(width: 600, height: 850), for: .cropBox)
-                guard let cg = thumbnail.cgImage else { return thumbnail }
-                let top = max(0, min(1, portion.top)), bottom = max(top, min(1, portion.bottom))
-                let rect = CGRect(x: 0, y: CGFloat(cg.height) * CGFloat(top), width: CGFloat(cg.width), height: CGFloat(cg.height) * CGFloat(bottom - top)).integral
-                return cg.cropping(to: rect).map { UIImage(cgImage: $0) }
-            }.value
+            image = await QuestionPreviewRenderer.shared.render(url: url, portion: question.portions.first)
+
         }
     }
 }
 
+
+/// Serial rendering prevents a long list from decoding many PDFs simultaneously.
+actor QuestionPreviewRenderer {
+    static let shared = QuestionPreviewRenderer()
+    func render(url: URL, portion: QuestionPortion?) -> UIImage? {
+        guard !Task.isCancelled, let portion else { return nil }
+        return autoreleasepool {
+            guard let page = TopicalQuestions.sourceDocument(at: url)?.page(at: portion.page) else { return nil }
+            let thumbnail = page.thumbnail(of: CGSize(width: 600, height: 850), for: .cropBox)
+            guard let cg = thumbnail.cgImage else { return thumbnail }
+            let top = max(0, min(1, portion.top)), bottom = max(top, min(1, portion.bottom))
+            let rect = CGRect(x: 0, y: CGFloat(cg.height) * CGFloat(top), width: CGFloat(cg.width), height: CGFloat(cg.height) * CGFloat(bottom - top)).integral
+            return cg.cropping(to: rect).map { UIImage(cgImage: $0) }
+        }
+    }
+}

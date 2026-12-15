@@ -154,6 +154,7 @@ final class TopicQuestionIndex: ObservableObject {
         for question in questions {
             for portion in question.portions {
                 if Task.isCancelled { return [] }
+                if bytes >= 5_000_000 || result.count >= 40 { return result }
                 let data: Data? = autoreleasepool { picture(portion, in: doc)?.jpegData(compressionQuality: 0.55) }
                 guard let data = data, bytes + data.count <= 5_000_000, result.count < 40 else { continue }
                 bytes += data.count
