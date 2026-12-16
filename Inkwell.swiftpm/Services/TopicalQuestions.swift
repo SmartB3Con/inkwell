@@ -1,5 +1,6 @@
 import UIKit
 import PDFKit
+import Vision
 
 struct ExaminerFinding: Codable, Equatable {
     var url: String
@@ -14,7 +15,7 @@ struct QuestionPortion: Codable, Equatable {
     var bottom: Double = 1
 }
 
-struct TopicalQuestion: Codable, Identifiable {
+struct TopicalQuestion: Codable, Identifiable, Equatable {
     var id: String
     var noteID: UUID
     var paperTitle: String
@@ -58,6 +59,8 @@ struct TopicalQuestion: Codable, Identifiable {
 }
 
 enum TopicalQuestions {
+    static let detectionVersion = 2
+
     /// Study tools use only the original paper. Re-create imported scan pages in
     /// memory, without including later photos, written solutions or other objects.
     static func sourceDocument(at url: URL) -> PDFDocument? {
@@ -93,49 +96,103 @@ enum TopicalQuestions {
         var rect: CGRect
     }
 
-    /// Edexcel prints a total after each whole question. Use it with the matching number
-    /// in the left margin, rather than treating subparts, marks or page numbers as questions.
-    /// Other layouts and image-only papers remain available through the manual crop picker.
+    private static let questionTotal = try! NSRegularExpression(
+        pattern: #"(?i)Total\s+for\s+Question\s+(\d{1,2})\s*(?:=|is)\s*\d+\s*marks?"#)
+    private static let questionStart = try! NSRegularExpression(
+        pattern: #"(?im)^[^\S\r\n]*(?:Question[^\S\r\n]+)?(\d{1,2})(?=[\s.(]|$)(?![^\S\r\n]*\.?[^\S\r\n]*\(?continued\b)"#)
+    private static let questionCount = try! NSRegularExpression(
+        pattern: #"(?i)there\s+are\s+(\d{1,2})\s+questions\s+in\s+this\s+(?:question\s+)?paper"#)
+
+    /// Pair question numbers and totals by their positions in the paper. OCR
+    /// fills missing markers when the PDF text layer has gaps or unusable geometry.
     static func detect(in document: PDFDocument, note: NoteMeta) -> [TopicalQuestion] {
-        let total = try! NSRegularExpression(pattern: #"(?i)Total\s+for\s+Question\s+(\d{1,2})\s*(?:=|is)\s*\d+\s*marks?\)?"#)
-        let start = try! NSRegularExpression(pattern: #"(?im)^[\t ]*(?:Question[\t ]+)?(\d{1,2})(?=[\s.(]|$)"#)
         var starts: [Marker] = []
         var ends: [Marker] = []
+        func collect(_ text: String, on index: Int, boundsFor: (Range<String.Index>) -> CGRect?) {
+            let full = NSRange(text.startIndex..., in: text)
+            for (regex, isEnd) in [(questionStart, false), (questionTotal, true)] {
+                for match in regex.matches(in: text, range: full) {
+                    guard let numberRange = Range(match.range(at: 1), in: text),
+                          let number = Int(text[numberRange]), number > 0,
+                          let markerRange = Range(isEnd ? match.range : match.range(at: 1), in: text),
+                          let rect = boundsFor(markerRange), !rect.isEmpty,
+                          CGRect(x: 0, y: 0, width: 1, height: 1).intersects(rect) else { continue }
+                    let marker = Marker(number: number, page: index, rect: rect)
+                    if isEnd { ends.append(marker) }
+                    else if rect.minX < 0.30, rect.midY > 0.045, rect.midY < 0.98 { starts.append(marker) }
+                }
+            }
+        }
+
         for index in 0..<document.pageCount {
             if Task.isCancelled { return [] }
             guard let page = document.page(at: index), page.rotation % 360 == 0 else { continue }
             let text = page.string ?? ""
-            let range = NSRange(text.startIndex..<text.endIndex, in: text)
             let bounds = page.bounds(for: .cropBox)
             guard bounds.width > 0, bounds.height > 0 else { continue }
-            for (regex, isEnd) in [(start, false), (total, true)] {
-                for match in regex.matches(in: text, range: range) {
-                    guard let numberRange = Range(match.range(at: 1), in: text),
-                          let number = Int(text[numberRange]),
-                          let selection = page.selection(for: isEnd ? match.range : match.range(at: 1)) else { continue }
-                    let rect = selection.bounds(for: page)
-                    guard !rect.isEmpty, bounds.intersects(rect) else { continue }
-                    let marker = Marker(number: number, page: index, rect: rect)
-                    if isEnd { ends.append(marker) }
-                    else if rect.minX < bounds.minX + bounds.width * 0.25,
-                            rect.midY > bounds.minY + bounds.height * 0.05,
-                            rect.midY < bounds.maxY - bounds.height * 0.05 {
-                        starts.append(marker)
+            collect(text, on: index) { range in
+                guard let rect = page.selection(for: NSRange(range, in: text))?.bounds(for: page) else { return nil }
+                return CGRect(x: (rect.minX - bounds.minX) / bounds.width, y: (rect.minY - bounds.minY) / bounds.height,
+                              width: rect.width / bounds.width, height: rect.height / bounds.height)
+            }
+        }
+
+        let embedded = questions(from: starts, to: ends, document: document, note: note)
+        let expected = expectedQuestionCount(in: document)
+        if !embedded.isEmpty && embedded.count == (expected ?? Set(ends.map(\.number)).count) { return embedded }
+
+        for index in 0..<document.pageCount {
+            if Task.isCancelled { return [] }
+            autoreleasepool {
+                guard let page = document.page(at: index),
+                      let image = page.thumbnail(of: CGSize(width: 1200, height: 1600), for: .cropBox).cgImage else { return }
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = false
+                request.preferBackgroundProcessing = true
+                guard (try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])) != nil else { return }
+                for observation in request.results ?? [] {
+                    guard let line = observation.topCandidates(1).first else { continue }
+                    collect(line.string, on: index) { range in
+                        (try? line.boundingBox(for: range))?.boundingBox ?? observation.boundingBox
                     }
                 }
             }
         }
+        let supplemented = questions(from: starts, to: ends, document: document, note: note)
+        var merged = Dictionary(uniqueKeysWithValues: supplemented.map { ($0.id, $0) })
+        for question in embedded { merged[question.id] = question }
+        return merged.values.sorted {
+            $0.label.localizedStandardCompare($1.label) == .orderedAscending
+        }
+    }
+
+    static func expectedQuestionCount(in document: PDFDocument) -> Int? {
+        for index in 0..<min(2, document.pageCount) {
+            let text = document.page(at: index)?.string ?? ""
+            if let match = questionCount.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+               let range = Range(match.range(at: 1), in: text), let count = Int(text[range]), count > 0 {
+                return count
+            }
+        }
+        return nil
+    }
+
+    private static func questions(from starts: [Marker], to ends: [Marker], document: PDFDocument,
+                                  note: NoteMeta) -> [TopicalQuestion] {
         func before(_ a: Marker, _ b: Marker) -> Bool {
             a.page < b.page || (a.page == b.page && a.rect.midY > b.rect.midY)
         }
-        starts.sort(by: before)
-        ends.sort(by: before)
+        let starts = starts.sorted(by: before)
+        let ends = ends.sorted(by: before)
         var previousEnd: Marker?
         var seen = Set<Int>()
         var questions: [TopicalQuestion] = []
         for end in ends {
+            guard !seen.contains(end.number) else { continue }
+            // Even an unmatched total bounds the next question.
             defer { previousEnd = end }
-            guard !seen.contains(end.number), let beginning = starts.first(where: { candidate in
+            guard let beginning = starts.first(where: { candidate in
                 candidate.number == end.number && before(candidate, end)
                     && (previousEnd.map { before($0, candidate) } ?? true)
             }) else { continue }
@@ -148,9 +205,10 @@ enum TopicalQuestions {
     private static func question(from start: Marker, to end: Marker, document: PDFDocument, note: NoteMeta) -> TopicalQuestion {
         let portions = (start.page...end.page).compactMap { index -> QuestionPortion? in
             guard let page = document.page(at: index) else { return nil }
-            let bounds = page.bounds(for: .cropBox)
-            let top = index == start.page ? max(0, Double((bounds.maxY - start.rect.maxY - 10) / bounds.height)) : 0
-            let bottom = index == end.page ? min(1, Double((bounds.maxY - end.rect.minY + 18) / bounds.height)) : 1
+            let height = displaySize(page).height
+            guard height > 0 else { return nil }
+            let top = index == start.page ? max(0, Double(1 - start.rect.maxY - 10 / height)) : 0
+            let bottom = index == end.page ? min(1, Double(1 - end.rect.minY + 18 / height)) : 1
             return QuestionPortion(page: index, top: top, bottom: bottom)
         }
         return TopicalQuestion(id: "\(note.id)-q\(end.number)", noteID: note.id, paperTitle: note.title,

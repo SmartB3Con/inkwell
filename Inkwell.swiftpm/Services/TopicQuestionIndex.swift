@@ -12,6 +12,9 @@ struct PaperTopicIndex: Codable {
     var catalog: ModuleTopicCatalog
     var questions: [TopicalQuestion]
     var pageCount: Int
+    var detectionVersion: Int? = nil
+    var expectedQuestionCount: Int? = nil
+    var bridgeReadFingerprint: String? = nil
 }
 
 @MainActor
@@ -78,6 +81,10 @@ final class TopicQuestionIndex: ObservableObject {
             var questions: [TopicalQuestion]
             if let previous = savedIndex, !previous.questions.isEmpty, previous.fingerprint == stamp, previous.catalog.code == module.code {
                 questions = previous.questions
+                if previous.detectionVersion != TopicalQuestions.detectionVersion {
+                    let savedIDs = Set(questions.map(\.id))
+                    questions += TopicalQuestions.detect(in: doc, note: note).filter { !savedIDs.contains($0.id) }
+                }
             } else {
                 questions = TopicalQuestions.detect(in: doc, note: note)
                 if let previous = savedIndex, previous.catalog.code == module.code {
@@ -136,20 +143,45 @@ final class TopicQuestionIndex: ObservableObject {
                     questions[index].topicSource = questions[index].topicIDs.isEmpty ? "Unclassified" : "Local suggestion · needs review"
                 }
             }
-            return PaperTopicIndex(fingerprint: stamp, catalog: module, questions: questions, pageCount: doc.pageCount)
+            return PaperTopicIndex(fingerprint: stamp, catalog: module, questions: questions,
+                                   pageCount: doc.pageCount, detectionVersion: TopicalQuestions.detectionVersion,
+                                   expectedQuestionCount: TopicalQuestions.expectedQuestionCount(in: doc),
+                                   bridgeReadFingerprint: savedIndex?.bridgeReadFingerprint)
         }
         var result = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
-        if useCodex && result.questions.isEmpty {
-            progress?("Reading paper with Codex…")
-            if TopicServerSettings.connection == .bridge {
-                result.questions = try await Self.detectWithBridge(url: url, note: note, pageCount: result.pageCount)
+        try Task.checkCancellation()
+        // Retain edits made while the detached detector was reading the paper.
+        if let latest = papers[note.id], latest.fingerprint == result.fingerprint {
+            let previousQuestions = Dictionary((savedIndex?.questions ?? []).map { ($0.id, $0) },
+                                               uniquingKeysWith: { first, _ in first })
+            for question in latest.questions where previousQuestions[question.id] != question {
+                if let position = result.questions.firstIndex(where: { $0.id == question.id }) {
+                    result.questions[position] = question
+                } else {
+                    result.questions.append(question)
+                }
+            }
+        }
+        // Keep local crops and existing classifications even if the bridge fails.
+        try save(result, noteID: note.id, url: url)
+        let useBridge = TopicServerSettings.connection == .bridge
+        let needsBridgeRead = useBridge && result.bridgeReadFingerprint != result.fingerprint
+        let detectedCount = result.questions.filter { $0.id.hasPrefix("\(note.id)-q") }.count
+        let isIncomplete = result.expectedQuestionCount.map { detectedCount < $0 } ?? false
+        if useCodex && (result.questions.isEmpty || isIncomplete || needsBridgeRead) {
+            let found: [TopicalQuestion]
+            if useBridge {
+                progress?("Sending PDF to the Terminal Bridge…")
+                found = try await Self.detectWithBridge(url: url, note: note, pageCount: result.pageCount)
             } else {
-                result.questions = try await Self.detectWithImages(url: url, note: note, pageCount: result.pageCount, progress: progress)
+                progress?("Reading paper pages with Codex…")
+                found = try await Self.detectWithImages(url: url, note: note, pageCount: result.pageCount, progress: progress)
             }
-            if result.questions.isEmpty {
-                throw TopicIndexFailure.server("Codex could not find question boundaries in this paper. Check the paper pages and try again.")
+            guard !found.isEmpty else {
+                throw TopicIndexFailure.server("Codex read the paper but returned no question locations.")
             }
-            let detected = result.questions
+            let savedIDs = Set(result.questions.map(\.id))
+            let detected = found.filter { !savedIDs.contains($0.id) }
             let enrichment = Task.detached(priority: .utility) { () -> [TopicalQuestion] in
                 guard let document = TopicalQuestions.sourceDocument(at: url) else { return detected }
                 return detected.map { question in
@@ -159,7 +191,15 @@ final class TopicQuestionIndex: ObservableObject {
                     return copy
                 }
             }
-            result.questions = await withTaskCancellationHandler(operation: { await enrichment.value }, onCancel: { enrichment.cancel() })
+            let recovered = await withTaskCancellationHandler(operation: { await enrichment.value }, onCancel: { enrichment.cancel() })
+            try Task.checkCancellation()
+            if let latest = papers[note.id], latest.fingerprint == result.fingerprint { result = latest }
+            let latestIDs = Set(result.questions.map(\.id))
+            result.questions.append(contentsOf: recovered.filter { !latestIDs.contains($0.id) })
+            let numbered = result.questions.filter { $0.id.hasPrefix("\(note.id)-q") }.count
+            if useBridge && numbered >= (result.expectedQuestionCount ?? 1) {
+                result.bridgeReadFingerprint = result.fingerprint
+            }
         }
         try Task.checkCancellation()
         // Persist detection before starting Codex so completed batches survive cancellation.
@@ -200,21 +240,21 @@ final class TopicQuestionIndex: ObservableObject {
                 let rated = try response.applying(to: batch, moduleCode: result.catalog.code)
                 // Keep crop edits made while Codex was working.
                 if let latest = papers[note.id], latest.fingerprint == result.fingerprint { result = latest }
-                let sentSignatures = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0.contentSignature) })
+                let sentQuestions = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0) })
                 let byID = Dictionary(uniqueKeysWithValues: rated.map { ($0.id, $0) })
                 let assignments = Dictionary(uniqueKeysWithValues: response.assignments.map { ($0.id, $0) })
                 let pictureCounts = Dictionary(grouping: pictures, by: { $0.questionID }).mapValues { $0.count }
                 for index in result.questions.indices where ids.contains(result.questions[index].id) {
                     let id = result.questions[index].id
-                    guard let currentSignature = sentSignatures[id],
-                          currentSignature == result.questions[index].contentSignature,
+                    guard let sent = sentQuestions[id], sent == result.questions[index],
                           var question = byID[id] else { continue }
                     // If a necessary diagram could not fit the upload budget, retry it next time.
                     if question.requiresVisualContext && (pictureCounts[id] ?? 0) < question.portions.count {
                         question.topicSource = "Codex · diagram review needed"
                         question.classificationSignature = nil
                     } else if let assignment = assignments[id], !assignment.topicIDs.isEmpty,
-                              assignment.difficulty?.lowercased() != "unknown" {
+                              let difficulty = assignment.difficulty?.lowercased(),
+                              ["easy", "medium", "hard"].contains(difficulty) {
                         question.classificationSignature = question.contentSignature
                     } else {
                         question.classificationSignature = nil
@@ -240,11 +280,13 @@ final class TopicQuestionIndex: ObservableObject {
     }
 
     func update(_ question: TopicalQuestion, catalog: ModuleTopicCatalog, url: URL) async throws {
+        let stamp = Self.fingerprint(url)
         let details = try await Task.detached(priority: .userInitiated) { () throws -> (String, Int) in
             guard let doc = TopicalQuestions.sourceDocument(at: url) else { throw TopicalQuestions.Failure.missingPaper(question.paperTitle) }
             return (Self.text(question, in: doc), doc.pageCount)
         }.value
-        var result = papers[question.noteID] ?? PaperTopicIndex(fingerprint: Self.fingerprint(url), catalog: catalog, questions: [], pageCount: details.1)
+        let latest = papers[question.noteID].flatMap { $0.fingerprint == stamp ? $0 : nil }
+        var result = latest ?? PaperTopicIndex(fingerprint: stamp, catalog: catalog, questions: [], pageCount: details.1)
         var updated = question
         updated.text = details.0
         updated.contentSignature = nil
@@ -257,6 +299,9 @@ final class TopicQuestionIndex: ObservableObject {
     }
 
     private func save(_ index: PaperTopicIndex, noteID: UUID, url: URL) throws {
+        guard index.fingerprint == Self.fingerprint(url) else {
+            throw TopicIndexFailure.server("The paper changed while it was open. Reopen it and try again.")
+        }
         let data = try JSONEncoder().encode(index)
         try data.write(to: url.deletingLastPathComponent().appendingPathComponent("topics.json"), options: .atomic)
         revision += 1
@@ -309,6 +354,18 @@ final class TopicQuestionIndex: ObservableObject {
         let portions: [VisualQuestionPortion]
     }
 
+    private static func addPortion(_ item: VisualQuestionPortion, to portions: inout [Int: [QuestionPortion]]) {
+        let page = item.page - 1
+        var question = portions[item.number] ?? []
+        if let index = question.firstIndex(where: { $0.page == page }) {
+            question[index].top = min(question[index].top, item.top)
+            question[index].bottom = max(question[index].bottom, item.bottom)
+        } else {
+            question.append(QuestionPortion(page: page, top: item.top, bottom: item.bottom))
+        }
+        portions[item.number] = question
+    }
+
     private static func detectWithBridge(url: URL, note: NoteMeta, pageCount: Int) async throws -> [TopicalQuestion] {
         guard let base = URL(string: TopicServerSettings.address),
               (base.scheme == "https" || (base.scheme == "http" && base.host == "localhost")),
@@ -317,13 +374,26 @@ final class TopicQuestionIndex: ObservableObject {
         }
         guard !TopicServerSettings.token.isEmpty else { throw TopicIndexFailure.missingServer }
         let worker = Task.detached(priority: .utility) { () throws -> Data in
-            guard let document = TopicalQuestions.sourceDocument(at: url), let data = document.dataRepresentation(),
-                  data.count <= 20_000_000 else {
-                throw TopicIndexFailure.server("The PDF could not be prepared or is larger than 20 MB.")
+            let data: Data
+            if note.pages.contains(where: { $0.sourcePhotoID != nil }) {
+                guard let rendered = TopicalQuestions.sourceDocument(at: url)?.dataRepresentation() else {
+                    throw TopicalQuestions.Failure.missingPaper(note.title)
+                }
+                data = rendered
+            } else {
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard size <= 20_000_000 else {
+                    throw TopicIndexFailure.server("The Terminal Bridge accepts PDFs up to 20 MB.")
+                }
+                data = try Data(contentsOf: url, options: .mappedIfSafe)
+            }
+            guard data.count <= 20_000_000 else {
+                throw TopicIndexFailure.server("The Terminal Bridge accepts PDFs up to 20 MB.")
             }
             return data
         }
         let pdf = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+        try Task.checkCancellation()
         var request = URLRequest(url: base.appendingPathComponent("detect-pdf"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -335,8 +405,15 @@ final class TopicQuestionIndex: ObservableObject {
         let session = URLSession(configuration: config, delegate: TopicRedirectPolicy(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, data.count <= 1_000_000 else {
-            throw TopicIndexFailure.server("The terminal bridge could not detect questions in the PDF. Check that the bridge is updated and Codex is signed in.")
+        guard let http = response as? HTTPURLResponse, data.count <= 1_000_000 else {
+            throw TopicIndexFailure.invalidResponse
+        }
+        if http.statusCode == 404 {
+            throw TopicIndexFailure.server("This Terminal Bridge does not support PDF uploads. Update and restart the bridge, then retry.")
+        }
+        if http.statusCode != 200 {
+            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: String])?["error"]
+            throw TopicIndexFailure.server(message ?? "PDF upload failed with HTTP \(http.statusCode).")
         }
         let found = try JSONDecoder().decode(VisualDetectionResult.self, from: data).portions
         var portions: [Int: [QuestionPortion]] = [:]
@@ -345,7 +422,7 @@ final class TopicQuestionIndex: ObservableObject {
                   item.top.isFinite, item.bottom.isFinite, item.top >= 0, item.bottom <= 1, item.top < item.bottom else {
                 throw TopicIndexFailure.invalidResponse
             }
-            portions[item.number, default: []].append(QuestionPortion(page: item.page - 1, top: item.top, bottom: item.bottom))
+            Self.addPortion(item, to: &portions)
         }
         return portions.keys.sorted().compactMap { number in
             guard let pages = portions[number], !pages.isEmpty else { return nil }
@@ -381,7 +458,7 @@ final class TopicQuestionIndex: ObservableObject {
                 guard (1...99).contains(item.number), (start + 1...end).contains(item.page),
                       item.top.isFinite, item.bottom.isFinite, item.top >= 0, item.bottom <= 1,
                       item.top < item.bottom else { throw TopicIndexFailure.invalidResponse }
-                portions[item.number, default: []].append(QuestionPortion(page: item.page - 1, top: item.top, bottom: item.bottom))
+                Self.addPortion(item, to: &portions)
             }
         }
         return portions.keys.sorted().compactMap { number in

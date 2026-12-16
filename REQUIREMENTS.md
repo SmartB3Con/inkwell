@@ -450,3 +450,14 @@ The full list of your instructions, kept up to date as new ones come in.
 94. 🛠️ **Send the paper PDF to the terminal bridge for Codex to read from a temporary local path when question detection fails.** Compilation, bridge and device checks pending.
 95. 🔨 **Make the repository public and build the IPA on an Apple silicon runner when available.**
 96. 🔨 **Use an Intel IPA runner when Apple silicon capacity prevents acquiring a runner.** Release retries rerun failed jobs.
+
+97. 🛠️ **Recover missing M2 question boundaries with on-device OCR.** Retry older indexes while preserving saved questions and edits. iPad verification pending.
+98. ⏳ **Investigate automatic updates for the iPad app without SideStore.** TestFlight requires an Apple Developer Program account.
+
+99. 🛠️ **Send the full past-paper PDF on the Codex indexing route when Terminal Bridge is selected.** Preserve previous results and show bridge errors and retry instructions.
+
+100. 🛠️ **Allow indexing across multiple modules and show their progress in one place.** Run up to two local module jobs in parallel and queue Codex jobs. Each module has independent progress and cancellation.
+
+101. 🛠️ **Recover from empty FP1 indexes in the paper view.** Show newly detected questions and offer a Codex retry for the affected paper. iPad verification pending.
+
+102. 🛠️ **Audit question indexing for incomplete papers and edits made while indexing.** Try Codex detection for partial results, preserve newer crops, reject stale writes, and avoid duplicating worksheet pages when the model returns multiple regions on one page.

@@ -744,6 +744,31 @@ func checkTopicalQuestions() {
     check(questions[0].portions[0].bottom < questions[1].portions[0].top, "two questions sharing a page have separate crops")
     check(questions[1].portions[0].bottom == 1 && questions[1].portions[1].top == 0, "a multi-page question keeps the end and start of its continuation pages")
 
+    let scanImage = UIGraphicsImageRenderer(bounds: bounds).image { context in
+        UIColor.white.setFill()
+        context.cgContext.fill(bounds)
+        let scanFont: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 24), .foregroundColor: UIColor.black
+        ]
+        ("1. A particle moves along a straight line." as NSString)
+            .draw(at: CGPoint(x: 55, y: 120), withAttributes: scanFont)
+        ("(Total for Question 1 is 4 marks)" as NSString)
+            .draw(at: CGPoint(x: 170, y: 550), withAttributes: scanFont)
+    }
+    let scanPDF = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
+        context.beginPage()
+        scanImage.draw(in: bounds)
+    }
+    if let imageOnlyPaper = PDFDocument(data: scanPDF) {
+        check((imageOnlyPaper.page(at: 0)?.string ?? "").isEmpty, "OCR fixture has no PDF text layer")
+        let recovered = TopicalQuestions.detect(in: imageOnlyPaper, note: meta("Scanned paper"))
+        check(recovered.map(\.label) == ["Question 1"], "OCR detects an image-only question")
+        if let crop = recovered.first?.portions.first {
+            check(crop.top < 0.18 && crop.top > 0.08 && crop.bottom > 0.65 && crop.bottom < 0.78,
+                  "OCR crop uses the rendered page coordinates")
+        }
+    } else { check(false, "OCR fixture opens") }
+
     let other = meta("Paper B")
     let otherData = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
         context.beginPage()

@@ -5,57 +5,113 @@ import UIKit
 @MainActor
 private final class TopicalIndexCoordinator: ObservableObject {
     static let shared = TopicalIndexCoordinator()
-    @Published private(set) var activeSubject: UUID?
-    @Published private(set) var status = ""
-    @Published private(set) var details: String?
-    @Published private(set) var usesCodex = false
-    @Published private(set) var lastSubject: UUID?
-    private var indexes: [UUID: TopicQuestionIndex] = [:]
-    private var task: Task<Void, Never>?
+    struct Run: Identifiable {
+        let id: UUID
+        let name: String
+        let useCodex: Bool
+        var status: String
+        var details: String? = nil
+        var isActive = true
+    }
+
+    private struct Job {
+        let notes: [NoteMeta]
+        let subject: Folder
+        let store: NoteStore
+        let useCodex: Bool
+        let index: TopicQuestionIndex
+    }
+
+    private final class IndexReference {
+        weak var value: TopicQuestionIndex?
+        init(_ value: TopicQuestionIndex) { self.value = value }
+    }
+
+    @Published private(set) var runs: [UUID: Run] = [:]
+    private var indexes: [UUID: IndexReference] = [:]
+    private var pending: [Job] = []
+    private var tasks: [UUID: Task<Void, Never>] = [:]
+    private(set) var codexSubject: UUID?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var expired = false
 
     func index(for subject: UUID) -> TopicQuestionIndex {
-        if let index = indexes[subject] { return index }
-        if indexes.count >= 3, let old = indexes.keys.first(where: { $0 != activeSubject }) {
-            indexes.removeValue(forKey: old)
-        }
+        if let index = indexes[subject]?.value { return index }
+        indexes = indexes.filter { $0.value.value != nil }
         let index = TopicQuestionIndex()
-        indexes[subject] = index
+        indexes[subject] = IndexReference(index)
         return index
     }
 
-    func stop() { task?.cancel() }
+    func stop(_ id: UUID) {
+        if let task = tasks[id] {
+            runs[id]?.status = "Stopping…"
+            task.cancel()
+        } else if let position = pending.firstIndex(where: { $0.subject.id == id }) {
+            pending.remove(at: position)
+            runs[id]?.isActive = false
+            runs[id]?.status = "Removed from queue."
+            schedule()
+        }
+    }
 
     func start(notes: [NoteMeta], subject: Folder, store: NoteStore, useCodex: Bool) {
-        guard activeSubject == nil, !notes.isEmpty else { return }
-        let index = index(for: subject.id)
-        activeSubject = subject.id
-        lastSubject = subject.id
-        usesCodex = useCodex && TopicServerSettings.connection == .native
-        expired = false
+        guard runs[subject.id]?.isActive != true, !notes.isEmpty else { return }
+        runs[subject.id] = Run(id: subject.id, name: subject.name, useCodex: useCodex,
+                               status: useCodex ? "Waiting for Codex…" : "Waiting to index locally…")
+        pending.append(Job(notes: notes, subject: subject, store: store, useCodex: useCodex,
+                           index: index(for: subject.id)))
+        schedule()
+    }
+
+    private func schedule() {
+        // Keep OCR and PDF rendering within the iPad's memory budget.
+        let localLimit = 2
+        while let position = pending.firstIndex(where: { job in
+            if job.useCodex { return codexSubject == nil }
+            let localCount = tasks.count - (codexSubject == nil ? 0 : 1)
+            return localCount < localLimit
+        }) {
+            begin(pending.remove(at: position))
+        }
+    }
+
+    private func begin(_ job: Job) {
+        let (notes, subject, store, useCodex) = (job.notes, job.subject, job.store, job.useCodex)
+        let id = subject.id
+        let index = job.index
         if useCodex {
+            codexSubject = id
+            expired = false
             NativeCodexClient.shared.backgroundClassificationAllowed = true
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Classify topical papers") { [weak self] in
                 Task { @MainActor in
-                    guard let self = self else { return }
+                    guard let self, self.codexSubject == id else { return }
                     self.expired = true
-                    self.task?.cancel()
+                    self.stop(id)
                     self.endBackgroundTask()
                 }
             }
         }
-        details = nil
-        status = "Preparing question index…"
-        task = Task { @MainActor in
-            defer { activeSubject = nil; task = nil; endBackgroundTask() }
+        runs[id]?.status = "Preparing question index…"
+        tasks[id] = Task { @MainActor in
+            defer {
+                tasks[id] = nil
+                runs[id]?.isActive = false
+                if useCodex {
+                    endBackgroundTask()
+                    codexSubject = nil
+                }
+                schedule()
+            }
             var problems: [String] = []
             var empty: [String] = []
+            var incomplete: [String] = []
             var indexed = 0
             for (number, paper) in notes.enumerated() {
                 if Task.isCancelled { break }
-                if usesCodex { NativeCodexClient.shared.prepareActivity() }
-                status = "\(number + 1)/\(notes.count) · \(paper.title)"
+                if useCodex && TopicServerSettings.connection == .native { NativeCodexClient.shared.prepareActivity() }
+                runs[id]?.status = "\(number + 1)/\(notes.count) · \(paper.title)"
                 let catalog = store.folders.first { $0.id == subject.id }?.topicCatalog
                 // Publish additions even if classification stops after a saved batch.
                 defer {
@@ -70,15 +126,23 @@ private final class TopicalIndexCoordinator: ObservableObject {
                 }
                 do {
                     let result = try await index.index(note: paper, url: store.paths(for: paper.id).pdf, catalog: catalog, useCodex: useCodex) { detail in
-                        self.status = "\(number + 1)/\(notes.count) · \(paper.title) · \(detail)"
+                        self.runs[id]?.status = "\(number + 1)/\(notes.count) · \(paper.title) · \(detail)"
                     }
                     indexed += 1
                     if result.questions.isEmpty { empty.append(paper.title) }
-                } catch is CancellationError { break }
-                catch { problems.append("\(paper.title): \(error.localizedDescription)") }
+                    else if let expected = result.expectedQuestionCount {
+                        let detected = result.questions.filter { $0.id.hasPrefix("\(paper.id)-q") }.count
+                        if detected < expected {
+                            incomplete.append("\(paper.title): found \(detected) of \(expected) questions listed on the cover.")
+                        }
+                    }
+                } catch is CancellationError {
+                    if Task.isCancelled { break }
+                    problems.append("\(paper.title): Codex or the indexing service interrupted this request. Retry the paper.")
+                } catch { problems.append("\(paper.title): \(error.localizedDescription)") }
             }
             if Task.isCancelled {
-                status = expired ? "Paused by iPad after \(indexed) of \(notes.count) papers. Completed results were saved." : "Stopped after \(indexed) of \(notes.count) papers."
+                runs[id]?.status = useCodex && expired ? "Paused by iPad after \(indexed) of \(notes.count) papers. Completed results were saved." : "Stopped after \(indexed) of \(notes.count) papers."
                 return
             }
             let questionCount = notes.reduce(0) { $0 + (index.papers[$1.id]?.questions.count ?? 0) }
@@ -86,18 +150,19 @@ private final class TopicalIndexCoordinator: ObservableObject {
                 count + (index.papers[note.id]?.questions.filter { $0.hasCurrentClassification && $0.topicSource.hasPrefix("Codex") }.count ?? 0)
             }
             if useCodex {
-                status = "Codex classified \(classifiedCount) of \(questionCount) detected questions in \(indexed) of \(notes.count) papers."
+                runs[id]?.status = "Codex classified \(classifiedCount) of \(questionCount) detected questions in \(indexed) of \(notes.count) papers."
             } else {
-                status = "Detected \(questionCount) questions in \(indexed) of \(notes.count) papers."
+                runs[id]?.status = "Detected \(questionCount) questions in \(indexed) of \(notes.count) papers."
             }
             var messages: [String] = []
             if !empty.isEmpty {
-                messages.append("No questions detected in \(empty.count) paper(s): \(empty.prefix(5).joined(separator: ", ")). Image-only scans and papers with a different layout may need manual question selection.")
+                messages.append("No questions detected in \(empty.count) paper(s): \(empty.prefix(5).joined(separator: ", ")). Tap Find and classify questions with Codex to retry. Select Terminal Bridge in Classifier Settings to send the PDF.")
             }
+            if !incomplete.isEmpty { messages.append(incomplete.prefix(5).joined(separator: "\n")) }
             if !problems.isEmpty { messages.append(problems.prefix(5).joined(separator: "\n")) }
             if !messages.isEmpty {
-                details = messages.joined(separator: "\n\n")
-                status += " \(empty.count) papers had no detected questions. \(problems.count) papers failed. Tap Show indexing details."
+                runs[id]?.details = messages.joined(separator: "\n\n")
+                runs[id]?.status += " Tap Show indexing details for papers with missing questions or errors."
             }
         }
     }
@@ -127,6 +192,7 @@ struct TopicalQuestionsView: View {
     @ObservedObject private var coordinator = TopicalIndexCoordinator.shared
     @ObservedObject private var topicIndex: TopicQuestionIndex
     @State private var showPaperLords = false
+    @State private var showIndexingStatus = false
     @State private var showPaperFilter = false
 
     init(store: NoteStore, subject: Folder, onCreated: @escaping (UUID) -> Void) {
@@ -136,8 +202,8 @@ struct TopicalQuestionsView: View {
         self._topicIndex = ObservedObject(wrappedValue: TopicalIndexCoordinator.shared.index(for: subject.id))
     }
 
-    private var indexing: Bool { coordinator.activeSubject != nil }
-    private var thisIndexing: Bool { coordinator.activeSubject == subject.id }
+    private var run: TopicalIndexCoordinator.Run? { coordinator.runs[subject.id] }
+    private var indexing: Bool { run?.isActive == true }
 
     private var catalog: ModuleTopicCatalog? { store.folders.first { $0.id == subject.id }?.topicCatalog }
     private var inferredCatalog: ModuleTopicCatalog? {
@@ -188,25 +254,32 @@ struct TopicalQuestionsView: View {
                         ModuleTopicsEditor(catalog: catalog, subjectName: subject.name) { store.setTopicCatalog($0, for: subject.id) }
                     } label: { Label(catalog.map { "\($0.name) · \($0.code)" } ?? "Module & Topics", systemImage: "square.stack.3d.up") }
                     NavigationLink { TopicClassifierSettingsView() } label: { Label("Classifier Settings", systemImage: "network") }
-                    if indexing {
-                        ProgressView(thisIndexing ? coordinator.status : "Indexing another module…")
-                        if thisIndexing { Button("Stop indexing", role: .cancel) { coordinator.stop() } }
+                    Button {
+                        showIndexingStatus = true
+                    } label: {
+                        Label("Indexing Status (\(coordinator.runs.values.filter { $0.isActive }.count) active)",
+                              systemImage: "list.bullet.rectangle")
+                    }
+                    if indexing, let run {
+                        ProgressView(run.status)
+                        Button("Stop indexing", role: .cancel) { coordinator.stop(subject.id) }
                     } else {
-                        Button("Index papers locally") { startIndex(useCodex: false) }
-                        Button("Classify with Codex / discover topics") { startIndex(useCodex: true) }
-                            .disabled(!TopicClassifier.isConfigured)
-                        if coordinator.lastSubject == subject.id, !coordinator.status.isEmpty {
-                            Text(coordinator.status).font(.caption).foregroundColor(.secondary)
-                        }
-                        if coordinator.lastSubject == subject.id, let details = coordinator.details {
-                            Button("Show indexing details") { failure = details }
+                        Button("Find and classify questions with Codex") { startIndex(useCodex: true) }
+                        Button("Index without Codex") { startIndex(useCodex: false) }
+                        if let run {
+                            Text(run.status).font(.caption).foregroundColor(.secondary)
+                            if let details = run.details {
+                                Button("Show indexing details") { failure = details }
+                            }
                         }
                     }
                 } header: { Text("Module index") } footer: {
                     Text("FP1–FP3, M2 and Physics/Chemistry Units 4–6 include specification topic lists. Local matches need review. Codex uses your ChatGPT sign-in to tag question text and diagrams against all relevant topics. Results are saved for offline browsing.")
                 }
 
-                if thisIndexing && coordinator.usesCodex { CodexClassificationActivity() }
+                if coordinator.codexSubject == subject.id && TopicServerSettings.connection == .native {
+                    CodexClassificationActivity()
+                }
 
                 if let catalog = catalog {
                     Section {
@@ -274,7 +347,10 @@ struct TopicalQuestionsView: View {
                         }.buttonStyle(.borderless).disabled(indexing)
                          .accessibilityLabel("Include \(paper.title) in topical papers")
                         NavigationLink {
-                            TopicalPaperView(note: paper, url: store.paths(for: paper.id).pdf, index: topicIndex, catalog: catalog, selection: $selection)
+                            TopicalPaperView(note: paper, url: store.paths(for: paper.id).pdf, index: topicIndex,
+                                             catalog: catalog, selection: $selection, subjectID: subject.id) {
+                                startIndex(useCodex: true, paper: paper)
+                            }
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "doc.text").foregroundColor(Theme.accent)
@@ -314,9 +390,35 @@ struct TopicalQuestionsView: View {
             .safeAreaInset(edge: .bottom) { createBar }
             .disabled(creating)
             .overlay { if creating { ProgressView("Creating document…").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
-            .alert("Couldn't create document", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            .alert("Topical Questions", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(failure ?? "") }
+        }
+        .sheet(isPresented: $showIndexingStatus) {
+            NavigationStack {
+                List {
+                    let runs = coordinator.runs.values.sorted {
+                        if $0.isActive != $1.isActive { return $0.isActive }
+                        return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                    }
+                    if runs.isEmpty { Text("No indexing jobs yet.").foregroundColor(.secondary) }
+                    ForEach(runs) { run in
+                        Section {
+                            Text(run.status)
+                            if let details = run.details {
+                                Text(details).font(.footnote).foregroundColor(.secondary)
+                            }
+                            if run.isActive {
+                                Button("Stop indexing", role: .destructive) { coordinator.stop(run.id) }
+                            }
+                        } header: {
+                            Text(run.name + (run.useCodex ? " · Codex" : " · Local"))
+                        }
+                    }
+                }
+                .navigationTitle("Indexing Status")
+                .toolbar { Button("Done") { showIndexingStatus = false } }
+            }
         }
         .sheet(isPresented: $showPaperLords) {
             PaperLordsImportView(store: store, folderID: subject.id, module: catalog?.code ?? "")
@@ -329,9 +431,13 @@ struct TopicalQuestionsView: View {
         }
     }
 
-    private func startIndex(useCodex: Bool) {
+    private func startIndex(useCodex: Bool, paper: NoteMeta? = nil) {
         guard !indexing else { return }
-        let notes = sourcePapers.filter { !excludedPapers.contains($0.id) }
+        if useCodex && !TopicClassifier.isConfigured {
+            failure = "Open Classifier Settings and configure Codex. Select Terminal Bridge to send the original PDF."
+            return
+        }
+        let notes = paper.map { [$0] } ?? sourcePapers.filter { !excludedPapers.contains($0.id) }
         guard !notes.isEmpty else { failure = sourcePapers.isEmpty ? "Import a paper to index its questions." : "No papers are included. Turn off the paper filter or include a paper."; return }
         if catalog == nil, let inferred = inferredCatalog { store.setTopicCatalog(inferred, for: subject.id) }
         coordinator.start(notes: notes, subject: subject, store: store, useCodex: useCodex)
@@ -439,13 +545,31 @@ private struct TopicalPaperView: View {
     @ObservedObject var index: TopicQuestionIndex
     let catalog: ModuleTopicCatalog?
     @Binding var selection: [TopicalQuestion]
+    let subjectID: UUID
+    let retryWithCodex: () -> Void
+    @ObservedObject private var coordinator = TopicalIndexCoordinator.shared
     @State private var questions: [TopicalQuestion] = []
     @State private var reading = true
     @State private var pageCount = 0
     @State private var unavailable = false
     @State private var errorMessage: String?
 
-    private var indexedQuestions: [TopicalQuestion] { index.papers[note.id]?.questions ?? questions }
+    init(note: NoteMeta, url: URL, index: TopicQuestionIndex, catalog: ModuleTopicCatalog?,
+         selection: Binding<[TopicalQuestion]>, subjectID: UUID, retryWithCodex: @escaping () -> Void) {
+        self.note = note
+        self.url = url
+        self.index = index
+        self.catalog = catalog
+        self._selection = selection
+        self.subjectID = subjectID
+        self.retryWithCodex = retryWithCodex
+    }
+
+    private var indexedQuestions: [TopicalQuestion] {
+        let saved = index.papers[note.id]?.questions ?? []
+        let savedIDs = Set(saved.map(\.id))
+        return saved + questions.filter { !savedIDs.contains($0.id) }
+    }
 
     var body: some View {
         List {
@@ -463,8 +587,20 @@ private struct TopicalPaperView: View {
                 else if unavailable {
                     Text("This paper couldn't be opened. It may be missing or password protected.").foregroundColor(.secondary)
                 } else if indexedQuestions.isEmpty {
-                    Text("No whole-question boundaries found. Use the page and crop picker above for scans or other paper layouts.")
-                        .foregroundColor(.secondary)
+                    if let run = coordinator.runs[subjectID], run.isActive {
+                        ProgressView(run.status)
+                    } else {
+                        Text("Local indexing couldn’t find the question boundaries.")
+                            .foregroundColor(.secondary)
+                        if TopicClassifier.isConfigured {
+                            Button("Find questions with Codex", action: retryWithCodex)
+                        } else {
+                            NavigationLink("Configure Codex to find questions") { TopicClassifierSettingsView() }
+                        }
+                        if let run = coordinator.runs[subjectID], let details = run.details {
+                            Text(details).font(.footnote).foregroundColor(.secondary)
+                        }
+                    }
                 }
                 ForEach(indexedQuestions) { question in
                     HStack {
@@ -501,10 +637,12 @@ private struct TopicalPaperView: View {
             guard reading else { return }
             let sourceNote = note
             let paperURL = url
-            let result = await Task.detached(priority: .userInitiated) { () -> ([TopicalQuestion], Int) in
+            let worker = Task.detached(priority: .userInitiated) { () -> ([TopicalQuestion], Int) in
                 guard let doc = TopicalQuestions.sourceDocument(at: paperURL), !doc.isLocked else { return ([], 0) }
                 return (TopicalQuestions.detect(in: doc, note: sourceNote), doc.pageCount)
-            }.value
+            }
+            let result = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+            guard !Task.isCancelled else { return }
             questions = result.0
             pageCount = result.1
             unavailable = pageCount == 0

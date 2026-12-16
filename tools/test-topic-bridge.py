@@ -1,4 +1,5 @@
 """Protocol tests only: no Codex account, inference, or external network requests."""
+import base64
 import copy
 import http.client
 import importlib.util
@@ -37,13 +38,13 @@ class BridgeTests(unittest.TestCase):
         cls.server.server_close()
         cls.thread.join(timeout=2)
 
-    def request(self, body=REQUEST, token='protocol-test-token', length=None):
+    def request(self, body=REQUEST, token='protocol-test-token', length=None, path='/classify'):
         connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
         data = json.dumps(body).encode()
         headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}
         if length is not None:
             headers['Content-Length'] = str(length)
-        connection.request('POST', '/classify', body=data, headers=headers)
+        connection.request('POST', path, body=data, headers=headers)
         response = connection.getresponse()
         result = response.status, json.loads(response.read())
         connection.close()
@@ -53,6 +54,26 @@ class BridgeTests(unittest.TestCase):
         for value in ({}, {"pdf": "bm90IHBkZg==", "pageCount": 1}, {"pdf": "JVBERi0=", "pageCount": 0}):
             with self.assertRaises(ValueError):
                 bridge.detect_pdf(value)
+
+    def test_full_pdf_reaches_codex_as_a_temporary_file(self):
+        pdf = b"%PDF-1.7\nexample"
+        body = {"pdf": base64.b64encode(pdf).decode(), "pageCount": 2}
+        result = {"portions": [{"number": 1, "page": 2, "top": 0.1, "bottom": 0.9}]}
+        sent_paths = []
+
+        def run(command, *, cwd, input, **kwargs):
+            paper = cwd / "paper.pdf"
+            sent_paths.append(paper)
+            self.assertEqual(paper.read_bytes(), pdf)
+            self.assertIn(str(paper), input)
+            output = Path(command[command.index("--output-last-message") + 1])
+            output.write_text(json.dumps(result), encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(bridge.subprocess, "run", side_effect=run):
+            self.assertEqual(self.request(body, path="/detect-pdf"), (200, result))
+        self.assertEqual(len(sent_paths), 1)
+        self.assertFalse(sent_paths[0].exists())
 
     def test_multiple_topics_survive(self):
         self.assertEqual(bridge.validate_result(RESULT, REQUEST)['assignments'][0]['topicIDs'], ['mass', 'statics'])
