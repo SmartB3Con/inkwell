@@ -34,7 +34,6 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInte
     private let searchLayer = CAShapeLayer()
     private let searchCurrentLayer = CAShapeLayer()
     private let separator = CALayer()
-    private var examinerStars: [(UILabel, Double)] = []
     private static let noActions: [String: CAAction] = [
         "path": NSNull(), "frame": NSNull(), "bounds": NSNull(), "position": NSNull(), "hidden": NSNull()
     ]
@@ -64,16 +63,6 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInte
         separator.actions = Self.noActions
         separator.backgroundColor = UIColor(white: 0.78, alpha: 1).cgColor
         layer.addSublayer(separator)
-        for (label, position) in session.examinerQuestions(on: pageID) {
-            let star = UILabel()
-            star.text = "★"
-            star.textColor = .systemOrange
-            star.font = .systemFont(ofSize: 20, weight: .bold)
-            star.accessibilityLabel = "Examiner report identified \(label) as difficult"
-            star.isAccessibilityElement = true
-            content.addSubview(star)
-            examinerStars.append((star, position))
-        }
         ink.delegate = session
         ink.passthrough = { [weak self] point in
             self?.objectContains(point) ?? false
@@ -105,11 +94,6 @@ final class PageOverlayView: UIView, UIGestureRecognizerDelegate, UIEditMenuInte
         }
         objectsLayer.frame = content.bounds
         ink.frame = content.bounds
-        for (star, position) in examinerStars {
-            star.frame = CGRect(x: max(0, pageSize.width - 30), y: max(0, min(pageSize.height - 24, pageSize.height * CGFloat(position))), width: 24, height: 24)
-            content.bringSubviewToFront(star)
-        }
-
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         searchLayer.frame = content.bounds

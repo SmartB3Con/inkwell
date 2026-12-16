@@ -519,20 +519,13 @@ final class NoteSession: NSObject, ObservableObject, PDFPageOverlayViewProvider,
         syncZoom()
     }
 
-    private lazy var verifiedExaminerQuestions: [TopicalQuestion] = {
+    /// Codex difficulty ratings for the page currently shown in the editor.
+    func hardQuestions(on page: Int) -> [TopicalQuestion] {
         let file = paths.dir.appendingPathComponent("topics.json")
         guard let data = try? Data(contentsOf: file),
               let index = try? JSONDecoder().decode(PaperTopicIndex.self, from: data),
               index.fingerprint == TopicQuestionIndex.fingerprint(paths.pdf) else { return [] }
-        return index.questions.filter { $0.examinerEvidence != nil }
-    }()
-
-    func examinerQuestions(on pageID: UUID) -> [(String, Double)] {
-        guard let page = meta.pages.firstIndex(where: { $0.id == pageID }) else { return [] }
-        return verifiedExaminerQuestions.compactMap { question in
-            guard let portion = question.portions.first(where: { $0.page == page }) else { return nil }
-            return (question.label, portion.top)
-        }
+        return index.questions.filter { $0.difficulty == "hard" && $0.portions.contains { $0.page == page } }
     }
 
     // MARK: PDFPageOverlayViewProvider

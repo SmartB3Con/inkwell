@@ -10,6 +10,8 @@ struct EditorNavBar: View {
     @Binding var showPages: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showInfo = false
+    @State private var hardQuestions: [TopicalQuestion] = []
+    @State private var showHardQuestions = false
 
     let close: () -> Void
     let onRename: () -> Void
@@ -37,6 +39,13 @@ struct EditorNavBar: View {
         .background(Theme.surface)
         .overlay(alignment: .bottom) { Theme.border.frame(height: 1) }
         .tint(Theme.accent)
+        .onAppear { refreshHardQuestions() }
+        .onChange(of: chrome.currentPageIndex) { _ in refreshHardQuestions() }
+        .onReceive(NotificationCenter.default.publisher(for: .topicIndexDidChange)) { _ in refreshHardQuestions() }
+    }
+
+    private func refreshHardQuestions() {
+        hardQuestions = session.hardQuestions(on: chrome.currentPageIndex)
     }
 
     private var navigationRow: some View {
@@ -69,6 +78,30 @@ struct EditorNavBar: View {
 
             Spacer(minLength: 8)
             titleButton
+            if !hardQuestions.isEmpty {
+                Button { showHardQuestions = true } label: {
+                    Image(systemName: "star.fill")
+                        .foregroundColor(.orange)
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Hard questions on this page")
+                .popover(isPresented: $showHardQuestions) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Hard questions", systemImage: "star.fill")
+                            .font(.headline).foregroundColor(.orange)
+                        ForEach(hardQuestions) { question in
+                            Text(question.label + " - Codex rated hard")
+                            if let evidence = question.examinerEvidence,
+                               let url = URL(string: evidence.url) {
+                                Link("Examiner report, page " + String(evidence.reportPage), destination: url)
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                    .padding()
+                }
+            }
             NoteTagButton(session: session)
             barButton(session.meta.completed == nil ? "checkmark.circle" : "checkmark.circle.fill",
                       active: session.meta.completed != nil,

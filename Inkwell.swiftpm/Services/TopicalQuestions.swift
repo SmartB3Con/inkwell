@@ -22,12 +22,34 @@ struct TopicalQuestion: Codable, Identifiable {
     var portions: [QuestionPortion]
     var text: String = ""
     var difficulty: String? = nil
+    /// Content fingerprints allow Codex results to survive interrupted indexing.
+    var contentSignature: String? = nil
+    var classificationSignature: String? = nil
     /// Verified against the report PDF before being saved.
     var examinerEvidence: ExaminerFinding? = nil
     var topicIDs: [String] = []
     /// A person's corrections must survive rerunning automatic classification.
     var topicsReviewed: Bool = false
     var topicSource: String = "Unclassified"
+
+    /// Visual cues and short OCR text warrant sending the cropped question image.
+    var requiresVisualContext: Bool {
+        let lower = text.lowercased()
+        let cues = ["diagram", "figure", "fig.", "graph", "circuit", "shown", "illustrat",
+                    "structure", "spectrum", "spectra", "apparatus", "table", "sketch",
+                    "curve", "displayed", "below", "above", "labelled", "labeled"]
+        return lower.trimmingCharacters(in: .whitespacesAndNewlines).count < 160
+            || cues.contains(where: { lower.contains($0) })
+    }
+
+    var hasCurrentClassification: Bool {
+        guard let contentSignature = contentSignature else { return false }
+        return classificationSignature == contentSignature
+    }
+
+    func matchesAllTopics(_ required: Set<String>) -> Bool {
+        required.isSubset(of: Set(topicIDs))
+    }
 
     var pageLabel: String {
         guard let first = portions.first, let last = portions.last else { return "" }
@@ -152,7 +174,7 @@ enum TopicalQuestions {
 
     /// Draw the original PDF only, leaving answers written in Inkwell out of the new worksheet.
     /// Each portion gets its own A4 page, preserving diagrams and the paper's answer space.
-    static func pdf(questions: [TopicalQuestion], sources: [UUID: URL], title: String, answerPages: Bool) throws -> Data {
+    static func pdf(questions: [TopicalQuestion], sources: [UUID: URL], title: String) throws -> Data {
         guard !questions.isEmpty else { throw Failure.invalidSelection }
         var documents: [UUID: PDFDocument] = [:]
         // Validate everything before starting: never silently produce a partial worksheet.
@@ -200,12 +222,7 @@ enum TopicalQuestions {
                     cg.drawPDFPage(ref)
                     cg.restoreGState()
                 }
-                if answerPages {
-                    context.beginPage()
-                    ("\(number + 1). \(question.label) — working space" as NSString).draw(at: CGPoint(x: 36, y: 24), withAttributes: [
-                        .font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.darkGray
-                    ])
-                }
+
             }
         }
     }

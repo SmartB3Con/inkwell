@@ -1,6 +1,11 @@
 import SwiftUI
 import PDFKit
 import Vision
+import CryptoKit
+
+extension Notification.Name {
+    static let topicIndexDidChange = Notification.Name("Inkwell.topicIndexDidChange")
+}
 
 struct PaperTopicIndex: Codable {
     var fingerprint: String
@@ -36,80 +41,173 @@ final class TopicQuestionIndex: ObservableObject {
         return "\(values?.fileSize ?? -1):\(values?.contentModificationDate?.timeIntervalSince1970 ?? -1)"
     }
 
-    func index(note: NoteMeta, url: URL, catalog: ModuleTopicCatalog?, useCodex: Bool) async throws -> PaperTopicIndex {
-        let previous = papers[note.id]
+    func index(note: NoteMeta, url: URL, catalog: ModuleTopicCatalog?, useCodex: Bool,
+               progress: ((String) -> Void)? = nil) async throws -> PaperTopicIndex {
         let savedURL = url.deletingLastPathComponent().appendingPathComponent("topics.json")
-        if previous == nil, FileManager.default.fileExists(atPath: savedURL.path),
-           (try? JSONDecoder().decode(PaperTopicIndex.self, from: Data(contentsOf: savedURL))) == nil {
-            throw TopicIndexFailure.server("Couldn't read this paper's saved question tags. The index was kept for recovery instead of being replaced.")
+        var previous = papers[note.id]
+        if previous == nil, FileManager.default.fileExists(atPath: savedURL.path) {
+            guard let data = try? Data(contentsOf: savedURL),
+                  let saved = try? JSONDecoder().decode(PaperTopicIndex.self, from: data) else {
+                throw TopicIndexFailure.server("Couldn't read this paper's saved question tags. The index was kept for recovery instead of being replaced.")
+            }
+            previous = saved
         }
+        let savedIndex = previous
         let worker = Task.detached(priority: .userInitiated) { () throws -> PaperTopicIndex in
             guard let doc = TopicalQuestions.sourceDocument(at: url), !doc.isLocked else { throw TopicalQuestions.Failure.missingPaper(note.title) }
             let stamp = Self.fingerprint(url)
             let header = (0..<min(2, doc.pageCount)).compactMap { doc.page(at: $0)?.string }.joined(separator: "\n")
             let found = PastPaperSorter.module(in: header)
-            let module: ModuleTopicCatalog
+                ?? PastPaperSorter.module(in: note.title)
+                ?? note.origin.flatMap { PastPaperSorter.module(in: $0.fileName) }
+            var module: ModuleTopicCatalog
+            if let catalog = catalog, let found = found, found.code != catalog.code {
+                throw TopicIndexFailure.server("This paper appears to be \(found.code), but this module is set to \(catalog.code).")
+            }
             if let catalog = catalog, found == nil || found?.code == catalog.code {
                 module = catalog.topics.isEmpty ? (SpecificationTopics.catalog(code: catalog.code) ?? catalog) : catalog
             }
             else if let found = found { module = .initial(code: found.code, name: "\(found.course) \(found.unit)") }
             else { throw TopicIndexFailure.server("Choose the module for \(note.title) in Module & Topics, then index it again.") }
+            // Recover appended topics from a partially saved paper after an app restart.
+            if let saved = savedIndex?.catalog, saved.code == module.code,
+               saved.syllabusURL == module.syllabusURL, saved.topics.count > module.topics.count,
+               zip(module.topics, saved.topics).allSatisfy({ $0.0.id == $0.1.id && $0.0.name == $0.1.name }) {
+                module = saved
+            }
             var questions: [TopicalQuestion]
-            if let previous = previous, previous.fingerprint == stamp, previous.catalog.code == module.code {
+            if let previous = savedIndex, !previous.questions.isEmpty, previous.fingerprint == stamp, previous.catalog.code == module.code {
                 questions = previous.questions
-            } else { questions = TopicalQuestions.detect(in: doc, note: note) }
+            } else {
+                questions = TopicalQuestions.detect(in: doc, note: note)
+                if let previous = savedIndex, previous.catalog.code == module.code {
+                    for index in questions.indices {
+                        guard let old = previous.questions.first(where: { $0.id == questions[index].id }), old.topicsReviewed else { continue }
+                        questions[index].topicIDs = old.topicIDs
+                        questions[index].topicsReviewed = true
+                        questions[index].topicSource = old.topicSource
+                    }
+                    if previous.pageCount == doc.pageCount {
+                        let detectedIDs = Set(questions.map(\.id))
+                        questions.append(contentsOf: previous.questions.filter { question in
+                            !question.id.hasPrefix("\(note.id)-q") && !detectedIDs.contains(question.id)
+                                && !question.portions.isEmpty && question.portions.allSatisfy {
+                                    $0.page >= 0 && $0.page < doc.pageCount && $0.top >= 0 && $0.bottom <= 1 && $0.top < $0.bottom
+                                }
+                        }.map { question in
+                            var copy = question
+                            copy.examinerEvidence = nil
+                            return copy
+                        })
+                    }
+                }
+            }
+            let previousByID = Dictionary((savedIndex?.questions ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let samePDF = savedIndex?.fingerprint == stamp
             for index in questions.indices {
                 try Task.checkCancellation()
-                if questions[index].text.isEmpty { questions[index].text = Self.text(questions[index], in: doc) }
-                if !questions[index].topicsReviewed && questions[index].topicSource != "Codex" {
+                let old = previousByID[questions[index].id]
+                if !samePDF || questions[index].text.isEmpty {
+                    questions[index].text = Self.text(questions[index], in: doc)
+                }
+                if !samePDF || questions[index].contentSignature == nil {
+                    questions[index].contentSignature = Self.signature(questions[index], document: doc)
+                }
+                if !samePDF, let old, old.classificationSignature != questions[index].contentSignature {
+                    questions[index].classificationSignature = nil
+                    questions[index].difficulty = nil
+                    questions[index].examinerEvidence = nil
+                    if !questions[index].topicsReviewed {
+                        questions[index].topicIDs = []
+                        questions[index].topicSource = "Unclassified"
+                    }
+                }
+                if let old, let signature = questions[index].contentSignature,
+                   old.classificationSignature == signature {
+                    questions[index].classificationSignature = signature
+                    questions[index].topicIDs = old.topicIDs
+                    questions[index].topicSource = old.topicSource
+                    questions[index].difficulty = old.difficulty
+                    questions[index].topicsReviewed = old.topicsReviewed
+                    if samePDF { questions[index].examinerEvidence = old.examinerEvidence }
+                }
+                if !questions[index].topicsReviewed && !questions[index].topicSource.hasPrefix("Codex") {
                     questions[index].topicIDs = module.suggestions(for: questions[index].text)
-                    questions[index].topicSource = questions[index].topicIDs.isEmpty ? "Unclassified" : "Local suggestion Â· needs review"
+                    questions[index].topicSource = questions[index].topicIDs.isEmpty ? "Unclassified" : "Local suggestion · needs review"
                 }
             }
             return PaperTopicIndex(fingerprint: stamp, catalog: module, questions: questions, pageCount: doc.pageCount)
         }
         var result = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+        try Task.checkCancellation()
+        // Persist detection before starting Codex so completed batches survive cancellation.
+        try save(result, noteID: note.id, url: url)
         if useCodex && !result.questions.isEmpty {
-            let snapshot = result
-            let imageWorker = Task.detached(priority: .userInitiated) { Self.pictures(snapshot.questions, url: url) }
-            let pictures = await withTaskCancellationHandler(operation: { await imageWorker.value }, onCancel: { imageWorker.cancel() })
-            try Task.checkCancellation()
-            var input = TopicClassifierRequest(catalog: result.catalog, paperTitle: note.title,
-                questions: result.questions.map { .init(id: $0.id, label: $0.label, text: String($0.text.prefix(12_000))) }, pictures: pictures)
-            input.specificationExcerpt = try await SpecificationTopics.excerpt(for: result.catalog)
+            let pending = result.questions.filter {
+                !$0.hasCurrentClassification
+            }.map { $0.id }
+            guard !pending.isEmpty else { return result }
+            let specification = try await SpecificationTopics.excerpt(for: result.catalog)
             var report: ExaminerReportLookup.Verified?
             if TopicServerSettings.connection == .native,
                let identity = await ExaminerReportLookup.identity(code: result.catalog.code, paper: url, title: note.title) {
                 report = await ExaminerReportLookup.find(identity)
             }
             try Task.checkCancellation()
-            if let report { input.examinerReport = .init(sourceURL: report.url.absoluteString, pages: report.pages) }
-            var response = try await TopicClassifier.classify(input)
-            if result.catalog.topics.isEmpty {
-                for index in response.assignments.indices { response.assignments[index].needsReview = true }
-            }
-            result.questions = try response.applying(to: result.questions, moduleCode: result.catalog.code)
-            if let report {
-                for assignment in response.assignments {
-                    guard let excerpt = assignment.examinerExcerpt, !excerpt.isEmpty,
-                          let index = result.questions.firstIndex(where: { $0.id == assignment.id }) else { continue }
-                    let question = result.questions[index]
-                    for (page, text) in report.pages.enumerated() {
-                        if ExaminerReportEvidence.validate(url: report.url, reportText: report.pages.joined(separator: "\n"),
+            let batchSize = 8
+            for offset in stride(from: 0, to: pending.count, by: batchSize) {
+                try Task.checkCancellation()
+                let ids = Set(pending[offset..<min(offset + batchSize, pending.count)])
+                let batch = result.questions.filter { ids.contains($0.id) }
+                progress?("Classifying questions \(offset + 1)-\(min(offset + batchSize, pending.count)) of \(pending.count)")
+                let pictures: [TopicClassifierRequest.Picture]
+                if batch.contains(where: { $0.requiresVisualContext }) {
+                    let imageWorker = Task.detached(priority: .utility) { Self.pictures(batch, url: url) }
+                    pictures = await withTaskCancellationHandler(operation: { await imageWorker.value }, onCancel: { imageWorker.cancel() })
+                } else { pictures = [] }
+                try Task.checkCancellation()
+                var input = TopicClassifierRequest(catalog: result.catalog, paperTitle: note.title,
+                    questions: batch.map { .init(id: $0.id, label: $0.label, text: String($0.text.prefix(12_000))) }, pictures: pictures)
+                input.specificationExcerpt = specification
+                if let report { input.examinerReport = .init(sourceURL: report.url.absoluteString, pages: report.pages) }
+                let classified = try await TopicClassifier.classify(input)
+                var response = try classified.preservingCatalog(result.catalog)
+                if result.catalog.topics.isEmpty {
+                    for index in response.assignments.indices { response.assignments[index].needsReview = true }
+                }
+                let rated = try response.applying(to: batch, moduleCode: result.catalog.code)
+                // Keep crop edits made while Codex was working.
+                if let latest = papers[note.id], latest.fingerprint == result.fingerprint { result = latest }
+                let sentSignatures = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0.contentSignature) })
+                let byID = Dictionary(uniqueKeysWithValues: rated.map { ($0.id, $0) })
+                let assignments = Dictionary(uniqueKeysWithValues: response.assignments.map { ($0.id, $0) })
+                let pictureCounts = Dictionary(grouping: pictures, by: { $0.questionID }).mapValues { $0.count }
+                for index in result.questions.indices where ids.contains(result.questions[index].id) {
+                    let id = result.questions[index].id
+                    guard let currentSignature = sentSignatures[id],
+                          currentSignature == result.questions[index].contentSignature,
+                          var question = byID[id] else { continue }
+                    // If a necessary diagram could not fit the upload budget, retry it next time.
+                    if question.requiresVisualContext && (pictureCounts[id] ?? 0) < question.portions.count {
+                        question.topicSource = "Codex · diagram review needed"
+                        question.classificationSignature = nil
+                    } else {
+                        question.classificationSignature = question.contentSignature
+                    }
+                    if let report, let excerpt = assignments[id]?.examinerExcerpt, !excerpt.isEmpty {
+                        let fullText = report.pages.joined(separator: "\n")
+                        if ExaminerReportEvidence.validate(url: report.url, reportText: fullText,
                             identity: report.identity, question: question.label, excerpt: excerpt),
-                            text.localizedCaseInsensitiveContains(excerpt) {
-                            result.questions[index].examinerEvidence = ExaminerFinding(url: report.url.absoluteString, excerpt: excerpt, reportPage: page + 1)
-                            break
+                           let page = report.pages.firstIndex(where: { $0.localizedCaseInsensitiveContains(excerpt) }) {
+                            question.examinerEvidence = ExaminerFinding(url: report.url.absoluteString, excerpt: excerpt, reportPage: page + 1)
                         }
                     }
+                    result.questions[index] = question
                 }
+                result.catalog = response.catalog
+                try Task.checkCancellation()
+                try save(result, noteID: note.id, url: url)
             }
-            // Stable IDs from the supplied catalog are required so corrections stay meaningful.
-            if !result.catalog.topics.isEmpty && (result.catalog.topics.map({ $0.id + "|" + $0.name }) != response.catalog.topics.map({ $0.id + "|" + $0.name }) || result.catalog.syllabusURL != response.catalog.syllabusURL) {
-                throw TopicIndexFailure.invalidResponse
-            }
-            // Keep supplied scope/provenance. The model returns tags, not a replacement syllabus.
-            if result.catalog.topics.isEmpty { result.catalog = response.catalog }
         }
         try Task.checkCancellation()
         try save(result, noteID: note.id, url: url)
@@ -124,6 +222,10 @@ final class TopicQuestionIndex: ObservableObject {
         var result = papers[question.noteID] ?? PaperTopicIndex(fingerprint: Self.fingerprint(url), catalog: catalog, questions: [], pageCount: details.1)
         var updated = question
         updated.text = details.0
+        updated.contentSignature = nil
+        updated.classificationSignature = nil
+        updated.difficulty = nil
+        updated.examinerEvidence = nil
         if let index = result.questions.firstIndex(where: { $0.id == question.id }) { result.questions[index] = updated }
         else { result.questions.append(updated) }
         try save(result, noteID: question.noteID, url: url)
@@ -134,6 +236,7 @@ final class TopicQuestionIndex: ObservableObject {
         try data.write(to: url.deletingLastPathComponent().appendingPathComponent("topics.json"), options: .atomic)
         revision += 1
         papers[noteID] = index
+        NotificationCenter.default.post(name: .topicIndexDidChange, object: noteID)
     }
 
     nonisolated private static func text(_ question: TopicalQuestion, in document: PDFDocument) -> String {
@@ -157,10 +260,11 @@ final class TopicQuestionIndex: ObservableObject {
         }.joined(separator: "\n")
     }
 
-    nonisolated private static func picture(_ portion: QuestionPortion, in document: PDFDocument) -> UIImage? {
+    nonisolated private static func picture(_ portion: QuestionPortion, in document: PDFDocument,
+                                           size limit: CGSize = CGSize(width: 850, height: 1200)) -> UIImage? {
         guard portion.top >= 0, portion.bottom <= 1, portion.bottom > portion.top,
               let page = document.page(at: portion.page) else { return nil }
-        let image = page.thumbnail(of: CGSize(width: 850, height: 1200), for: .cropBox)
+        let image = page.thumbnail(of: limit, for: .cropBox)
         let size = CGSize(width: image.size.width, height: max(1, image.size.height * (portion.bottom - portion.top)))
         let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
@@ -169,11 +273,34 @@ final class TopicQuestionIndex: ObservableObject {
         }
     }
 
+    nonisolated private static func signature(_ question: TopicalQuestion, document: PDFDocument) -> String? {
+        struct Content: Encodable {
+            let version: Int
+            let text: String
+            let portions: [QuestionPortion]
+            let images: [String]
+        }
+        var images: [String] = []
+        // Hash every crop at low resolution so changed diagrams invalidate a
+        // rating even when the question text does not explicitly mention a figure.
+        for portion in question.portions {
+            if Task.isCancelled { return nil }
+            guard let image = picture(portion, in: document, size: CGSize(width: 240, height: 340)),
+                  let data = image.jpegData(compressionQuality: 0.3) else { return nil }
+            images.append(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(Content(version: 1, text: question.text,
+            portions: question.portions, images: images)) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     nonisolated private static func pictures(_ questions: [TopicalQuestion], url: URL) -> [TopicClassifierRequest.Picture] {
         guard let doc = TopicalQuestions.sourceDocument(at: url) else { return [] }
         var result: [TopicClassifierRequest.Picture] = []
         var bytes = 0
-        for question in questions {
+        for question in questions where question.requiresVisualContext {
             for portion in question.portions {
                 if Task.isCancelled { return [] }
                 if bytes >= 5_000_000 || result.count >= 40 { return result }

@@ -58,6 +58,39 @@ struct TopicClassification: Codable {
     var catalog: ModuleTopicCatalog
     var assignments: [Assignment]
 
+    /// Keep the original catalogue metadata and accept only appended concepts.
+    func preservingCatalog(_ original: ModuleTopicCatalog) throws -> TopicClassification {
+        guard catalog.code.uppercased() == original.code.uppercased() else { throw TopicIndexFailure.invalidResponse }
+        if original.topics.isEmpty { return self }
+        guard catalog.syllabusURL == original.syllabusURL, catalog.topics.count >= original.topics.count,
+              zip(original.topics, catalog.topics).allSatisfy({ $0.0.id == $0.1.id && $0.0.name == $0.1.name }) else {
+            throw TopicIndexFailure.invalidResponse
+        }
+        let additions = Array(catalog.topics.dropFirst(original.topics.count))
+        func normalized(_ name: String) -> String {
+            name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let validID = try NSRegularExpression(pattern: #"^[a-z0-9]+(?:-[a-z0-9]+)*$"#)
+        var names = Set(original.topics.map { normalized($0.name) })
+        for topic in additions {
+            guard validID.firstMatch(in: topic.id, range: NSRange(topic.id.startIndex..., in: topic.id)) != nil,
+                  !normalized(topic.name).isEmpty, names.insert(normalized(topic.name)).inserted else {
+                throw TopicIndexFailure.invalidResponse
+            }
+        }
+        var result = self
+        result.catalog = original
+        result.catalog.topics += additions.map {
+            var topic = $0
+            topic.scope = "Codex suggestion based on the specification and paper · needs review"
+            topic.specificationReference = nil
+            return topic
+        }
+        _ = try result.catalog.validated()
+        return result
+    }
+
     func applying(to questions: [TopicalQuestion], moduleCode: String) throws -> [TopicalQuestion] {
         _ = try catalog.validated()
         let validTopics = Set(catalog.topics.map { $0.id })
@@ -69,10 +102,11 @@ struct TopicClassification: Codable {
                   && Set($0.topicIDs).count == $0.topicIDs.count }) else { throw TopicIndexFailure.invalidResponse }
         let byID = Dictionary(uniqueKeysWithValues: assignments.map { ($0.id, $0) })
         return questions.map { question in
-            guard !question.topicsReviewed, let assignment = byID[question.id] else { return question }
+            guard let assignment = byID[question.id] else { return question }
             var updated = question
-            updated.topicIDs = assignment.topicIDs
             if let level = assignment.difficulty?.lowercased(), ["easy", "medium", "hard"].contains(level) { updated.difficulty = level }
+            guard !question.topicsReviewed else { return updated }
+            updated.topicIDs = assignment.topicIDs
             updated.topicSource = assignment.needsReview || assignment.topicIDs.isEmpty ? "Codex · needs review" : "Codex"
             return updated
         }

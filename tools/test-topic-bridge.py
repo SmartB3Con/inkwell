@@ -65,6 +65,18 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.validate_result(result, REQUEST)
 
+    def test_new_topics_can_be_added_and_assigned(self):
+        result = copy.deepcopy(RESULT)
+        result["catalog"]["topics"].append({"id": "equilibrium", "name": "Equilibrium", "keywords": []})
+        result["assignments"][0]["topicIDs"].append("equilibrium")
+        self.assertEqual(bridge.validate_result(result, REQUEST), result)
+
+    def test_renamed_catalog_topic_is_rejected(self):
+        result = copy.deepcopy(RESULT)
+        result["catalog"]["topics"][0]["name"] = "Changed"
+        with self.assertRaises(ValueError):
+            bridge.validate_result(result, REQUEST)
+
     def test_changed_catalog_ids_are_rejected(self):
         result = copy.deepcopy(RESULT)
         result['catalog']['topics'].reverse()

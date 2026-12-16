@@ -1,5 +1,104 @@
 import SwiftUI
 import PDFKit
+import UIKit
+
+@MainActor
+private final class TopicalIndexCoordinator: ObservableObject {
+    static let shared = TopicalIndexCoordinator()
+    @Published private(set) var activeSubject: UUID?
+    @Published private(set) var status = ""
+    @Published private(set) var details: String?
+    @Published private(set) var usesCodex = false
+    @Published private(set) var lastSubject: UUID?
+    private var indexes: [UUID: TopicQuestionIndex] = [:]
+    private var task: Task<Void, Never>?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var expired = false
+
+    func index(for subject: UUID) -> TopicQuestionIndex {
+        if let index = indexes[subject] { return index }
+        if indexes.count >= 3, let old = indexes.keys.first(where: { $0 != activeSubject }) {
+            indexes.removeValue(forKey: old)
+        }
+        let index = TopicQuestionIndex()
+        indexes[subject] = index
+        return index
+    }
+
+    func stop() { task?.cancel() }
+
+    func start(notes: [NoteMeta], subject: Folder, store: NoteStore, useCodex: Bool) {
+        guard activeSubject == nil, !notes.isEmpty else { return }
+        let index = index(for: subject.id)
+        activeSubject = subject.id
+        lastSubject = subject.id
+        usesCodex = useCodex && TopicServerSettings.connection == .native
+        expired = false
+        if useCodex {
+            NativeCodexClient.shared.backgroundClassificationAllowed = true
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Classify topical papers") { [weak self] in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    self.expired = true
+                    self.task?.cancel()
+                    self.endBackgroundTask()
+                }
+            }
+        }
+        details = nil
+        status = "Preparing question index…"
+        task = Task { @MainActor in
+            defer { activeSubject = nil; task = nil; endBackgroundTask() }
+            var problems: [String] = []
+            var empty: [String] = []
+            var indexed = 0
+            for (number, paper) in notes.enumerated() {
+                if Task.isCancelled { break }
+                if usesCodex { NativeCodexClient.shared.prepareActivity() }
+                status = "\(number + 1)/\(notes.count) · \(paper.title)"
+                let catalog = store.folders.first { $0.id == subject.id }?.topicCatalog
+                // Publish additions even if classification stops after a saved batch.
+                defer {
+                    if let saved = index.papers[paper.id]?.catalog {
+                        let current = store.folders.first { $0.id == subject.id }?.topicCatalog
+                        let compatible = current.map { original in
+                            original.code == saved.code && saved.topics.count >= original.topics.count
+                                && zip(original.topics, saved.topics).allSatisfy { $0.0.id == $0.1.id }
+                        } ?? true
+                        if compatible && current != saved { store.setTopicCatalog(saved, for: subject.id) }
+                    }
+                }
+                do {
+                    let result = try await index.index(note: paper, url: store.paths(for: paper.id).pdf, catalog: catalog, useCodex: useCodex) { detail in
+                        self.status = "\(number + 1)/\(notes.count) · \(paper.title) · \(detail)"
+                    }
+                    indexed += 1
+                    if result.questions.isEmpty { empty.append(paper.title) }
+                } catch is CancellationError { break }
+                catch { problems.append("\(paper.title): \(error.localizedDescription)") }
+            }
+            if Task.isCancelled {
+                status = expired ? "Paused by iPad after \(indexed) of \(notes.count) papers. Completed results were saved." : "Stopped after \(indexed) of \(notes.count) papers."
+                return
+            }
+            status = "Indexed \(indexed) of \(notes.count) papers."
+            var messages: [String] = []
+            if !empty.isEmpty {
+                messages.append("No questions detected in \(empty.count) paper(s): \(empty.prefix(5).joined(separator: ", ")). Image-only scans and papers with a different layout may need manual question selection.")
+            }
+            if !problems.isEmpty { messages.append(problems.prefix(5).joined(separator: "\n")) }
+            if !messages.isEmpty { details = messages.joined(separator: "\n\n") }
+        }
+    }
+
+    private func endBackgroundTask() {
+        NativeCodexClient.shared.backgroundClassificationAllowed = false
+        if backgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
+        }
+    }
+}
 
 /// A selection basket survives navigating back and forth between different papers.
 @MainActor
@@ -11,27 +110,55 @@ struct TopicalQuestionsView: View {
     @State private var selection: [TopicalQuestion] = []
     @State private var title = ""
     @State private var search = ""
-    @State private var allSubjects = true
     @State private var excludedPapers: Set<UUID> = []
-    @State private var answerPages = false
     @State private var creating = false
     @State private var failure: String?
-    @StateObject private var topicIndex = TopicQuestionIndex()
-    @State private var indexing = false
-    @State private var indexStatus = ""
-    @State private var indexTask: Task<Void, Never>?
-    @State private var showingCodexActivity = false
+    @ObservedObject private var coordinator = TopicalIndexCoordinator.shared
+    @ObservedObject private var topicIndex: TopicQuestionIndex
     @State private var showPaperLords = false
+    @State private var showPaperFilter = false
+
+    init(store: NoteStore, subject: Folder, onCreated: @escaping (UUID) -> Void) {
+        self.store = store
+        self.subject = subject
+        self.onCreated = onCreated
+        self._topicIndex = ObservedObject(wrappedValue: TopicalIndexCoordinator.shared.index(for: subject.id))
+    }
+
+    private var indexing: Bool { coordinator.activeSubject != nil }
+    private var thisIndexing: Bool { coordinator.activeSubject == subject.id }
 
     private var catalog: ModuleTopicCatalog? { store.folders.first { $0.id == subject.id }?.topicCatalog }
-    private var sourcePapers: [NoteMeta] {
-        store.notes.filter { (allSubjects || $0.folderID == subject.id) && !$0.pages.isEmpty }
+    private var inferredCatalog: ModuleTopicCatalog? {
+        if let catalog = catalog { return catalog }
+        if let module = PastPaperSorter.module(in: subject.name) {
+            return SpecificationTopics.catalog(code: module.code)
+        }
+        let name = subject.name.lowercased()
+        let range = NSRange(name.startIndex..., in: name)
+        let mechanics = try? NSRegularExpression(pattern: #"\b(?:m\s*2|mechanics\s*2)\b"#)
+        if mechanics?.firstMatch(in: name, range: range) != nil {
+            return SpecificationTopics.catalog(code: "WME02")
+        }
+        let further = try? NSRegularExpression(pattern: #"\b(?:fp\s*([123])|further\s+(?:pure|mathematics)\s*([123]))\b"#)
+        if let match = further?.firstMatch(in: name, range: range) {
+            for group in 1...2 {
+                if let number = Range(match.range(at: group), in: name) {
+                    return SpecificationTopics.catalog(code: "WFM0\(name[number])")
+                }
+            }
+        }
+        return nil
     }
+    private var sourcePapers: [NoteMeta] {
+        store.notes.filter { $0.folderID == subject.id && !$0.pages.isEmpty }
+    }
+    private var includedPaperIDs: Set<UUID> { Set(sourcePapers.map(\.id)).subtracting(excludedPapers) }
 
     private var papers: [NoteMeta] {
         let query = SearchQuery(search)
         return store.notes.filter { note in
-            (allSubjects || note.folderID == subject.id)
+            note.folderID == subject.id
                 && !note.pages.isEmpty
                 && (query.isEmpty || query.nameHit(in: note) != nil)
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -42,7 +169,6 @@ struct TopicalQuestionsView: View {
             List {
                 Section {
                     TextField("Document title, e.g. Integration practice", text: $title)
-                    Toggle("Add working page after each question", isOn: $answerPages)
                 } header: { Text("New topical document") }
 
                 Section {
@@ -52,37 +178,47 @@ struct TopicalQuestionsView: View {
                     } label: { Label(catalog.map { "\($0.name) · \($0.code)" } ?? "Module & Topics", systemImage: "square.stack.3d.up") }
                     NavigationLink { TopicClassifierSettingsView() } label: { Label("Classifier Settings", systemImage: "network") }
                     if indexing {
-                        ProgressView(indexStatus)
-                        Button("Stop indexing", role: .cancel) { indexTask?.cancel() }
+                        ProgressView(thisIndexing ? coordinator.status : "Indexing another module…")
+                        if thisIndexing { Button("Stop indexing", role: .cancel) { coordinator.stop() } }
                     } else {
                         Button("Index papers locally") { startIndex(useCodex: false) }
                         Button("Classify with Codex / discover topics") { startIndex(useCodex: true) }
                             .disabled(!TopicClassifier.isConfigured)
+                        if coordinator.lastSubject == subject.id, !coordinator.status.isEmpty {
+                            Text(coordinator.status).font(.caption).foregroundColor(.secondary)
+                        }
+                        if coordinator.lastSubject == subject.id, let details = coordinator.details {
+                            Button("Show indexing details") { failure = details }
+                        }
                     }
                 } header: { Text("Module index") } footer: {
                     Text("FP1–FP3, M2 and Physics/Chemistry Units 4–6 include specification topic lists. Local matches need review. Codex uses your ChatGPT sign-in to tag question text and diagrams against all relevant topics. Results are saved for offline browsing.")
                 }
 
-                if showingCodexActivity { CodexClassificationActivity() }
+                if thisIndexing && coordinator.usesCodex { CodexClassificationActivity() }
 
                 if let catalog = catalog {
                     Section {
-                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: Set(sourcePapers.map(\.id)).subtracting(excludedPapers), selection: $selection) } label: {
+                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: includedPaperIDs, selection: $selection) } label: {
                             Label("All indexed questions", systemImage: "list.bullet")
                         }
+                        NavigationLink {
+                            TopicCombinationPicker(store: store, index: topicIndex, catalog: catalog,
+                                                   allowedPaperIDs: includedPaperIDs, selection: $selection)
+                        } label: { Label("Combine topics", systemImage: "line.3.horizontal.decrease.circle") }
                         ForEach(catalog.topics) { topic in
                             NavigationLink {
-                                TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: Set(sourcePapers.map(\.id)).subtracting(excludedPapers), topicID: topic.id, selection: $selection)
+                                TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: includedPaperIDs, topicID: topic.id, selection: $selection)
                             } label: {
                                 HStack {
                                     Text(topic.name)
                                     Spacer()
-                                    Text("\(topicIndex.papers.values.filter { $0.catalog.code == catalog.code }.flatMap { $0.questions }.filter { $0.topicIDs.contains(topic.id) }.count)")
+                                    Text("\(topicIndex.papers.filter { includedPaperIDs.contains($0.key) }.values.filter { $0.catalog.code == catalog.code }.flatMap { $0.questions }.filter { $0.topicIDs.contains(topic.id) }.count)")
                                         .foregroundColor(.secondary)
                                 }
                             }
                         }
-                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: Set(sourcePapers.map(\.id)).subtracting(excludedPapers), needsReview: true, selection: $selection) } label: {
+                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: includedPaperIDs, needsReview: true, selection: $selection) } label: {
                             Label("Needs review / unclassified", systemImage: "tag")
                         }
                     } header: { Text("Browse by topic") } footer: { Text("A question with several tags appears under each topic. Adding it twice still selects it only once.") }
@@ -94,19 +230,26 @@ struct TopicalQuestionsView: View {
                     } label: {
                         Label("Selected questions (\(selection.count))", systemImage: "checklist")
                     }
-                    Toggle("Browse papers from all subjects", isOn: $allSubjects).disabled(indexing)
                 } footer: {
                     Text("Pick questions from several papers, then review their order. The new document will be saved in \(subject.name).")
                 }
 
                 Section {
-                    HStack {
-                        Button("Select all") { excludedPapers.subtract(papers.map(\.id)) }
-                        Spacer()
-                        Button("Deselect all") { excludedPapers.formUnion(papers.map(\.id)) }
-                    }.disabled(indexing)
+                    Toggle("Choose specific papers", isOn: $showPaperFilter)
+                        .disabled(indexing)
+                        .onChange(of: showPaperFilter) { enabled in
+                            if !enabled { excludedPapers.removeAll() }
+                        }
+                    if showPaperFilter {
+                    if !papers.isEmpty {
+                        let allSelected = papers.allSatisfy { !excludedPapers.contains($0.id) }
+                        Button(allSelected ? "Deselect all" : "Select all") {
+                            if allSelected { excludedPapers.formUnion(papers.map(\.id)) }
+                            else { excludedPapers.subtract(papers.map(\.id)) }
+                        }.disabled(indexing)
+                    }
                     if papers.isEmpty {
-                        Text("No papers match this search. Clear the search or browse all subjects.")
+                        Text("No papers in this module match the search.")
                             .foregroundColor(.secondary)
                     }
                     ForEach(papers) { paper in
@@ -144,14 +287,17 @@ struct TopicalQuestionsView: View {
                         }
                         }
                     }
-                } header: { Text("Past papers · \(sourcePapers.filter { !excludedPapers.contains($0.id) }.count) included") }
+                    }
+                } header: { Text("Past papers · \(sourcePapers.filter { !excludedPapers.contains($0.id) }.count) included") } footer: {
+                    Text("All available papers are included automatically. Choose specific papers only if you want to narrow the results.")
+                }
             }
             .searchable(text: $search, prompt: "Find a past paper")
             .navigationTitle("Topical Questions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { indexTask?.cancel(); dismiss() }.disabled(creating)
+                    Button("Close") { dismiss() }.disabled(creating)
                 }
             }
             .safeAreaInset(edge: .bottom) { createBar }
@@ -166,8 +312,7 @@ struct TopicalQuestionsView: View {
         }
         .interactiveDismissDisabled(creating)
         .onAppear { if title.isEmpty { title = "\(subject.name) — Topical Questions" } }
-        .onDisappear { indexTask?.cancel() }
-        .task(id: allSubjects) {
+        .task(id: sourcePapers.map { $0.id.uuidString + ":" + String($0.modifiedAt.timeIntervalSince1970) }.sorted().joined(separator: "|")) {
             let notes = sourcePapers
             await topicIndex.load(notes: notes, urls: Dictionary(uniqueKeysWithValues: notes.map { ($0.id, store.paths(for: $0.id).pdf) }))
         }
@@ -175,25 +320,10 @@ struct TopicalQuestionsView: View {
 
     private func startIndex(useCodex: Bool) {
         guard !indexing else { return }
-        indexing = true
-        showingCodexActivity = useCodex && TopicServerSettings.connection == .native
-        if showingCodexActivity { NativeCodexClient.shared.prepareActivity() }
-        indexStatus = "Preparing question index…"
         let notes = sourcePapers.filter { !excludedPapers.contains($0.id) }
-        guard !notes.isEmpty else { indexing = false; failure = "Select at least one paper first."; return }
-        indexTask = Task { @MainActor in
-            defer { indexing = false }
-            for (number, paper) in notes.enumerated() {
-                if Task.isCancelled { break }
-                if showingCodexActivity { NativeCodexClient.shared.prepareActivity() }
-                indexStatus = "\(number + 1)/\(notes.count) · \(paper.title)"
-                do {
-                    let result = try await topicIndex.index(note: paper, url: store.paths(for: paper.id).pdf, catalog: catalog, useCodex: useCodex)
-                    if catalog == nil || catalog?.code == result.catalog.code { store.setTopicCatalog(result.catalog, for: subject.id) }
-                } catch is CancellationError { break }
-                catch { failure = "\(paper.title): \(error.localizedDescription)"; break }
-            }
-        }
+        guard !notes.isEmpty else { failure = sourcePapers.isEmpty ? "Import a paper to index its questions." : "No papers are included. Turn off the paper filter or include a paper."; return }
+        if catalog == nil, let inferred = inferredCatalog { store.setTopicCatalog(inferred, for: subject.id) }
+        coordinator.start(notes: notes, subject: subject, store: store, useCodex: useCodex)
     }
 
     private var review: some View {
@@ -202,9 +332,9 @@ struct TopicalQuestionsView: View {
                 if selection.isEmpty { Text("Choose questions from the past papers first.").foregroundColor(.secondary) }
                 ForEach(selection) { question in
                     NavigationLink {
-                        QuestionCropView(url: store.paths(for: question.noteID).pdf,
-                                         pageCount: store.notes.first { $0.id == question.noteID }?.pages.count ?? 1,
-                                         question: question) { updated in
+                        QuestionPreviewScreen(url: store.paths(for: question.noteID).pdf,
+                                              pageCount: store.notes.first { $0.id == question.noteID }?.pages.count ?? 1,
+                                              question: question) { updated in
                             if let index = selection.firstIndex(where: { $0.id == updated.id }) { selection[index] = updated }
                         }
                     } label: {
@@ -239,14 +369,15 @@ struct TopicalQuestionsView: View {
         creating = true
         let questions = selection
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let extraPages = answerPages
+        let selectedCatalog = catalog ?? topicIndex.papers.values.first?.catalog ?? inferredCatalog
         let sources = Dictionary(uniqueKeysWithValues: Set(questions.map { $0.noteID }).map { ($0, store.paths(for: $0).pdf) })
         Task { @MainActor in
             do {
                 let data = try await Task.detached(priority: .userInitiated) {
-                    try TopicalQuestions.pdf(questions: questions, sources: sources, title: name, answerPages: extraPages)
+                    try TopicalQuestions.pdf(questions: questions, sources: sources, title: name)
                 }.value
-                let note = try store.createTopicalDocument(data: data, title: name, folderID: subject.id)
+                let note = try store.createTopicalDocument(data: data, title: name, folderID: subject.id,
+                    questions: questions, catalog: selectedCatalog)
                 onCreated(note.id)
             } catch {
                 failure = error.localizedDescription
@@ -336,13 +467,13 @@ private struct TopicalPaperView: View {
                         .buttonStyle(.borderless)
                         .accessibilityLabel("Select or deselect \(question.label)")
                         NavigationLink {
-                            QuestionCropView(url: url, pageCount: pageCount,
-                                             question: selection.first { $0.id == question.id } ?? question) { add($0) }
+                            QuestionPreviewScreen(url: url, pageCount: pageCount,
+                                                  question: selection.first { $0.id == question.id } ?? question) { add($0) }
                         } label: {
                             HStack(alignment: .top, spacing: 12) {
                                 QuestionImagePreview(url: url, question: question)
                                 VStack(alignment: .leading, spacing: 4) {
-                                HStack { Text(question.label).font(.headline); if question.examinerEvidence != nil { Image(systemName: "star.fill").foregroundColor(.orange).accessibilityLabel("Examiner report flagged this question") } }
+                                HStack { Text(question.label).font(.headline); if question.difficulty == "hard" { Image(systemName: "star.fill").foregroundColor(.orange).accessibilityLabel("Codex rated this question hard") } }
                                 Text(question.pageLabel).font(.caption).foregroundColor(.secondary)
                                 if let difficulty = question.difficulty { Text(difficulty.capitalized).font(.caption.bold()).foregroundColor(Theme.accent) }
                                 Text(question.topicSource).font(.caption2).foregroundColor(.secondary)
@@ -389,6 +520,72 @@ private struct TopicalPaperView: View {
     }
 }
 
+struct QuestionPreviewScreen: View {
+    let url: URL
+    let pageCount: Int
+    @State var question: TopicalQuestion
+    let onUpdate: (TopicalQuestion) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(question.paperTitle).font(.subheadline).foregroundColor(.secondary)
+                QuestionFullPreview(url: url, question: question)
+                NavigationLink {
+                    QuestionCropView(url: url, pageCount: pageCount, question: question) { updated in
+                        question = updated
+                        onUpdate(updated)
+                    }
+                } label: {
+                    Label("Adjust Crop", systemImage: "crop")
+                }.buttonStyle(.bordered)
+            }.padding()
+        }
+        .navigationTitle(question.label)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct QuestionFullPreview: View {
+    let url: URL
+    let question: TopicalQuestion
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ForEach(Array(question.portions.enumerated()), id: \.offset) { _, portion in
+                QuestionFullPreviewPage(url: url, portion: portion)
+            }
+        }
+    }
+}
+
+private struct QuestionFullPreviewPage: View {
+    let url: URL
+    let portion: QuestionPortion
+    @State private var image: UIImage?
+    @State private var loading = true
+    @State private var retry = 0
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else if loading {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 180)
+            } else {
+                Button("Couldn't load preview · Retry") { retry += 1 }
+                    .frame(maxWidth: .infinity, minHeight: 100)
+            }
+        }
+        .task(id: "\(portion.page)-\(portion.top)-\(portion.bottom)-\(retry)") {
+            image = nil
+            loading = true
+            let rendered = await QuestionPreviewRenderer.shared.render(url: url, portion: portion)
+            if !Task.isCancelled { image = rendered; loading = false }
+        }
+    }
+}
+
 /// A question can run across pages; trim the first and last without losing its middle pages.
 struct QuestionCropView: View {
     let url: URL
@@ -404,20 +601,23 @@ struct QuestionCropView: View {
     @State private var previewPage: Int
     @State private var preview: UIImage?
     @State private var loadingPreview = true
+    @State private var previewRetry = 0
 
     init(url: URL, pageCount: Int, question: TopicalQuestion, onAdd: @escaping (TopicalQuestion) -> Void) {
         self.url = url
-        self.pageCount = pageCount
+        self.pageCount = max(1, pageCount)
         self.question = question
         self.onAdd = onAdd
         let start = question.portions.first ?? QuestionPortion(page: 0)
         let end = question.portions.last ?? start
         _label = State(initialValue: question.label)
-        _first = State(initialValue: start.page)
-        _last = State(initialValue: end.page)
-        _top = State(initialValue: start.top)
-        _bottom = State(initialValue: end.bottom)
-        _previewPage = State(initialValue: start.page)
+        let firstPage = max(0, min(start.page, max(0, pageCount - 1)))
+        let lastPage = max(firstPage, min(end.page, max(0, pageCount - 1)))
+        _first = State(initialValue: firstPage)
+        _last = State(initialValue: lastPage)
+        _top = State(initialValue: min(0.98, max(0, start.top.isFinite ? start.top : 0)))
+        _bottom = State(initialValue: min(1, max(0.02, end.bottom.isFinite ? end.bottom : 1)))
+        _previewPage = State(initialValue: firstPage)
     }
 
     private var valid: Bool { first < last || bottom - top >= 0.02 }
@@ -461,7 +661,12 @@ struct QuestionCropView: View {
                             .allowsHitTesting(false)
                         }
                 } else if loadingPreview { ProgressView().frame(maxWidth: .infinity, minHeight: 200) }
-                else { Text("Couldn't preview this page. Return to the paper and try again.").foregroundColor(.secondary) }
+                else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Couldn't preview this page.").foregroundColor(.secondary)
+                        Button("Retry preview") { previewRetry += 1 }
+                    }
+                }
                 if !valid { Text("Move the bottom below the top to keep part of the question.").foregroundColor(.red) }
             }
             .padding()
@@ -486,7 +691,7 @@ struct QuestionCropView: View {
             .disabled(!valid || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || preview == nil)
             .padding().background(.regularMaterial)
         }
-        .task(id: previewPage) {
+        .task(id: "\(previewPage)-\(previewRetry)") {
             preview = nil
             loadingPreview = true
             let index = previewPage
@@ -507,17 +712,27 @@ struct QuestionImagePreview: View {
     let url: URL
     let question: TopicalQuestion
     @State private var image: UIImage?
+    @State private var loading = true
+    @State private var retry = 0
     var body: some View {
         Group {
             if let image { Image(uiImage: image).resizable().scaledToFit() }
-            else { ProgressView() }
+            else if loading { ProgressView() }
+            else {
+                Button { retry += 1 } label: {
+                    Label("Preview unavailable · Retry", systemImage: "arrow.clockwise")
+                        .font(.caption).multilineTextAlignment(.center)
+                }.buttonStyle(.borderless)
+            }
         }
         .frame(width: 180, height: 120)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
         .clipped()
-        .task(id: question.id) {
+        .task(id: "\(question.id)-\(question.portions.first?.page ?? -1)-\(question.portions.first?.top ?? 0)-\(question.portions.first?.bottom ?? 1)-\(retry)") {
+            loading = true
+            image = nil
             image = await QuestionPreviewRenderer.shared.render(url: url, portion: question.portions.first)
-
+            if !Task.isCancelled { loading = false }
         }
     }
 }

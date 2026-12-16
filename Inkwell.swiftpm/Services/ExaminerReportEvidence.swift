@@ -16,8 +16,11 @@ enum ExaminerReportEvidence {
         let full = normalize(reportText)
         guard quote.count >= 30, quote.count <= 800, full.contains(quote) else { return false }
         let number = normalize(question).replacingOccurrences(of: "question ", with: "")
-        let compact = quote.replacingOccurrences(of: " ", with: "")
-        guard !number.isEmpty, compact.contains("question" + number) || compact.hasPrefix(number) else { return false }
+        guard !number.isEmpty else { return false }
+        let escaped = NSRegularExpression.escapedPattern(for: number)
+        let pattern = #"(?:\bquestion\s*|^)"# + escaped + #"(?![a-z0-9])"#
+        guard let expression = try? NSRegularExpression(pattern: pattern),
+              expression.firstMatch(in: quote, range: NSRange(quote.startIndex..., in: quote)) != nil else { return false }
         guard quote.contains("difficult") || quote.contains("challenging") || quote.contains("hardest") else { return false }
         return true
     }
@@ -39,7 +42,7 @@ enum ExaminerReportEvidence {
         let months: [String]
         switch session {
         case "jan", "january": months = ["january", "jan"]
-        case "may", "june", "may june": months = ["may", "june"]
+        case "may", "jun", "june", "may june": months = ["may", "june"]
         case "oct", "october", "nov", "november", "october november": months = ["october", "november"]
         default: return false
         }

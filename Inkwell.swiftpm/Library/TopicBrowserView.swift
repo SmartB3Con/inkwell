@@ -162,6 +162,50 @@ private struct TopicBridgeSettingsView: View {
     }
 }
 
+/// Browse the intersection of any selected syllabus topics.
+@MainActor
+struct TopicCombinationPicker: View {
+    @ObservedObject var store: NoteStore
+    @ObservedObject var index: TopicQuestionIndex
+    let catalog: ModuleTopicCatalog
+    let allowedPaperIDs: Set<UUID>
+    @Binding var selection: [TopicalQuestion]
+    @State private var selected: Set<String> = []
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(catalog.topics) { topic in
+                    Button {
+                        if selected.contains(topic.id) { selected.remove(topic.id) }
+                        else { selected.insert(topic.id) }
+                    } label: {
+                        HStack {
+                            Text(topic.name).foregroundColor(.primary)
+                            Spacer()
+                            Image(systemName: selected.contains(topic.id) ? "checkmark.circle.fill" : "circle")
+                                .foregroundColor(Theme.accent)
+                        }
+                    }.buttonStyle(.borderless)
+                }
+            } header: { Text("Select two or more topics") }
+            Section {
+                if selected.count >= 2 {
+                    NavigationLink {
+                        TopicQuestionList(store: store, index: index, catalog: catalog,
+                                          allowedPaperIDs: allowedPaperIDs, requiredTopicIDs: selected, selection: $selection)
+                    } label: { Label("Show questions matching all selected topics", systemImage: "list.bullet") }
+                } else {
+                    Text("Select at least two topics to browse their shared questions.")
+                        .foregroundColor(.secondary)
+                }
+                if !selected.isEmpty { Button("Clear selection") { selected.removeAll() } }
+            }
+        }
+        .navigationTitle("Combine Topics")
+    }
+}
+
 @MainActor
 struct TopicQuestionList: View {
     @ObservedObject var store: NoteStore
@@ -169,6 +213,7 @@ struct TopicQuestionList: View {
     let catalog: ModuleTopicCatalog
     var allowedPaperIDs: Set<UUID>
     var topicID: String? = nil
+    var requiredTopicIDs: Set<String> = []
     var needsReview = false
     @Binding var selection: [TopicalQuestion]
     @State private var search = ""
@@ -179,6 +224,7 @@ struct TopicQuestionList: View {
         index.papers.filter { allowedPaperIDs.contains($0.key) }.values.filter { $0.catalog.code == catalog.code }.flatMap { $0.questions }.filter {
             (difficultyFilter == "all" || (difficultyFilter == "unrated" ? $0.difficulty == nil : $0.difficulty == difficultyFilter))
                 && (topicID == nil || $0.topicIDs.contains(topicID!))
+                && $0.matchesAllTopics(requiredTopicIDs)
                 && (!needsReview || $0.topicIDs.isEmpty || (!$0.topicsReviewed && $0.topicSource != "Codex"))
                 && (search.isEmpty || ($0.paperTitle + " " + $0.label + " " + $0.text).localizedCaseInsensitiveContains(search))
         }.sorted { ($0.paperTitle + $0.label).localizedStandardCompare($1.paperTitle + $1.label) == .orderedAscending }
@@ -193,6 +239,12 @@ struct TopicQuestionList: View {
                 Text("Hard").tag("hard")
                 Text("Unrated").tag("unrated")
             }
+            Button("Add all matching questions (\(questions.count))") {
+                var existing = Set(selection.map(\.id))
+                for question in questions where existing.insert(question.id).inserted {
+                    selection.append(question)
+                }
+            }.disabled(questions.isEmpty)
             if questions.isEmpty { Text("No matching questions yet. Index your papers, or review their topic tags.").foregroundColor(.secondary) }
             ForEach(questions) { question in
                 HStack(spacing: 12) {
@@ -204,7 +256,7 @@ struct TopicQuestionList: View {
                             .font(.title2).frame(width: 44, height: 44)
                     }.buttonStyle(.borderless).accessibilityLabel("Select or deselect \(question.label)")
                     NavigationLink {
-                        TopicQuestionEditor(question: question, catalog: catalog, url: store.paths(for: question.noteID).pdf,
+                        TopicQuestionEditor(question: question, url: store.paths(for: question.noteID).pdf,
                                             pageCount: index.papers[question.noteID]?.pageCount ?? 1) { updated in
                             try await index.update(updated, catalog: catalog, url: store.paths(for: updated.noteID).pdf)
                             if let position = selection.firstIndex(where: { $0.id == updated.id }) { selection[position] = updated }
@@ -213,7 +265,7 @@ struct TopicQuestionList: View {
                         HStack(alignment: .top, spacing: 12) {
                             QuestionImagePreview(url: store.paths(for: question.noteID).pdf, question: question)
                             VStack(alignment: .leading, spacing: 4) {
-                            HStack { Text(question.label).font(.headline); if question.examinerEvidence != nil { Image(systemName: "star.fill").foregroundColor(.orange).accessibilityLabel("Examiner report flagged this question") } }
+                            HStack { Text(question.label).font(.headline); if question.difficulty == "hard" { Image(systemName: "star.fill").foregroundColor(.orange).accessibilityLabel("Codex rated this question hard") } }
                             Text(question.paperTitle).font(.subheadline)
                             if let difficulty = question.difficulty { Text(difficulty.capitalized).font(.caption.bold()).foregroundColor(Theme.accent) }
                             Text(catalog.topics.filter { question.topicIDs.contains($0.id) }.map { $0.name }.joined(separator: " · "))
@@ -225,7 +277,8 @@ struct TopicQuestionList: View {
                 }
             }
         }
-        .navigationTitle(topicID.flatMap { id in catalog.topics.first { $0.id == id }?.name } ?? (needsReview ? "Needs Review" : "All Questions"))
+        .navigationTitle(topicID.flatMap { id in catalog.topics.first { $0.id == id }?.name }
+            ?? (!requiredTopicIDs.isEmpty ? "Combined Topics" : (needsReview ? "Needs Review" : "All Questions")))
         .searchable(text: $search, prompt: "Find a question or paper")
         .alert("Couldn't save tags", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) { Button("OK", role: .cancel) {} } message: { Text(errorMessage ?? "") }
     }
@@ -233,11 +286,9 @@ struct TopicQuestionList: View {
 
 private struct TopicQuestionEditor: View {
     @State var question: TopicalQuestion
-    let catalog: ModuleTopicCatalog
     let url: URL
     let pageCount: Int
     let onSave: (TopicalQuestion) async throws -> Void
-    @State private var saved = false
     @State private var saving = false
     @State private var failure: String?
 
@@ -245,8 +296,16 @@ private struct TopicQuestionEditor: View {
         Form {
             Section {
                 Text(question.paperTitle)
-                NavigationLink("Preview / adjust question crop") {
-                    QuestionCropView(url: url, pageCount: pageCount, question: question) { question = $0; saved = false }
+                QuestionFullPreview(url: url, question: question)
+                NavigationLink("Adjust Crop") {
+                    QuestionCropView(url: url, pageCount: pageCount, question: question) { updated in
+                        saving = true
+                        Task { @MainActor in
+                            do { try await onSave(updated); question = updated }
+                            catch { failure = error.localizedDescription }
+                            saving = false
+                        }
+                    }
                 }
             }
             if let evidence = question.examinerEvidence, let reportURL = URL(string: evidence.url) {
@@ -256,33 +315,9 @@ private struct TopicQuestionEditor: View {
                     Text("The excerpt was checked against the matching report. Verify its context before relying on the star.").font(.caption).foregroundColor(.secondary)
                 }
             }
-            Section {
-                ForEach(catalog.topics) { topic in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle(topic.name, isOn: Binding(get: { question.topicIDs.contains(topic.id) }, set: { selected in
-                            question.topicIDs.removeAll { $0 == topic.id }
-                            if selected { question.topicIDs.append(topic.id) }
-                            saved = false
-                        }))
-                        if let scope = topic.scope { Text(scope).font(.caption).foregroundColor(.secondary) }
-                        if let reference = topic.specificationReference { Text(reference).font(.caption2).foregroundColor(.secondary) }
-                    }
-                }
-            } header: { Text("All topics this question tests") } footer: { Text("Select every relevant topic. Your corrections are kept when Codex runs again.") }
-            Button(saved ? "Tags saved" : "Save Topics & Crop") {
-                question.topicsReviewed = true
-                question.topicSource = "Reviewed"
-                saving = true
-                Task { @MainActor in
-                    do { try await onSave(question); saved = true }
-                    catch { failure = error.localizedDescription }
-                    saving = false
-                }
-            }
-            if !question.text.isEmpty { Section("Question text") { Text(question.text).font(.footnote).textSelection(.enabled) } }
         }
         .navigationTitle(question.label)
         .disabled(saving)
-        .alert("Couldn't save tags", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) { Button("OK", role: .cancel) {} } message: { Text(failure ?? "") }
+        .alert("Couldn't save crop", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) { Button("OK", role: .cancel) {} } message: { Text(failure ?? "") }
     }
 }

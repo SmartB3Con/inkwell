@@ -18,8 +18,9 @@ struct ChatGPTRequest: Identifiable {
     @Published var busy = false
     @Published var error: String?
     private var work: Task<Void, Never>?
+    private var operation: UUID?
 
-    func reset() { work?.cancel(); work = nil; busy = false; error = nil; messages = [] }
+    func reset() { work?.cancel(); work = nil; operation = nil; busy = false; error = nil; messages = [] }
     func send(_ prompt: String, images: [UIImage]) {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
@@ -27,13 +28,19 @@ struct ChatGPTRequest: Identifiable {
         messages.append(Message(role: "You", text: text))
         busy = true
         error = nil
+        let current = UUID()
+        operation = current
         work = Task { @MainActor in
-            defer { busy = false; work = nil }
+            defer {
+                if operation == current { busy = false; work = nil; operation = nil }
+            }
             do {
                 let answer = try await NativeCodexClient.shared.chat(prompt: text, images: images, history: history)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, operation == current else { return }
                 messages.append(Message(role: "Codex", text: answer))
-            } catch is CancellationError { } catch { self.error = error.localizedDescription }
+            } catch is CancellationError { } catch {
+                if !Task.isCancelled, operation == current { self.error = error.localizedDescription }
+            }
         }
     }
     func cancel() { work?.cancel() }
@@ -46,6 +53,11 @@ struct ChatGPTPane: View {
     @State private var prompt = ""
     @State private var showSettings = false
     private let prompts = ["Explain", "Check my work", "Solve", "Mark it", "Summarise"]
+
+    private func formattedResponse(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full)
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -74,7 +86,11 @@ struct ChatGPTPane: View {
                         ForEach(bridge.messages) { message in
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(message.role).font(.caption.bold()).foregroundColor(Theme.accent)
-                                Text(message.text).textSelection(.enabled)
+                                if message.role == "Codex" {
+                                    Text(formattedResponse(message.text)).textSelection(.enabled)
+                                } else {
+                                    Text(message.text).textSelection(.enabled)
+                                }
                             }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                                 .background(Theme.inset.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
                                 .id(message.id)

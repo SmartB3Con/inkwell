@@ -155,10 +155,85 @@ final class BackupManager: ObservableObject {
                 .appendingPathComponent("Notes", isDirectory: true)
                 .appendingPathComponent(id.uuidString, isDirectory: true)
             try? FileManager.default.removeItem(at: note)
+            let legacy = folder.appendingPathComponent(Self.folderName, isDirectory: true)
+                .appendingPathComponent(".legacy-notes", isDirectory: true)
+                .appendingPathComponent(id.uuidString, isDirectory: true)
+            try? FileManager.default.removeItem(at: legacy)
+            let organized = folder.appendingPathComponent(Self.folderName, isDirectory: true)
+                .appendingPathComponent(Self.organizedName, isDirectory: true)
+            if let enumerator = FileManager.default.enumerator(at: organized, includingPropertiesForKeys: nil) {
+                for case let file as URL in enumerator where file.lastPathComponent.hasSuffix(" - \(id.uuidString).inkwell") {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
         }
     }
 
     private static let stampName = ".inkwell-backup-stamp"
+
+    private static let organizedName = "Library"
+
+    private static func removeEmptyParents(from folder: URL, stoppingAt root: URL) {
+        let fm = FileManager.default
+        var current = folder.standardizedFileURL
+        let boundary = root.standardizedFileURL
+        while current != boundary && current.path.hasPrefix(boundary.path + "/") {
+            guard let children = try? fm.contentsOfDirectory(atPath: current.path), children.isEmpty else { break }
+            do { try fm.removeItem(at: current) } catch { break }
+            current.deleteLastPathComponent()
+        }
+    }
+
+    private static func component(_ name: String, id: UUID) -> String {
+        backupName(name) + " - " + String(id.uuidString.prefix(8))
+    }
+
+    private static func backupName(_ name: String) -> String {
+        let safe = String(NoteExporter.safeName(name).prefix(80))
+        return safe.hasPrefix(".") ? "_" + safe : safe
+    }
+
+    private static func organizedFolder(for note: NoteMeta, folders: [Folder], dividers: [SubjectDivider], root: URL) -> URL {
+        guard let folder = folders.first(where: { $0.id == note.folderID }) else {
+            return root.appendingPathComponent("Unfiled", isDirectory: true)
+        }
+        var chain: [SubjectDivider] = []
+        var parent = folder.dividerID
+        var visited = Set<UUID>()
+        while let id = parent, visited.insert(id).inserted,
+              let divider = dividers.first(where: { $0.id == id }) {
+            chain.append(divider)
+            parent = divider.parentID
+        }
+        var result = root
+        for divider in chain.reversed() {
+            let duplicate = dividers.filter { $0.parentID == divider.parentID && backupName($0.name).localizedCaseInsensitiveCompare(backupName(divider.name)) == .orderedSame }.count > 1
+            result.appendPathComponent(duplicate ? component(divider.name, id: divider.id) : backupName(divider.name), isDirectory: true)
+        }
+        let duplicate = folders.filter { $0.dividerID == folder.dividerID && backupName($0.name).localizedCaseInsensitiveCompare(backupName(folder.name)) == .orderedSame }.count > 1
+        result.appendPathComponent(duplicate ? component(folder.name, id: folder.id) : backupName(folder.name), isDirectory: true)
+        return result
+    }
+
+    private static func archiveData(for note: URL, cancellation: Cancellation) throws -> Data {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: note, includingPropertiesForKeys: [.isRegularFileKey]) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        var files: [String: Data] = [:]
+        for case let file as URL in enumerator {
+            if cancellation.isCancelled { throw CocoaError(.userCancelled) }
+            let relative = String(file.path.dropFirst(note.path.count + 1))
+            if relative == "versions" { enumerator.skipDescendants(); continue }
+            if (try file.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true {
+                files[relative] = try Data(contentsOf: file)
+            }
+        }
+        guard files["note.json"] != nil, files["base.pdf"] != nil else { throw InkwellError.invalid }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try encoder.encode(InkwellArchive(version: 1, files: files))
+    }
 
     private static func mirror(from source: URL, into folder: URL, cancellation: Cancellation) -> Result<Int, Error> {
         let scoped = folder.startAccessingSecurityScopedResource()
@@ -171,7 +246,7 @@ final class BackupManager: ObservableObject {
         var coordinationError: NSError?
         NSFileCoordinator().coordinate(writingItemAt: target, options: [], error: &coordinationError) { target in
             do {
-                let notesTarget = target.appendingPathComponent("Notes", isDirectory: true)
+                let notesTarget = target.appendingPathComponent(organizedName, isDirectory: true)
                 try fm.createDirectory(at: notesTarget, withIntermediateDirectories: true)
                 for name in ["folders.json", "dividers.json"] {
                     if cancellation.isCancelled { throw CocoaError(.userCancelled) }
@@ -182,16 +257,34 @@ final class BackupManager: ObservableObject {
                     try? fm.removeItem(at: destination)
                     try fm.copyItem(at: file, to: destination)
                 }
+                let folders = (try? Data(contentsOf: source.appendingPathComponent("folders.json"))).flatMap { try? NoteJSON.decoder.decode([Folder].self, from: $0) } ?? []
+                let dividers = (try? Data(contentsOf: source.appendingPathComponent("dividers.json"))).flatMap { try? NoteJSON.decoder.decode([SubjectDivider].self, from: $0) } ?? []
                 let notes = (try? fm.contentsOfDirectory(at: source.appendingPathComponent("Notes", isDirectory: true),
                                                          includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
                 for note in notes where note.hasDirectoryPath {
                     if cancellation.isCancelled { throw CocoaError(.userCancelled) }
-                    guard fm.fileExists(atPath: note.appendingPathComponent("note.json").path) else { continue }
-                    let destination = notesTarget.appendingPathComponent(note.lastPathComponent, isDirectory: true)
+                    guard let metadata = meta(at: note) else { continue }
+                    let module = organizedFolder(for: metadata, folders: folders, dividers: dividers, root: notesTarget)
+                    try fm.createDirectory(at: module, withIntermediateDirectories: true)
+                    let destination = module.appendingPathComponent(backupName(metadata.title) + " - " + metadata.id.uuidString + ".inkwell")
                     let newest = newestChange(in: note)
-                    if newest <= stamp(of: destination) { continue }
-                    try copyNote(note, to: destination, stamp: newest, cancellation: cancellation)
+                    let previous = (try? destination.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSinceReferenceDate ?? 0
+                    if newest <= previous { continue }
+                    let data = try archiveData(for: note, cancellation: cancellation)
+                    try data.write(to: destination, options: .atomic)
+                    try fm.setAttributes([.modificationDate: Date(timeIntervalSinceReferenceDate: newest)], ofItemAtPath: destination.path)
+                    if let enumerator = fm.enumerator(at: notesTarget, includingPropertiesForKeys: nil) {
+                        for case let old as URL in enumerator where old != destination && old.lastPathComponent.hasSuffix(" - \(metadata.id.uuidString).inkwell") {
+                            try fm.removeItem(at: old)
+                            removeEmptyParents(from: old.deletingLastPathComponent(), stoppingAt: notesTarget)
+                        }
+                    }
                     copied += 1
+                }
+                let oldNotes = target.appendingPathComponent("Notes", isDirectory: true)
+                let hiddenNotes = target.appendingPathComponent(".legacy-notes", isDirectory: true)
+                if fm.fileExists(atPath: oldNotes.path) && !fm.fileExists(atPath: hiddenNotes.path) {
+                    try fm.moveItem(at: oldNotes, to: hiddenNotes)
                 }
             } catch {
                 failure = error
@@ -265,6 +358,7 @@ final class BackupManager: ObservableObject {
     private struct RestoreOutcome {
         var found = FolderSurvey()
         var restored = 0
+        var libraryChanged = false
         var error: Error?
     }
 
@@ -279,7 +373,7 @@ final class BackupManager: ObservableObject {
     }
 
     private func finishRestore(_ outcome: RestoreOutcome, picked: URL) {
-        if outcome.restored > 0 { library?.reloadFromDisk() }
+        if outcome.restored > 0 || outcome.libraryChanged { library?.reloadFromDisk() }
         var parts: [String] = []
         if outcome.found.backup != nil {
             parts.append(outcome.restored == 0
@@ -358,7 +452,9 @@ final class BackupManager: ObservableObject {
             do {
                 let notesTarget = library.appendingPathComponent("Notes", isDirectory: true)
                 try fm.createDirectory(at: notesTarget, withIntermediateDirectories: true)
-                let notes = (try? fm.contentsOfDirectory(at: backup.appendingPathComponent("Notes"), includingPropertiesForKeys: nil)) ?? []
+                let notes = ["Notes", ".legacy-notes"].flatMap {
+                    (try? fm.contentsOfDirectory(at: backup.appendingPathComponent($0), includingPropertiesForKeys: nil)) ?? []
+                }
                 for note in notes where note.hasDirectoryPath && !note.lastPathComponent.hasPrefix(".") {
                     guard let saved = meta(at: note) else { continue }
                     let local = notesTarget.appendingPathComponent(note.lastPathComponent, isDirectory: true)
@@ -366,17 +462,32 @@ final class BackupManager: ObservableObject {
                     let staging = notesTarget.appendingPathComponent(".restoring-\(UUID().uuidString)", isDirectory: true)
                     try fm.copyItem(at: note, to: staging)
                     try? fm.removeItem(at: staging.appendingPathComponent(stampName))
-                    // Keep this iPad's version history of the note.
-                    let versions = local.appendingPathComponent("versions", isDirectory: true)
-                    if fm.fileExists(atPath: versions.path) {
-                        try? fm.moveItem(at: versions, to: staging.appendingPathComponent("versions", isDirectory: true))
-                    }
-                    if fm.fileExists(atPath: local.path) { try fm.removeItem(at: local) }
-                    try fm.moveItem(at: staging, to: local)
+                    try replaceRestoredNote(staging: staging, local: local)
                     outcome.restored += 1
                 }
-                merge([Folder].self, file: "folders.json", from: backup, into: library)
-                merge([SubjectDivider].self, file: "dividers.json", from: backup, into: library)
+                let organized = backup.appendingPathComponent(organizedName, isDirectory: true)
+                if let enumerator = fm.enumerator(at: organized, includingPropertiesForKeys: [.isRegularFileKey]) {
+                    for case let file as URL in enumerator where file.pathExtension.lowercased() == "inkwell" {
+                        let data = try Data(contentsOf: file)
+                        let archive = try PropertyListDecoder().decode(InkwellArchive.self, from: data)
+                        guard let metaData = archive.files["note.json"] else { throw InkwellError.invalid }
+                        let saved = try NoteJSON.decoder.decode(NoteMeta.self, from: metaData)
+                        let local = notesTarget.appendingPathComponent(saved.id.uuidString, isDirectory: true)
+                        if let existing = meta(at: local), existing.modifiedAt >= saved.modifiedAt { continue }
+                        let staging = notesTarget.appendingPathComponent(".restoring-\(UUID().uuidString)", isDirectory: true)
+                        do {
+                            _ = try InkwellCodec.importArchive(from: file, into: NotePaths(dir: staging))
+                            try replaceRestoredNote(staging: staging, local: local)
+                            outcome.restored += 1
+                        } catch {
+                            try? fm.removeItem(at: staging)
+                            throw error
+                        }
+                    }
+                }
+                let foldersChanged = merge([Folder].self, file: "folders.json", from: backup, into: library)
+                let dividersChanged = merge([SubjectDivider].self, file: "dividers.json", from: backup, into: library)
+                outcome.libraryChanged = foldersChanged || dividersChanged
             } catch {
                 outcome.error = error
             }
@@ -400,6 +511,8 @@ final class BackupManager: ObservableObject {
         }
         func isBackup(_ url: URL) -> Bool {
             let notes = url.appendingPathComponent("Notes", isDirectory: true)
+            let organized = url.appendingPathComponent(organizedName, isDirectory: true)
+            if isDirectory(organized) { return true }
             guard isDirectory(notes) else { return false }
             if fm.fileExists(atPath: url.appendingPathComponent("folders.json").path) { return true }
             return children(notes).contains { fm.fileExists(atPath: $0.appendingPathComponent("note.json").path) }
@@ -426,6 +539,10 @@ final class BackupManager: ObservableObject {
         // Notability notes anywhere, skipping Inkwell's own note folders.
         guard let enumerator = fm.enumerator(at: folder, includingPropertiesForKeys: [.isDirectoryKey]) else { return found }
         for case let url as URL in enumerator {
+            if url.lastPathComponent == organizedName, url.deletingLastPathComponent().standardizedFileURL == found.backup?.standardizedFileURL {
+                enumerator.skipDescendants()
+                continue
+            }
             var name = url.lastPathComponent
             if name.hasPrefix("."), name.hasSuffix(".icloud") {
                 name = String(name.dropFirst().dropLast(".icloud".count))
@@ -453,17 +570,45 @@ final class BackupManager: ObservableObject {
         return try? NoteJSON.decoder.decode(NoteMeta.self, from: data)
     }
 
+    private static func replaceRestoredNote(staging: URL, local: URL) throws {
+        let fm = FileManager.default
+        let versions = local.appendingPathComponent("versions", isDirectory: true)
+        let stagedVersions = staging.appendingPathComponent("versions", isDirectory: true)
+        if fm.fileExists(atPath: versions.path) {
+            if fm.fileExists(atPath: stagedVersions.path) { try fm.removeItem(at: stagedVersions) }
+            try fm.copyItem(at: versions, to: stagedVersions)
+        }
+        guard fm.fileExists(atPath: local.path) else {
+            try fm.moveItem(at: staging, to: local)
+            return
+        }
+        let original = local.deletingLastPathComponent().appendingPathComponent(".restore-original-\(UUID().uuidString)", isDirectory: true)
+        try fm.moveItem(at: local, to: original)
+        do {
+            try fm.moveItem(at: staging, to: local)
+        } catch {
+            do { try fm.moveItem(at: original, to: local) }
+            catch { throw error }
+            throw error
+        }
+        try? fm.removeItem(at: original)
+    }
+
     /// Adds subjects / dividers from the backup that this iPad doesn't have.
-    private static func merge<T: Codable & Identifiable>(_ type: [T].Type, file: String, from backup: URL, into library: URL) {
+    @discardableResult
+    private static func merge<T: Codable & Identifiable>(_ type: [T].Type, file: String, from backup: URL, into library: URL) -> Bool {
         guard let data = try? Data(contentsOf: backup.appendingPathComponent(file)),
-              let saved = try? NoteJSON.decoder.decode([T].self, from: data) else { return }
+              let saved = try? NoteJSON.decoder.decode([T].self, from: data) else { return false }
         let localURL = library.appendingPathComponent(file)
         var local = (try? Data(contentsOf: localURL)).flatMap { try? NoteJSON.decoder.decode([T].self, from: $0) } ?? []
         let known = Set(local.map { "\($0.id)" })
-        local.append(contentsOf: saved.filter { !known.contains("\($0.id)") })
+        let additions = saved.filter { !known.contains("\($0.id)") }
+        guard !additions.isEmpty else { return false }
+        local.append(contentsOf: additions)
         if let encoded = try? NoteJSON.encoder.encode(local) {
-            try? encoded.write(to: localURL, options: .atomic)
+            do { try encoded.write(to: localURL, options: .atomic); return true } catch { return false }
         }
+        return false
     }
 
     // MARK: Everything in one file
@@ -487,24 +632,8 @@ final class BackupManager: ObservableObject {
         let staging = work.appendingPathComponent("Inkwell", isDirectory: true)
         defer { try? fm.removeItem(at: work) }
         do {
-            let notesTarget = staging.appendingPathComponent("Notes", isDirectory: true)
-            try fm.createDirectory(at: notesTarget, withIntermediateDirectories: true)
-            for name in ["folders.json", "dividers.json"] {
-                let file = source.appendingPathComponent(name)
-                if fm.fileExists(atPath: file.path) { try fm.copyItem(at: file, to: staging.appendingPathComponent(name)) }
-            }
-            let notes = (try? fm.contentsOfDirectory(at: source.appendingPathComponent("Notes"), includingPropertiesForKeys: nil)) ?? []
-            for note in notes where note.hasDirectoryPath {
-                let target = notesTarget.appendingPathComponent(note.lastPathComponent, isDirectory: true)
-                try fm.createDirectory(at: target, withIntermediateDirectories: true)
-                for item in try fm.contentsOfDirectory(at: note, includingPropertiesForKeys: nil) where item.lastPathComponent != "versions" {
-                    // Hard links: no extra space while the archive is made.
-                    let destination = target.appendingPathComponent(item.lastPathComponent)
-                    if (try? fm.linkItem(at: item, to: destination)) == nil {
-                        try fm.copyItem(at: item, to: destination)
-                    }
-                }
-            }
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            try mirror(from: source, into: staging, cancellation: Cancellation(respectsPower: false)).get()
         } catch {
             return nil
         }

@@ -762,24 +762,21 @@ func checkTopicalQuestions() {
         guard let otherQuestion = otherQuestions.first else { return }
         let sources = [first.id: a, other.id: b]
         let selected = [questions[2], questions[1], otherQuestion]
-        let output = try TopicalQuestions.pdf(questions: selected, sources: sources, title: "Practice", answerPages: true)
+        let output = try TopicalQuestions.pdf(questions: selected, sources: sources, title: "Practice")
         let result = PDFDocument(data: output)!
-        check(result.pageCount == 7, "cross-paper worksheet contains only the four selected portions plus three working pages")
+        check(result.pageCount == 4, "cross-paper worksheet contains only the four selected portions")
         check(result.page(at: 0)?.string?.contains("1. Question 3") == true, "worksheet preserves the chosen question order")
-        check(result.page(at: 5)?.string?.contains("Paper B") == true, "worksheet labels the other source paper")
-        check(result.page(at: 1)?.string?.contains("working space") == true, "working page follows the first question")
+        check(result.page(at: 3)?.string?.contains("Paper B") == true, "worksheet labels the other source paper")
         check(near(result.page(at: 0)!.bounds(for: .mediaBox).width, 595), "worksheet is writable A4 paper")
         check(try Data(contentsOf: a) == data, "assembling questions leaves the original paper unchanged")
-        let noWorking = try TopicalQuestions.pdf(questions: selected, sources: sources, title: "Practice", answerPages: false)
-        check(PDFDocument(data: noWorking)?.pageCount == 4, "optional working pages can be turned off")
         do {
-            _ = try TopicalQuestions.pdf(questions: selected, sources: [first.id: a], title: "Practice", answerPages: false)
+            _ = try TopicalQuestions.pdf(questions: selected, sources: [first.id: a], title: "Practice")
             check(false, "missing source rejects the entire worksheet")
         } catch { check(true, "missing source rejects the entire worksheet") }
         var invalid = otherQuestion
         invalid.portions = [QuestionPortion(page: 0, top: 0.8, bottom: 0.2)]
         do {
-            _ = try TopicalQuestions.pdf(questions: [invalid], sources: sources, title: "Practice", answerPages: false)
+            _ = try TopicalQuestions.pdf(questions: [invalid], sources: sources, title: "Practice")
             check(false, "an inverted crop is rejected")
         } catch { check(true, "an inverted crop is rejected") }
 
@@ -796,7 +793,7 @@ func checkTopicalQuestions() {
         check(scan.write(to: scannedURL), "rotated scan fixture writes")
         let manual = TopicalQuestion(id: "manual", noteID: other.id, paperTitle: "Scan", label: "My question",
                                      portions: [QuestionPortion(page: 0, top: 0.1, bottom: 0.9)])
-        let manualData = try TopicalQuestions.pdf(questions: [manual], sources: [other.id: scannedURL], title: "Scan practice", answerPages: false)
+        let manualData = try TopicalQuestions.pdf(questions: [manual], sources: [other.id: scannedURL], title: "Scan practice")
         check(PDFDocument(data: manualData)?.pageCount == 1, "manual cropping accepts image-only and rotated pages")
     } catch { check(false, "topical worksheet: \(error)") }
 }
@@ -890,9 +887,37 @@ do {
     let response = TopicClassification(catalog: catalog, assignments: [.init(id: "q1", topicIDs: ["centres-of-mass", "rigid-body-statics"], needsReview: false)])
     let tagged = try response.applying(to: [question], moduleCode: "WME02")
     check(tagged[0].topicIDs.count == 2, "classifier keeps multiple topics instead of just one")
+    var expandedCatalog = catalog
+    expandedCatalog.topics.append(QuestionTopic(id: "angular-momentum", name: "Angular momentum", keywords: []))
+    let expanded = TopicClassification(catalog: expandedCatalog, assignments: [
+        .init(id: "q1", topicIDs: ["rigid-body-statics", "angular-momentum"], needsReview: false)
+    ])
+    let merged = try expanded.preservingCatalog(catalog)
+    let expandedTags = try merged.applying(to: [question], moduleCode: "WME02")
+    check(merged.catalog.topics.last?.scope != nil && expandedTags[0].topicIDs.count == 2,
+          "Codex can append a suggested topic and assign it alongside existing topics")
+    var incremental = question
+    incremental.text = String(repeating: "A particle moves with constant acceleration. ", count: 6)
+    check(!incremental.requiresVisualContext, "complete text avoids an unnecessary image upload")
+    incremental.text += " Use the graph shown."
+    check(incremental.requiresVisualContext, "graph questions request visual context")
+    incremental.contentSignature = "v1"
+    incremental.classificationSignature = "v1"
+    check(incremental.hasCurrentClassification, "completed question can be resumed without reclassification")
+    incremental.contentSignature = "v2"
+    check(!incremental.hasCurrentClassification, "changed question is queued again")
+    incremental.topicIDs = ["mass", "statics"]
+    check(incremental.matchesAllTopics(["mass", "statics"]) && !incremental.matchesAllTopics(["mass", "energy"]),
+          "combined browsing requires every selected topic")
     var reviewed = question
     reviewed.topicIDs = ["kinematics"]; reviewed.topicsReviewed = true; reviewed.topicSource = "Reviewed"
     check(try response.applying(to: [reviewed], moduleCode: "WME02")[0].topicIDs == ["kinematics"], "manual corrections survive reclassification")
+    let difficultyResponse = TopicClassification(catalog: catalog, assignments: [
+        .init(id: "q1", topicIDs: ["centres-of-mass"], needsReview: false, difficulty: "hard")
+    ])
+    let rated = try difficultyResponse.applying(to: [reviewed], moduleCode: "WME02")[0]
+    check(rated.difficulty == "hard" && rated.topicsReviewed && rated.topicIDs == ["kinematics"],
+          "Codex rates difficulty independently of reviewed topics and examiner evidence")
     let decoded = try JSONDecoder().decode(TopicalQuestion.self, from: JSONEncoder().encode(reviewed))
     check(decoded.topicsReviewed && decoded.topicIDs == reviewed.topicIDs, "topic corrections persist through JSON")
     do {
@@ -1005,6 +1030,9 @@ do {
     let report = "Principal Examiner Feedback October 2025 WCH14. Question 19e was the most difficult question in the paper."
     let quote = "Question 19e was the most difficult question in the paper"
     check(ExaminerReportEvidence.validate(url: source, reportText: report, identity: identity, question: "19e", excerpt: quote), "matching source and quoted question evidence are accepted")
+    check(!ExaminerReportEvidence.validate(url: source, reportText: report, identity: identity, question: "1", excerpt: quote), "question 1 does not match question 19e")
+    let juneReport = "Principal Examiner Feedback June 2025 WCH14. Question 10 was the most difficult question in the paper."
+    check(ExaminerReportEvidence.validate(url: source, reportText: juneReport, identity: .init(code: "WCH14", year: 2025, session: "Jun"), question: "10", excerpt: "Question 10 was the most difficult question in the paper"), "abbreviated June session matches a June report")
     check(!ExaminerReportEvidence.validate(url: source, reportText: report, identity: .init(code: "WCH14", year: 2024, session: "October"), question: "19e", excerpt: quote), "a different exam year is rejected")
     check(!ExaminerReportEvidence.validate(url: URL(string: "https://example.com/report.pdf")!, reportText: report, identity: identity, question: "19e", excerpt: quote), "unverified source hosts are rejected")
     check(!ExaminerReportEvidence.validate(url: source, reportText: report, identity: identity, question: "19e", excerpt: "Question 19e had the lowest success rate of all candidates"), "an invented quotation is rejected")

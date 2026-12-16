@@ -248,7 +248,8 @@ final class NoteStore: ObservableObject {
 
     /// A locally assembled worksheet: save all files before publishing it to the library.
     /// It isn't a fresh blank note, so closing it without writing must never delete it.
-    func createTopicalDocument(data: Data, title: String, folderID: UUID) throws -> NoteMeta {
+    func createTopicalDocument(data: Data, title: String, folderID: UUID,
+                               questions: [TopicalQuestion] = [], catalog: ModuleTopicCatalog? = nil) throws -> NoteMeta {
         guard let document = PDFDocument(data: data), document.pageCount > 0 else {
             throw TopicalQuestions.Failure.invalidSelection
         }
@@ -263,6 +264,27 @@ final class NoteStore: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: target.dir, withIntermediateDirectories: true)
             try data.write(to: target.pdf, options: .atomic)
+            if let catalog = catalog, !questions.isEmpty {
+                // The PDF renderer creates one page per portion.
+                var page = 0
+                var mapped: [TopicalQuestion] = []
+                for question in questions {
+                    var copy = question
+                    copy.id = UUID().uuidString
+                    copy.noteID = id
+                    copy.paperTitle = title
+                    copy.contentSignature = nil
+                    copy.classificationSignature = nil
+                    copy.portions = question.portions.map { _ in
+                        defer { page += 1 }
+                        return QuestionPortion(page: page)
+                    }
+                    mapped.append(copy)
+                }
+                let index = PaperTopicIndex(fingerprint: TopicQuestionIndex.fingerprint(target.pdf),
+                                            catalog: catalog, questions: mapped, pageCount: document.pageCount)
+                try JSONEncoder().encode(index).write(to: target.dir.appendingPathComponent("topics.json"), options: .atomic)
+            }
             try NoteJSON.encoder.encode(meta).write(to: target.meta, options: .atomic)
         } catch {
             try? FileManager.default.removeItem(at: target.dir)
