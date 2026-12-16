@@ -74,7 +74,7 @@ jobs:
     needs: [prepared, native]
     if: ${{ !cancelled() && needs.prepared.result == 'success' && (needs.native.result == 'success' || needs.prepared.outputs.archive_sha256 != '') }}
     # Xcode can cross-compile the iPad app on an Intel Mac.
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - name: Get the code

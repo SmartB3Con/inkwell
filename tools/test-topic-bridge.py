@@ -49,6 +49,11 @@ class BridgeTests(unittest.TestCase):
         connection.close()
         return result
 
+    def test_pdf_detection_rejects_invalid_input(self):
+        for value in ({}, {"pdf": "bm90IHBkZg==", "pageCount": 1}, {"pdf": "JVBERi0=", "pageCount": 0}):
+            with self.assertRaises(ValueError):
+                bridge.detect_pdf(value)
+
     def test_multiple_topics_survive(self):
         self.assertEqual(bridge.validate_result(RESULT, REQUEST)['assignments'][0]['topicIDs'], ['mass', 'statics'])
 

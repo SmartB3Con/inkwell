@@ -445,3 +445,7 @@ The full list of your instructions, kept up to date as new ones come in.
 89. 🛠️ **Batch Codex classification and resume from saved batches.** Reuse unchanged question ratings using content and crop fingerprints. Reclassify changed questions.
 90. 🛠️ **Browse questions matching all selected topics.** Add a combination picker to Topical Questions.
 91. 🛠️ **Upload diagrams selectively.** Send images for short text or visual cues, and flag incomplete image uploads for review. Examiner-report and specification caching remain unchanged. Swift compilation and iPad checks pending.
+92. 🛠️ **Show actual Codex classification and detection counts and surface paper failures.** Retry incomplete classifications. Investigate reported immediate completion on device; the affected papers and error details are not yet available.
+93. 🛠️ **Use Codex to detect question locations from paper images when text detection finds none**, then classify those questions. Visual crops require review. Swift build and iPad verification pending.
+94. 🛠️ **Send the paper PDF to the terminal bridge for Codex to read from a temporary local path when question detection fails.** Compilation, bridge and device checks pending.
+95. 🔨 **Make the repository public and build the IPA on an Apple silicon runner when available.**

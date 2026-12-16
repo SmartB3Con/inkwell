@@ -133,7 +133,7 @@ struct TopicClassifierRequest: Encodable {
     var examinerReport: ExaminerReport? = nil
 }
 
-private final class TopicRedirectPolicy: NSObject, URLSessionTaskDelegate {
+final class TopicRedirectPolicy: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {

@@ -81,13 +81,24 @@ private final class TopicalIndexCoordinator: ObservableObject {
                 status = expired ? "Paused by iPad after \(indexed) of \(notes.count) papers. Completed results were saved." : "Stopped after \(indexed) of \(notes.count) papers."
                 return
             }
-            status = "Indexed \(indexed) of \(notes.count) papers."
+            let questionCount = notes.reduce(0) { $0 + (index.papers[$1.id]?.questions.count ?? 0) }
+            let classifiedCount = notes.reduce(0) { count, note in
+                count + (index.papers[note.id]?.questions.filter { $0.hasCurrentClassification && $0.topicSource.hasPrefix("Codex") }.count ?? 0)
+            }
+            if useCodex {
+                status = "Codex classified \(classifiedCount) of \(questionCount) detected questions in \(indexed) of \(notes.count) papers."
+            } else {
+                status = "Detected \(questionCount) questions in \(indexed) of \(notes.count) papers."
+            }
             var messages: [String] = []
             if !empty.isEmpty {
                 messages.append("No questions detected in \(empty.count) paper(s): \(empty.prefix(5).joined(separator: ", ")). Image-only scans and papers with a different layout may need manual question selection.")
             }
             if !problems.isEmpty { messages.append(problems.prefix(5).joined(separator: "\n")) }
-            if !messages.isEmpty { details = messages.joined(separator: "\n\n") }
+            if !messages.isEmpty {
+                details = messages.joined(separator: "\n\n")
+                status += " \(empty.count) papers had no detected questions. \(problems.count) papers failed. Tap Show indexing details."
+            }
         }
     }
 
