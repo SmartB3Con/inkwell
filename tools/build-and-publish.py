@@ -286,14 +286,14 @@ def watch(workflow, sha, retry_failed=False):
                         "hosted runner", "infrastructure failure"))
         if retry_failed and retry == 0:
             print("Retrying the failed run as requested.", flush=True)
-            gh("run", "rerun", str(run_id), "--repo", REPO, attempts=1)
+            gh("run", "rerun", str(run_id), "--repo", REPO, "--failed", attempts=1)
             time.sleep(10)
             continue
         if capacity and retry < 2:
             print("Hosted runner unavailable. Retrying the same commit in 30s. "
                   "The workflows use Intel Macs to avoid the known ARM queue.", flush=True)
             time.sleep(30)
-            gh("run", "rerun", str(run_id), "--repo", REPO, attempts=1)
+            gh("run", "rerun", str(run_id), "--repo", REPO, "--failed", attempts=1)
             time.sleep(10)
             continue
         print("\n".join(line for line in details.splitlines()

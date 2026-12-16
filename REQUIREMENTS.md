@@ -449,3 +449,4 @@ The full list of your instructions, kept up to date as new ones come in.
 93. 🛠️ **Use Codex to detect question locations from paper images when text detection finds none**, then classify those questions. Visual crops require review. Swift build and iPad verification pending.
 94. 🛠️ **Send the paper PDF to the terminal bridge for Codex to read from a temporary local path when question detection fails.** Compilation, bridge and device checks pending.
 95. 🔨 **Make the repository public and build the IPA on an Apple silicon runner when available.**
+96. 🔨 **Use an Intel IPA runner when Apple silicon capacity prevents acquiring a runner.** Release retries rerun failed jobs.
