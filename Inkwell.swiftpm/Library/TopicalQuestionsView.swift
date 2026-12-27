@@ -29,11 +29,10 @@ private final class TopicalIndexCoordinator: ObservableObject {
 
     @Published private(set) var runs: [UUID: Run] = [:]
     private var indexes: [UUID: IndexReference] = [:]
-    private var pending: [Job] = []
     private var tasks: [UUID: Task<Void, Never>] = [:]
-    private(set) var codexSubject: UUID?
-    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
-    private var expired = false
+    @Published private(set) var codexSubjects: Set<UUID> = []
+    private var backgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
+    private var expired: Set<UUID> = []
 
     func index(for subject: UUID) -> TopicQuestionIndex {
         if let index = indexes[subject]?.value { return index }
@@ -44,36 +43,17 @@ private final class TopicalIndexCoordinator: ObservableObject {
     }
 
     func stop(_ id: UUID) {
-        if let task = tasks[id] {
-            runs[id]?.status = "Stopping…"
-            task.cancel()
-        } else if let position = pending.firstIndex(where: { $0.subject.id == id }) {
-            pending.remove(at: position)
-            runs[id]?.isActive = false
-            runs[id]?.status = "Removed from queue."
-            schedule()
-        }
+        guard let task = tasks[id] else { return }
+        runs[id]?.status = "Stopping…"
+        task.cancel()
     }
 
     func start(notes: [NoteMeta], subject: Folder, store: NoteStore, useCodex: Bool) {
         guard runs[subject.id]?.isActive != true, !notes.isEmpty else { return }
         runs[subject.id] = Run(id: subject.id, name: subject.name, useCodex: useCodex,
-                               status: useCodex ? "Waiting for Codex…" : "Waiting to index locally…")
-        pending.append(Job(notes: notes, subject: subject, store: store, useCodex: useCodex,
-                           index: index(for: subject.id)))
-        schedule()
-    }
-
-    private func schedule() {
-        // Keep OCR and PDF rendering within the iPad's memory budget.
-        let localLimit = 2
-        while let position = pending.firstIndex(where: { job in
-            if job.useCodex { return codexSubject == nil }
-            let localCount = tasks.count - (codexSubject == nil ? 0 : 1)
-            return localCount < localLimit
-        }) {
-            begin(pending.remove(at: position))
-        }
+                               status: "Preparing question index…")
+        begin(Job(notes: notes, subject: subject, store: store, useCodex: useCodex,
+                  index: index(for: subject.id)))
     }
 
     private func begin(_ job: Job) {
@@ -81,15 +61,15 @@ private final class TopicalIndexCoordinator: ObservableObject {
         let id = subject.id
         let index = job.index
         if useCodex {
-            codexSubject = id
-            expired = false
+            codexSubjects.insert(id)
+            expired.remove(id)
             NativeCodexClient.shared.backgroundClassificationAllowed = true
-            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Classify topical papers") { [weak self] in
+            backgroundTasks[id] = UIApplication.shared.beginBackgroundTask(withName: "Classify topical papers") { [weak self] in
                 Task { @MainActor in
-                    guard let self, self.codexSubject == id else { return }
-                    self.expired = true
+                    guard let self, self.codexSubjects.contains(id) else { return }
+                    self.expired.insert(id)
                     self.stop(id)
-                    self.endBackgroundTask()
+                    self.endBackgroundTask(id)
                 }
             }
         }
@@ -99,10 +79,11 @@ private final class TopicalIndexCoordinator: ObservableObject {
                 tasks[id] = nil
                 runs[id]?.isActive = false
                 if useCodex {
-                    endBackgroundTask()
-                    codexSubject = nil
+                    endBackgroundTask(id)
+                    codexSubjects.remove(id)
+                    expired.remove(id)
+                    NativeCodexClient.shared.backgroundClassificationAllowed = !codexSubjects.isEmpty
                 }
-                schedule()
             }
             var problems: [String] = []
             var empty: [String] = []
@@ -142,7 +123,7 @@ private final class TopicalIndexCoordinator: ObservableObject {
                 } catch { problems.append("\(paper.title): \(error.localizedDescription)") }
             }
             if Task.isCancelled {
-                runs[id]?.status = useCodex && expired ? "Paused by iPad after \(indexed) of \(notes.count) papers. Completed results were saved." : "Stopped after \(indexed) of \(notes.count) papers."
+                runs[id]?.status = useCodex && expired.contains(id) ? "Paused by iPad after \(indexed) of \(notes.count) papers. Completed results were saved." : "Stopped after \(indexed) of \(notes.count) papers."
                 return
             }
             let questionCount = notes.reduce(0) { $0 + (index.papers[$1.id]?.questions.count ?? 0) }
@@ -167,11 +148,9 @@ private final class TopicalIndexCoordinator: ObservableObject {
         }
     }
 
-    private func endBackgroundTask() {
-        NativeCodexClient.shared.backgroundClassificationAllowed = false
-        if backgroundTask != .invalid {
+    private func endBackgroundTask(_ id: UUID) {
+        if let backgroundTask = backgroundTasks.removeValue(forKey: id), backgroundTask != .invalid {
             UIApplication.shared.endBackgroundTask(backgroundTask)
-            backgroundTask = .invalid
         }
     }
 }
@@ -274,10 +253,10 @@ struct TopicalQuestionsView: View {
                         }
                     }
                 } header: { Text("Module index") } footer: {
-                    Text("FP1–FP3, M2 and Physics/Chemistry Units 4–6 include specification topic lists. Local matches need review. Codex uses your ChatGPT sign-in to tag question text and diagrams against all relevant topics. Results are saved for offline browsing.")
+                    Text("FP1–FP3, M2 and Physics/Chemistry Units 4–6 include specification topic lists. Codex uses your ChatGPT sign-in to tag question text and diagrams against all relevant topics. Results are saved for offline browsing.")
                 }
 
-                if coordinator.codexSubject == subject.id && TopicServerSettings.connection == .native {
+                if coordinator.codexSubjects == [subject.id] && TopicServerSettings.connection == .native {
                     CodexClassificationActivity()
                 }
 
@@ -301,9 +280,6 @@ struct TopicalQuestionsView: View {
                                         .foregroundColor(.secondary)
                                 }
                             }
-                        }
-                        NavigationLink { TopicQuestionList(store: store, index: topicIndex, catalog: catalog, allowedPaperIDs: includedPaperIDs, needsReview: true, selection: $selection) } label: {
-                            Label("Needs review / unclassified", systemImage: "tag")
                         }
                     } header: { Text("Browse by topic") } footer: { Text("A question with several tags appears under each topic. Adding it twice still selects it only once.") }
                 }
@@ -623,7 +599,6 @@ private struct TopicalPaperView: View {
                                 HStack { Text(question.label).font(.headline); if question.difficulty == "hard" { Image(systemName: "star.fill").foregroundColor(.orange).accessibilityLabel("Codex rated this question hard") } }
                                 Text(question.pageLabel).font(.caption).foregroundColor(.secondary)
                                 if let difficulty = question.difficulty { Text(difficulty.capitalized).font(.caption.bold()).foregroundColor(Theme.accent) }
-                                Text(question.topicSource).font(.caption2).foregroundColor(.secondary)
                                 }
                             }
                         }

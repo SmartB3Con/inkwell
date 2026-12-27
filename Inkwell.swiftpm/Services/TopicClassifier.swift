@@ -83,7 +83,7 @@ struct TopicClassification: Codable {
         result.catalog = original
         result.catalog.topics += additions.map {
             var topic = $0
-            topic.scope = "Codex suggestion based on the specification and paper · needs review"
+            topic.scope = "Codex suggestion based on the specification and paper"
             topic.specificationReference = nil
             return topic
         }
@@ -104,10 +104,14 @@ struct TopicClassification: Codable {
         return questions.map { question in
             guard let assignment = byID[question.id] else { return question }
             var updated = question
-            if let level = assignment.difficulty?.lowercased(), ["easy", "medium", "hard"].contains(level) { updated.difficulty = level }
+            if let level = assignment.difficulty?.lowercased(), ["easy", "medium", "hard"].contains(level) {
+                updated.difficulty = level
+            } else {
+                updated.difficulty = nil
+            }
             guard !question.topicsReviewed else { return updated }
             updated.topicIDs = assignment.topicIDs
-            updated.topicSource = assignment.needsReview || assignment.topicIDs.isEmpty ? "Codex · needs review" : "Codex"
+            updated.topicSource = assignment.topicIDs.isEmpty ? "Unclassified" : "Codex"
             return updated
         }
     }

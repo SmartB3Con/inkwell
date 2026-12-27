@@ -1,6 +1,7 @@
 """Protocol tests only: no Codex account, inference, or external network requests."""
 import base64
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import importlib.util
 import json
@@ -28,7 +29,6 @@ class BridgeTests(unittest.TestCase):
         cls.server = bridge.ThreadingHTTPServer(('127.0.0.1', 0), bridge.Handler)
         cls.server.access_token = 'protocol-test-token'
         cls.server.codex_executable = 'not-invoked'
-        cls.server.job_lock = threading.Lock()
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
 
@@ -129,14 +129,28 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(self.request(length=10_000_001)[0], 413)
             classify.assert_not_called()
 
-    def test_concurrent_request_is_rejected(self):
-        self.server.job_lock.acquire()
-        try:
-            self.assertEqual(self.request()[0], 429)
-        finally:
-            self.server.job_lock.release()
+    def test_two_requests_enter_classification_concurrently(self):
+        both_started = threading.Barrier(2, timeout=2)
 
-    def test_timeout_does_not_leave_bridge_locked(self):
+        def classify(request, executable):
+            both_started.wait()
+            result = copy.deepcopy(RESULT)
+            result["assignments"][0]["id"] = request["questions"][0]["id"]
+            return result
+
+        other = copy.deepcopy(REQUEST)
+        other["questions"][0]["id"] = "q2"
+        with patch.object(bridge, "classify", side_effect=classify):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(self.request, REQUEST)
+                second = pool.submit(self.request, other)
+                first_status, first_result = first.result(timeout=5)
+                second_status, second_result = second.result(timeout=5)
+        self.assertEqual((first_status, second_status), (200, 200))
+        self.assertEqual(first_result["assignments"][0]["id"], "q1")
+        self.assertEqual(second_result["assignments"][0]["id"], "q2")
+
+    def test_bridge_can_process_another_request_after_timeout(self):
         with patch.object(bridge, 'classify', side_effect=subprocess.TimeoutExpired('codex', 150)):
             self.assertEqual(self.request()[0], 504)
         with patch.object(bridge, 'classify', return_value=RESULT):

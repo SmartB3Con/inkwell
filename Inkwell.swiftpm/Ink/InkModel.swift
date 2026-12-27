@@ -95,7 +95,7 @@ struct InkStroke: Identifiable, Equatable {
             return .line
         }
         guard extent < 0.015 else { return nil }
-        return ShapeRecognizer.recognize(points.map(\.location))?.kind == .outline ? .outline : nil
+        return ShapeRecognizer.isLegacyOutline(points.map(\.location)) ? .outline : nil
     }
 
     var uiColor: UIColor {

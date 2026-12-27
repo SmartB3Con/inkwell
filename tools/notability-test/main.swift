@@ -1100,23 +1100,109 @@ do {
         check(abs(InkGeometry.distance(first, last) - 180) < 3, "straightening preserves line length")
     }
     let rotation = CGAffineTransform(rotationAngle: 0.5).concatenating(CGAffineTransform(translationX: 180, y: 180))
+    let roughCircle = (0...120).map { index -> CGPoint in
+        let t = CGFloat(index) * .pi / 60
+        let wobble = 1 + 0.035 * sin(5 * t) + 0.02 * cos(7 * t)
+        return CGPoint(x: 75 * wobble * cos(t), y: 58 * wobble * sin(t)).applying(rotation)
+    }
+    let circle = ShapeRecognizer.recognize(roughCircle)
+    check(circle?.kind == .outline && (circle?.points.count ?? 0) > 60, "an uneven oval sketch resolves to a circle")
+    if let circle = circle {
+        let box = ShapeRecognizer.boundingBox(circle.points)
+        let center = CGPoint(x: box.midX, y: box.midY)
+        let radii = circle.points.map { InkGeometry.distance($0, center) }
+        check(abs(box.width - box.height) < 0.001 && (radii.max() ?? 0) - (radii.min() ?? 0) < 0.001,
+              "a resolved circle has exactly one radius in every direction")
+        check(InkGeometry.distance(center, CGPoint(x: 180, y: 180)) < 3, "circle fit preserves the sketch centre")
+        let adjusted = ShapeRecognizer.outlineInside(circle.points, bounds: CGRect(x: 140, y: 140, width: 75, height: 95))
+        let adjustedBox = ShapeRecognizer.boundingBox(adjusted)
+        check(abs(adjustedBox.width - adjustedBox.height) < 0.001 && adjustedBox.width <= 75.001 &&
+              adjustedBox.minX >= 139.999 && adjustedBox.minY >= 139.999 && adjustedBox.maxY <= 235.001,
+              "a circle fitted to the page edge stays circular and in bounds")
+    }
+    let reverseCircle = ShapeRecognizer.recognize(Array(roughCircle.reversed()), align: false)
+    check(reverseCircle?.kind == .outline, "circle snapping works in either drawing direction and with alignment off")
     let ellipse = (0...120).map { index -> CGPoint in
         let t = CGFloat(index) * .pi / 60
         return CGPoint(x: 88 * cos(t), y: 31 * sin(t)).applying(rotation)
     }
-    let oval = ShapeRecognizer.recognize(ellipse)
-    check(oval?.kind == .outline && (oval?.points.count ?? 0) > 60, "a rotated ellipse fits its own axes")
-    if let oval = oval {
-        let local = oval.points.map { $0.applying(rotation.inverted()) }
-        check(local.allSatisfy { abs(hypot($0.x / 88, $0.y / 31) - 1) < 0.08 }, "ellipse fit preserves rotation and proportions")
+    check(ShapeRecognizer.recognize(ellipse) == nil, "a strongly elongated oval remains freehand")
+    check(ShapeRecognizer.isLegacyOutline(ellipse), "an outline saved as an ellipse by an earlier release remains editable")
+
+    func detectedCorners(_ outline: [CGPoint]) -> [CGPoint] {
+        let ring = Array(outline.dropLast())
+        return ring.indices.compactMap { i in
+            let previous = ring[(i + ring.count - 1) % ring.count]
+            let point = ring[i], next = ring[(i + 1) % ring.count]
+            let incoming = CGVector(dx: point.x - previous.x, dy: point.y - previous.y)
+            let outgoing = CGVector(dx: next.x - point.x, dy: next.y - point.y)
+            let denominator = hypot(incoming.dx, incoming.dy) * hypot(outgoing.dx, outgoing.dy)
+            guard denominator > 0 else { return nil }
+            let cosine = (incoming.dx * outgoing.dx + incoming.dy * outgoing.dy) / denominator
+            return cosine < 0.95 ? point : nil
+        }
+    }
+    func sideLengths(_ corners: [CGPoint]) -> [CGFloat] {
+        corners.indices.map { InkGeometry.distance(corners[$0], corners[($0 + 1) % corners.count]) }
+    }
+    func regularPolygonCheck(_ sketch: [CGPoint], expectedCorners: Int, label: String, align: Bool = false) {
+        let output = ShapeRecognizer.recognize(sketch, align: align)
+        let corners = detectedCorners(output?.points ?? [])
+        check(output?.kind == .outline && corners.count == expectedCorners, "\(label) keeps the intended number of corners")
+        guard corners.count == expectedCorners else { return }
+        let sides = sideLengths(corners)
+        check((sides.max() ?? 0) - (sides.min() ?? 0) < 0.001, "\(label) has equal sides")
+        let expectedTurn = 2 * CGFloat.pi / CGFloat(expectedCorners)
+        check(corners.indices.allSatisfy { index in
+            let a = corners[(index + corners.count - 1) % corners.count]
+            let b = corners[index], c = corners[(index + 1) % corners.count]
+            let ax = b.x - a.x, ay = b.y - a.y, bx = c.x - b.x, by = c.y - b.y
+            let turn = atan2(ax * by - ay * bx, ax * bx + ay * by)
+            return abs(abs(turn) - expectedTurn) < 0.001
+        }, "\(label) has equal angles")
+    }
+    let triangle = ShapeRecognizer.densify([CGPoint(x: 110, y: 45), CGPoint(x: 184, y: 176),
+                                             CGPoint(x: 38, y: 164)], closed: true)
+    regularPolygonCheck(triangle, expectedCorners: 3, label: "a rough triangle", align: true)
+    regularPolygonCheck(Array(triangle.reversed()).map { $0.applying(rotation) }, expectedCorners: 3,
+                        label: "a rotated triangle drawn in reverse")
+    let square = ShapeRecognizer.densify([CGPoint(x: 30, y: 36), CGPoint(x: 159, y: 25),
+                                          CGPoint(x: 153, y: 156), CGPoint(x: 43, y: 148)], closed: true)
+    regularPolygonCheck(square, expectedCorners: 4, label: "a near-square", align: true)
+    for count in [5, 6] {
+        let sketch = (0..<count).map { index -> CGPoint in
+            let theta = 2 * CGFloat.pi * CGFloat(index) / CGFloat(count)
+            return CGPoint(x: 120 + 60 * cos(theta), y: 120 + 68 * sin(theta))
+        }
+        regularPolygonCheck(ShapeRecognizer.densify(sketch, closed: true), expectedCorners: count,
+                            label: "a rough \(count)-sided outline")
     }
     let rectangle = ShapeRecognizer.densify([
         CGPoint(x: -90, y: 20), CGPoint(x: -90, y: -60), CGPoint(x: 90, y: -60),
         CGPoint(x: 90, y: 60), CGPoint(x: -90, y: 60)
     ], closed: true).map { $0.applying(rotation) }
-    check(ShapeRecognizer.recognize(rectangle)?.kind == .outline, "a rotated rectangle can start in the middle of an edge")
-    check(ShapeRecognizer.recognize(Array(ellipse.prefix(85))) == nil, "an open arc does not become a closed shape")
-    check(ShapeRecognizer.recognize(ellipse + Array(ellipse.dropFirst())) == nil, "a retraced loop is not one ellipse")
+    let rectangular = detectedCorners(ShapeRecognizer.recognize(rectangle)?.points ?? [])
+    check(rectangular.count == 4, "a rotated rectangle can start in the middle of an edge")
+    let skewedRectangle = ShapeRecognizer.densify([CGPoint(x: 20, y: 40), CGPoint(x: 200, y: 30),
+                                                    CGPoint(x: 196, y: 115), CGPoint(x: 28, y: 130)], closed: true)
+    let corrected = detectedCorners(ShapeRecognizer.recognize(skewedRectangle)?.points ?? [])
+    check(corrected.count == 4, "a skewed rectangle becomes a four-corner rectangle")
+    for corners in [rectangular, corrected] where corners.count == 4 {
+        let sides = sideLengths(corners)
+        check(abs(sides[0] - sides[2]) < 0.001 && abs(sides[1] - sides[3]) < 0.001 &&
+              (sides.max() ?? 0) > (sides.min() ?? 0) * 1.25, "rectangles preserve unequal adjacent sides and equal opposite sides")
+        check(corners.indices.allSatisfy { index in
+            let a = corners[index], b = corners[(index + 1) % 4], c = corners[(index + 2) % 4]
+            let dot = (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)
+            return abs(dot) < 0.001
+        }, "all rectangle corners are precisely perpendicular")
+    }
+    let concave = ShapeRecognizer.densify([CGPoint(x: 30, y: 20), CGPoint(x: 180, y: 20),
+                                           CGPoint(x: 100, y: 70), CGPoint(x: 180, y: 150),
+                                           CGPoint(x: 30, y: 150)], closed: true)
+    check(ShapeRecognizer.recognize(concave) == nil, "an irregular concave polygon remains freehand")
+    check(ShapeRecognizer.recognize(Array(roughCircle.prefix(85))) == nil, "an open arc does not become a closed shape")
+    check(ShapeRecognizer.recognize(roughCircle + Array(roughCircle.dropFirst())) == nil, "a retraced loop is not one circle")
     let points = ShapeRecognizer.densify([CGPoint(x: 10, y: 10), CGPoint(x: 190, y: 10)], closed: false)
     var stroke = InkStroke(id: UUID(), kind: .pen, style: .ballpoint, color: 0, width: 2,
                            points: points.map { InkPoint($0, pressure: 0.5) })

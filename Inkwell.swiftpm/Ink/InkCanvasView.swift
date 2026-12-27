@@ -860,7 +860,7 @@ final class InkCanvasView: UIView {
             }
             points = ShapeRecognizer.densify([start, boundedLineEnd(from: start, towards: last)], closed: false)
         } else {
-            points = shape.points
+            points = ShapeRecognizer.outlineInside(shape.points, bounds: bounds)
         }
         livePoints = points.map { InkPoint($0, pressure: pressure) }
         didSnapShape = true

@@ -41,7 +41,7 @@ struct ModuleTopicsEditor: View {
                         newTopic = ""
                     }.disabled(newTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            } header: { Text("Topics") } footer: { Text("FP1–FP3, M2 and Physics/Chemistry Units 4–6 have supplied 2018 specification lists. A question can belong to several topics. Unsupported modules can use a draft list from Codex, which needs review.") }
+            } header: { Text("Topics") } footer: { Text("FP1–FP3, M2 and Physics/Chemistry Units 4–6 have supplied 2018 specification lists. A question can belong to several topics. Unsupported modules can use a draft list from Codex.") }
             Button("Save Module & Topics") {
                 do {
                     draft.code = draft.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -214,7 +214,6 @@ struct TopicQuestionList: View {
     var allowedPaperIDs: Set<UUID>
     var topicID: String? = nil
     var requiredTopicIDs: Set<String> = []
-    var needsReview = false
     @Binding var selection: [TopicalQuestion]
     @State private var search = ""
     @State private var difficultyFilter = "all"
@@ -225,7 +224,6 @@ struct TopicQuestionList: View {
             (difficultyFilter == "all" || (difficultyFilter == "unrated" ? $0.difficulty == nil : $0.difficulty == difficultyFilter))
                 && (topicID == nil || $0.topicIDs.contains(topicID!))
                 && $0.matchesAllTopics(requiredTopicIDs)
-                && (!needsReview || $0.topicIDs.isEmpty || (!$0.topicsReviewed && $0.topicSource != "Codex"))
                 && (search.isEmpty || ($0.paperTitle + " " + $0.label + " " + $0.text).localizedCaseInsensitiveContains(search))
         }.sorted { ($0.paperTitle + $0.label).localizedStandardCompare($1.paperTitle + $1.label) == .orderedAscending }
     }
@@ -270,7 +268,7 @@ struct TopicQuestionList: View {
                             if let difficulty = question.difficulty { Text(difficulty.capitalized).font(.caption.bold()).foregroundColor(Theme.accent) }
                             Text(catalog.topics.filter { question.topicIDs.contains($0.id) }.map { $0.name }.joined(separator: " · "))
                                 .font(.caption).foregroundColor(Theme.accent)
-                            Text(question.pageLabel + " · " + question.topicSource).font(.caption2).foregroundColor(.secondary)
+                            Text(question.pageLabel).font(.caption2).foregroundColor(.secondary)
                             }
                         }
                     }
@@ -278,7 +276,7 @@ struct TopicQuestionList: View {
             }
         }
         .navigationTitle(topicID.flatMap { id in catalog.topics.first { $0.id == id }?.name }
-            ?? (!requiredTopicIDs.isEmpty ? "Combined Topics" : (needsReview ? "Needs Review" : "All Questions")))
+            ?? (!requiredTopicIDs.isEmpty ? "Combined Topics" : "All Questions"))
         .searchable(text: $search, prompt: "Find a question or paper")
         .alert("Couldn't save tags", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) { Button("OK", role: .cancel) {} } message: { Text(errorMessage ?? "") }
     }

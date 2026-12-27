@@ -14,7 +14,6 @@ struct PaperTopicIndex: Codable {
     var pageCount: Int
     var detectionVersion: Int? = nil
     var expectedQuestionCount: Int? = nil
-    var bridgeReadFingerprint: String? = nil
 }
 
 @MainActor
@@ -140,13 +139,12 @@ final class TopicQuestionIndex: ObservableObject {
                 }
                 if !questions[index].topicsReviewed && !questions[index].topicSource.hasPrefix("Codex") {
                     questions[index].topicIDs = module.suggestions(for: questions[index].text)
-                    questions[index].topicSource = questions[index].topicIDs.isEmpty ? "Unclassified" : "Local suggestion · needs review"
+                    questions[index].topicSource = questions[index].topicIDs.isEmpty ? "Unclassified" : "Local suggestion"
                 }
             }
             return PaperTopicIndex(fingerprint: stamp, catalog: module, questions: questions,
                                    pageCount: doc.pageCount, detectionVersion: TopicalQuestions.detectionVersion,
-                                   expectedQuestionCount: TopicalQuestions.expectedQuestionCount(in: doc),
-                                   bridgeReadFingerprint: savedIndex?.bridgeReadFingerprint)
+                                   expectedQuestionCount: TopicalQuestions.expectedQuestionCount(in: doc))
         }
         var result = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
         try Task.checkCancellation()
@@ -165,10 +163,9 @@ final class TopicQuestionIndex: ObservableObject {
         // Keep local crops and existing classifications even if the bridge fails.
         try save(result, noteID: note.id, url: url)
         let useBridge = TopicServerSettings.connection == .bridge
-        let needsBridgeRead = useBridge && result.bridgeReadFingerprint != result.fingerprint
         let detectedCount = result.questions.filter { $0.id.hasPrefix("\(note.id)-q") }.count
         let isIncomplete = result.expectedQuestionCount.map { detectedCount < $0 } ?? false
-        if useCodex && (result.questions.isEmpty || isIncomplete || needsBridgeRead) {
+        if useCodex && (result.questions.isEmpty || isIncomplete) {
             let found: [TopicalQuestion]
             if useBridge {
                 progress?("Sending PDF to the Terminal Bridge…")
@@ -196,10 +193,6 @@ final class TopicQuestionIndex: ObservableObject {
             if let latest = papers[note.id], latest.fingerprint == result.fingerprint { result = latest }
             let latestIDs = Set(result.questions.map(\.id))
             result.questions.append(contentsOf: recovered.filter { !latestIDs.contains($0.id) })
-            let numbered = result.questions.filter { $0.id.hasPrefix("\(note.id)-q") }.count
-            if useBridge && numbered >= (result.expectedQuestionCount ?? 1) {
-                result.bridgeReadFingerprint = result.fingerprint
-            }
         }
         try Task.checkCancellation()
         // Persist detection before starting Codex so completed batches survive cancellation.
@@ -228,33 +221,32 @@ final class TopicQuestionIndex: ObservableObject {
                     pictures = await withTaskCancellationHandler(operation: { await imageWorker.value }, onCancel: { imageWorker.cancel() })
                 } else { pictures = [] }
                 try Task.checkCancellation()
+                let pictureCounts = Dictionary(grouping: pictures, by: { $0.questionID }).mapValues { $0.count }
+                let missingPictures = batch.filter {
+                    $0.requiresVisualContext && (pictureCounts[$0.id] ?? 0) < $0.portions.count
+                }
+                guard missingPictures.isEmpty else {
+                    let labels = missingPictures.map { $0.label }.joined(separator: ", ")
+                    throw TopicIndexFailure.server("Couldn't prepare all images for \(labels). Completed questions were saved. Try these papers again.")
+                }
                 var input = TopicClassifierRequest(catalog: result.catalog, paperTitle: note.title,
                     questions: batch.map { .init(id: $0.id, label: $0.label, text: String($0.text.prefix(12_000))) }, pictures: pictures)
                 input.specificationExcerpt = specification
                 if let report { input.examinerReport = .init(sourceURL: report.url.absoluteString, pages: report.pages) }
                 let classified = try await TopicClassifier.classify(input)
-                var response = try classified.preservingCatalog(result.catalog)
-                if result.catalog.topics.isEmpty {
-                    for index in response.assignments.indices { response.assignments[index].needsReview = true }
-                }
+                let response = try classified.preservingCatalog(result.catalog)
                 let rated = try response.applying(to: batch, moduleCode: result.catalog.code)
                 // Keep crop edits made while Codex was working.
                 if let latest = papers[note.id], latest.fingerprint == result.fingerprint { result = latest }
                 let sentQuestions = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0) })
                 let byID = Dictionary(uniqueKeysWithValues: rated.map { ($0.id, $0) })
                 let assignments = Dictionary(uniqueKeysWithValues: response.assignments.map { ($0.id, $0) })
-                let pictureCounts = Dictionary(grouping: pictures, by: { $0.questionID }).mapValues { $0.count }
                 for index in result.questions.indices where ids.contains(result.questions[index].id) {
                     let id = result.questions[index].id
                     guard let sent = sentQuestions[id], sent == result.questions[index],
                           var question = byID[id] else { continue }
-                    // If a necessary diagram could not fit the upload budget, retry it next time.
-                    if question.requiresVisualContext && (pictureCounts[id] ?? 0) < question.portions.count {
-                        question.topicSource = "Codex · diagram review needed"
-                        question.classificationSignature = nil
-                    } else if let assignment = assignments[id], !assignment.topicIDs.isEmpty,
-                              let difficulty = assignment.difficulty?.lowercased(),
-                              ["easy", "medium", "hard"].contains(difficulty) {
+                    // Topic tags are usable independently of the difficulty estimate.
+                    if let assignment = assignments[id], !assignment.topicIDs.isEmpty {
                         question.classificationSignature = question.contentSignature
                     } else {
                         question.classificationSignature = nil

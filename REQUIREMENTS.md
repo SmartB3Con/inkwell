@@ -461,3 +461,14 @@ The full list of your instructions, kept up to date as new ones come in.
 101. 🛠️ **Recover from empty FP1 indexes in the paper view.** Show newly detected questions and offer a Codex retry for the affected paper. iPad verification pending.
 
 102. 🛠️ **Audit question indexing for incomplete papers and edits made while indexing.** Try Codex detection for partial results, preserve newer crops, reject stale writes, and avoid duplicating worksheet pages when the model returns multiple regions on one page.
+
+103. 🛠️ **Remove the Needs Review category and labels from Topical Questions.** Keep all indexed questions browsable.
+
+104. 🛠️ **Finish classification in one run when Codex returns valid topic tags.** An unrated difficulty does not invalidate topic tags.
+
+105. 🛠️ **Run Codex classification for multiple modules concurrently.** Keep separate thread results and cancellation. Read question text first, using images or the PDF on the selected connection when detection is incomplete. Native compilation and iPad verification pending.
+106. 🛠️ **Improve Codex classification.** Consider every subpart and supplied diagram, reuse existing topics, and judge difficulty against the module standard. Report missing required images rather than saving a classification from incomplete input. iPad verification pending.
+
+107. 🛠️ **Resolve only regular geometric shapes when drawing and holding.** Slightly oval circles become true circles. Triangles are equilateral, pentagons and hexagons are regular, rectangles have perpendicular adjacent sides and equal opposite sides, and near-square sketches become exact squares. Leave distinctly irregular shapes as ink. Preserve the centre, intended rotation and proportional resizing, and keep earlier saved outlines editable. Resampling and primitive-fit selection follow established sketch recognition techniques, with least-squares geometric constraints for the final shape. Add regressions for rough shapes, equal radii, equal sides and angles, page-edge fitting, and rejected loops. Numerical checks passed; Swift simulator and physical Pencil verification pending.
+
+108. 🛠️ **Remember the formula sheet's reading position when the overlay is closed.** Restore the last page and position within it on reopening, including from another note or after an app restart. Reset when a new PDF is chosen. iPad verification pending.

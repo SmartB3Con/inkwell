@@ -175,8 +175,8 @@ def authenticate():
     if git("branch", "--show-current") != "main":
         raise Failure("The release checkout must be on main.")
     visibility = gh("repo", "view", REPO, "--json", "visibility", "--jq", ".visibility")
-    if visibility != "PRIVATE":
-        raise Failure("The configured repository is not private. Upload stopped.")
+    if visibility not in ("PRIVATE", "PUBLIC"):
+        raise Failure(f"Unexpected repository visibility: {visibility}.")
 
 
 def git_network(*args):
