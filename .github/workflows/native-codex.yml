@@ -12,60 +12,25 @@ concurrency:
   group: native-codex
   cancel-in-progress: false
 jobs:
-  native:
-    runs-on: macos-latest
-    timeout-minutes: 45
-    outputs:
-      archive_sha256: ${{ steps.ready.outputs.archive_sha256 }}
+  compile:
+    name: Compile ${{ matrix.target }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-ios, aarch64-apple-ios-sim]
     steps:
       - uses: actions/checkout@v4
-      # Cache compilation separately from simulator verification. Bump v1 if the pinned
-      # upstream revision, Rust profile/toolchain or target settings below change.
+      # Each target is cached independently, even if the other target fails.
+      # Bump v1 if the pinned upstream revision, Rust profile or target settings change.
       - uses: actions/cache/restore@v4
-        id: compiled
+        id: slice
         with:
-          path: native-output
-          key: inkwell-native-v1-${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**') }}
-      - name: Reuse an identical native component
-        id: cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
-          COMPILED_HIT: ${{ steps.compiled.outputs.cache-hit }}
-        run: |
-          mkdir -p native-output
-          if [ "$COMPILED_HIT" = 'true' ]; then
-            python3 - <<'PY'
-          from pathlib import Path
-          import hashlib, json, os
-          root = Path('native-output')
-          path = root / 'native-codex.json'
-          meta = json.loads(path.read_text())
-          assert meta['archiveSHA256'] == hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()
-          meta['componentKey'] = os.environ['COMPONENT_KEY']
-          path.write_text(json.dumps(meta, indent=2) + '\n')
-          PY
-            echo 'hit=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if gh release download native-codex --pattern 'native-codex.json' --pattern 'InkwellCodex.xcframework.tar.gz' --dir native-output; then
-            if python3 - <<'PY'
-          from pathlib import Path
-          import hashlib, json, os
-          root = Path('native-output')
-          meta = json.loads((root / 'native-codex.json').read_text())
-          assert meta['componentKey'] == os.environ['COMPONENT_KEY']
-          assert meta['archiveSHA256'] == hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()
-          PY
-            then
-              echo 'hit=true' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          echo 'hit=false' >> "$GITHUB_OUTPUT"
+          path: native-slice
+          key: inkwell-native-slice-v1-${{ matrix.target }}-${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**') }}
       - name: Fetch pinned Apache-licensed Codex sources
-        if: steps.cache.outputs.hit != 'true'
+        if: steps.slice.outputs.cache-hit != 'true'
         run: |
           git init upstream
           git -C upstream remote add origin https://github.com/openai/codex.git
@@ -79,35 +44,77 @@ jobs:
           assert 'members = [' in text
           path.write_text(text.replace('members = [', 'members = [\n    "inkwell-native",', 1))
           PY
-      - name: Install the pinned Rust toolchain and iOS targets
-        if: steps.cache.outputs.hit != 'true'
-        working-directory: upstream/codex-rs
-        run: |
-          rustup show active-toolchain
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-      - name: Build the native library for iPad and simulator
-        if: steps.cache.outputs.hit != 'true'
+      - name: Install the pinned Rust toolchain and iOS target
+        if: steps.slice.outputs.cache-hit != 'true'
         working-directory: upstream/codex-rs
         env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup show active-toolchain
+          rustup target add "$TARGET"
+      - name: Build the native library
+        if: steps.slice.outputs.cache-hit != 'true'
+        working-directory: upstream/codex-rs
+        env:
+          TARGET: ${{ matrix.target }}
           IPHONEOS_DEPLOYMENT_TARGET: '16.0'
           CARGO_PROFILE_RELEASE_OPT_LEVEL: s
           CARGO_PROFILE_RELEASE_DEBUG: 'false'
           CARGO_PROFILE_RELEASE_PANIC: unwind
+        run: cargo build --release -p inkwell-native-codex --target "$TARGET"
+      - name: Stage library and license notices
+        if: steps.slice.outputs.cache-hit != 'true'
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          cargo build --release -p inkwell-native-codex --target aarch64-apple-ios
-          cargo build --release -p inkwell-native-codex --target aarch64-apple-ios-sim
+          mkdir -p native-slice/Licenses
+          cp "upstream/codex-rs/target/$TARGET/release/libinkwell_native_codex.a" native-slice/
+          cp upstream/LICENSE native-slice/Licenses/Codex-LICENSE.txt
+          if [ -f upstream/NOTICE ]; then cp upstream/NOTICE native-slice/Licenses/Codex-NOTICE.txt; fi
+          cd native-slice
+          shasum -a 256 libinkwell_native_codex.a Licenses/* > SHA256SUMS
+      - name: Verify the native library
+        working-directory: native-slice
+        run: shasum -a 256 -c SHA256SUMS
+      - uses: actions/cache/save@v4
+        if: steps.slice.outputs.cache-hit != 'true'
+        with:
+          path: native-slice
+          key: ${{ steps.slice.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: native-slice/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 3
+          overwrite: true
+
+  native:
+    needs: compile
+    runs-on: macos-26
+    timeout-minutes: 30
+    outputs:
+      archive_sha256: ${{ steps.ready.outputs.archive_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-aarch64-apple-ios*
+          path: native-slices
       - name: Package framework and license notices
-        if: steps.cache.outputs.hit != 'true'
         env:
           COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
         run: |
+          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+            (cd "native-slices/native-$target" && shasum -a 256 -c SHA256SUMS)
+          done
           xcodebuild -create-xcframework \
-            -library upstream/codex-rs/target/aarch64-apple-ios/release/libinkwell_native_codex.a -headers NativeCodex/include \
-            -library upstream/codex-rs/target/aarch64-apple-ios-sim/release/libinkwell_native_codex.a -headers NativeCodex/include \
+            -library native-slices/native-aarch64-apple-ios/libinkwell_native_codex.a -headers NativeCodex/include \
+            -library native-slices/native-aarch64-apple-ios-sim/libinkwell_native_codex.a -headers NativeCodex/include \
             -output InkwellCodex.xcframework
-          mkdir -p Licenses
-          cp upstream/LICENSE Licenses/Codex-LICENSE.txt
-          if [ -f upstream/NOTICE ]; then cp upstream/NOTICE Licenses/Codex-NOTICE.txt; fi
+          cp -R native-slices/native-aarch64-apple-ios/Licenses Licenses
+          mkdir -p native-output
           tar -czf native-output/InkwellCodex.xcframework.tar.gz InkwellCodex.xcframework Licenses
           python3 - <<'PY'
           from pathlib import Path
@@ -118,11 +125,6 @@ jobs:
                   'archiveSHA256': hashlib.sha256((root / 'InkwellCodex.xcframework.tar.gz').read_bytes()).hexdigest()}
           (root / 'native-codex.json').write_text(json.dumps(meta, indent=2) + '\n')
           PY
-      - uses: actions/cache/save@v4
-        if: steps.compiled.outputs.cache-hit != 'true'
-        with:
-          path: native-output
-          key: ${{ steps.compiled.outputs.cache-primary-key }}
       - name: Exercise the native engine in the iOS simulator
         run: |
           mkdir -p native-smoke-framework
