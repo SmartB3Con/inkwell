@@ -208,6 +208,31 @@ def find_run(workflow, sha):
     raise Failure(f"No {workflow} run appeared for {sha}.")
 
 
+def successful_app_checks(sha):
+    # These files do not affect the app or the iOS regression test's inputs.
+    harmless = {".gitignore", "Build-Inkwell.cmd", "BUILD-AND-PUBLISH.md",
+                "tools/build-and-publish.py", "REQUIREMENTS.md", "README.md",
+                "SIDESTORE-SETUP.md", "SPECIFICATION-TOPICS.md",
+                ".github/workflows/build-ipa.yml", ".github/workflows/build-ipa-verified.yml",
+                ".github/workflows/native-codex.yml", ".github/workflows/package-device-ipa.yml"}
+    runs = json.loads(gh("run", "list", "--repo", REPO, "--workflow", "notability-test.yml",
+                         "--branch", "main", "--status", "success", "--limit", "30",
+                         "--json", "databaseId,headSha,status,conclusion,url"))
+    for run in runs:
+        if run["status"] != "completed" or run["conclusion"] != "success":
+            continue
+        candidate = run["headSha"]
+        if candidate == sha:
+            return run
+        try:
+            changed = set(git("diff", "--name-only", candidate, sha, "--").splitlines())
+        except Failure:
+            continue
+        if changed <= harmless:
+            return run
+    return None
+
+
 def build_commit(head):
     # Documentation and this Windows launcher do not affect either build.
     # Reuse an existing run after a docs-only push instead of canceling it.
@@ -215,7 +240,8 @@ def build_commit(head):
                          "--branch", "main", "--limit", "10", "--json", "headSha,status,conclusion"))
     harmless = {".gitignore", "Build-Inkwell.cmd", "BUILD-AND-PUBLISH.md",
                 "tools/build-and-publish.py", "REQUIREMENTS.md", "README.md",
-                "SIDESTORE-SETUP.md", "SPECIFICATION-TOPICS.md"}
+                "SIDESTORE-SETUP.md", "SPECIFICATION-TOPICS.md",
+                ".github/workflows/package-device-ipa.yml"}
     for run in runs:
         candidate = run["headSha"]
         if candidate == head:
@@ -223,9 +249,7 @@ def build_commit(head):
         try:
             changed = set(git("diff", "--name-only", candidate, head, "--").splitlines())
             if changed <= harmless:
-                checks = json.loads(gh("run", "list", "--repo", REPO, "--workflow", "notability-test.yml",
-                                        "--commit", candidate, "--limit", "1", "--json", "headSha"))
-                if checks and checks[0]["headSha"] == candidate:
+                if successful_app_checks(candidate):
                     print(f"Reusing the build for {candidate[:12]}; only documentation or launcher files changed.", flush=True)
                     return candidate
         except Failure:
@@ -432,7 +456,11 @@ def main():
             save_state(state["root"], snapshot(CHECKOUT))
     sha = build_commit(sha)
     build = watch("build-ipa.yml", sha, args.retry)
-    watch("notability-test.yml", sha, args.retry)
+    checks = successful_app_checks(sha)
+    if checks:
+        print(f"Reusing passing app checks for identical app and test inputs: {checks['url']}", flush=True)
+    else:
+        watch("notability-test.yml", sha, args.retry)
     OUTPUT.mkdir(exist_ok=True)
     folder = OUTPUT / f"{build['number']}-{sha[:12]}"
     folder.mkdir(exist_ok=True)
