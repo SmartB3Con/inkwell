@@ -14,12 +14,17 @@ concurrency:
 jobs:
   compile:
     name: Compile ${{ matrix.target }}
-    runs-on: macos-26
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        target: [aarch64-apple-ios, aarch64-apple-ios-sim]
+        include:
+          # Both Intel and Apple silicon Xcode runners can build an arm64 iPad library.
+          - target: aarch64-apple-ios
+            runner: macos-15-intel
+          - target: aarch64-apple-ios-sim
+            runner: macos-15
     steps:
       - uses: actions/checkout@v4
       # Each target is cached independently, even if the other target fails.
@@ -28,7 +33,7 @@ jobs:
         id: slice
         with:
           path: native-slice
-          key: inkwell-native-slice-v1-${{ matrix.target }}-${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**') }}
+          key: inkwell-native-slice-v1-${{ matrix.target }}-${{ matrix.runner }}-${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**') }}
       - name: Fetch pinned Apache-licensed Codex sources
         if: steps.slice.outputs.cache-hit != 'true'
         run: |
@@ -92,7 +97,7 @@ jobs:
 
   native:
     needs: compile
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 30
     outputs:
       archive_sha256: ${{ steps.ready.outputs.archive_sha256 }}
