@@ -1,0 +1,120 @@
+name: Package IPA directly from compiled iPad library
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Build Inkwell app run with a successful iPad native library job
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: device-ipa-${{ inputs.source_run }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - name: Verify the source run and compiled iPad library
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+        run: |
+          gh run view "$SOURCE_RUN" --json workflowName,headBranch,headSha,number,jobs > run.json
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, os, re
+          run = json.loads(Path('run.json').read_text())
+          assert run['workflowName'] == 'Build Inkwell app (.ipa)'
+          assert run['headBranch'] == 'main' and re.fullmatch(r'[0-9a-f]{40}', run['headSha'])
+          assert isinstance(run['number'], int) and run['number'] > 0
+          assert any(job['name'] == 'native / Compile aarch64-apple-ios' and job['conclusion'] == 'success'
+                     for job in run['jobs']), 'The compiled device library must be complete.'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f"sha={run['headSha']}\nnumber={run['number']}\n")
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-aarch64-apple-ios
+          run-id: ${{ inputs.source_run }}
+          github-token: ${{ github.token }}
+          path: native-slice
+      - name: Verify and package the arm64 iPad library
+        run: |
+          (cd native-slice && shasum -a 256 -c SHA256SUMS)
+          test "$(lipo -archs native-slice/libinkwell_native_codex.a)" = 'arm64'
+          mkdir -p Frameworks
+          xcodebuild -create-xcframework -library native-slice/libinkwell_native_codex.a \
+            -headers NativeCodex/include -output Frameworks/InkwellCodex.xcframework
+          cp -R native-slice/Licenses Frameworks/Licenses
+
+      - name: Install XcodeGen
+        run: bash tools/prepare-xcodegen.sh
+
+      - name: Copy the app sources out of the Swift Playgrounds package
+        run: |
+          rm -rf AppSources
+          mkdir -p AppSources
+          rsync -a --exclude 'Package.swift' --exclude '.*' Inkwell.swiftpm/ AppSources/
+          cp Frameworks/Licenses/* AppSources/Resources/NativeCodexNotices/
+
+      - name: Stamp the build (shown in Settings and Note Info)
+        run: |
+          cat > AppSources/App/BuildInfo.swift <<EOF
+          enum BuildInfo {
+              static let commit = "$(git rev-parse --short HEAD)"
+              static let date = "$(date -u +'%-d %b %Y, %H:%M') UTC"
+              static var label: String { date.isEmpty ? commit : "\(commit) · \(date)" }
+          }
+          EOF
+
+      - name: Number the version (3.1.<run>), including a new repository's first build
+        run: |
+          # A new account/repo starts at run 1. Keep both versions newer than existing 3.0 builds.
+          version="3.1.${{ steps.source.outputs.number }}"
+          build_number=$((1000 + ${{ steps.source.outputs.number }}))
+          sed -i '' \
+            -e "s/CFBundleShortVersionString: \"3.0\"/CFBundleShortVersionString: \"$version\"/" \
+            -e "s/CFBundleVersion: \"1\"/CFBundleVersion: \"$build_number\"/" \
+            -e "s/MARKETING_VERSION: \"3.0\"/MARKETING_VERSION: \"$version\"/" \
+            -e "s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$build_number\"/" \
+            project.yml
+          grep -n "$version" project.yml
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      - name: Build
+        run: |
+          xcodebuild \
+            -project Inkwell.xcodeproj \
+            -scheme Inkwell \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            -quiet \
+            build
+
+      - name: Package Inkwell.ipa
+        run: |
+          rm -rf Payload Inkwell.ipa
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Inkwell.app Payload/
+          zip -qry Inkwell.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Inkwell-device-ipa
+          path: Inkwell.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
