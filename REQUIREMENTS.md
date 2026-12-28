@@ -449,7 +449,7 @@ The full list of your instructions, kept up to date as new ones come in.
 93. 🛠️ **Use Codex to detect question locations from paper images when text detection finds none**, then classify those questions. Visual crops require review. Swift build and iPad verification pending.
 94. 🛠️ **Send the paper PDF to the terminal bridge for Codex to read from a temporary local path when question detection fails.** Compilation, bridge and device checks pending.
 95. 🔨 **Make the repository public and build the IPA on an Apple silicon runner when available.**
-96. 🔨 **Use an Intel IPA runner when Apple silicon capacity prevents acquiring a runner.** Release retries rerun failed jobs. Compile the native iPad and simulator libraries on separate Mac runners, using Intel cross-compilation when Apple silicon capacity is unavailable, and cache each target independently so one timeout does not discard the other build.
+96. 🔨 **Use an Intel IPA runner when Apple silicon capacity prevents acquiring a runner.** Release retries rerun failed jobs. Compile the native iPad and simulator libraries on separate Mac runners and cache each target independently so one timeout does not discard the other build. When Apple silicon runners cannot be acquired, use the Intel simulator and smoke test, with Apple silicon still selectable in the native workflow.
 
 97. 🛠️ **Recover missing M2 question boundaries with on-device OCR.** Retry older indexes while preserving saved questions and edits. iPad verification pending.
 98. ⏳ **Investigate automatic updates for the iPad app without SideStore.** TestFlight requires an Apple Developer Program account.

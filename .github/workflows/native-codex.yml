@@ -1,7 +1,18 @@
 name: Build native Codex component
 on:
   workflow_dispatch:
+    inputs:
+      simulator_arch:
+        description: Native simulator architecture
+        type: choice
+        options: [x86_64, arm64]
+        default: x86_64
   workflow_call:
+    inputs:
+      simulator_arch:
+        description: Native simulator architecture
+        type: string
+        default: x86_64
     outputs:
       archive_sha256:
         description: Verified native component archive digest
@@ -23,8 +34,10 @@ jobs:
           # Both Intel and Apple silicon Xcode runners can build an arm64 iPad library.
           - target: aarch64-apple-ios
             runner: macos-15-intel
-          - target: aarch64-apple-ios-sim
-            runner: macos-15
+            cache_profile: v1
+          - target: ${{ inputs.simulator_arch == 'arm64' && 'aarch64-apple-ios-sim' || 'x86_64-apple-ios' }}
+            runner: ${{ inputs.simulator_arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+            cache_profile: smoke-v1
     steps:
       - uses: actions/checkout@v4
       # Each target is cached independently, even if the other target fails.
@@ -33,7 +46,7 @@ jobs:
         id: slice
         with:
           path: native-slice
-          key: inkwell-native-slice-v1-${{ matrix.target }}-${{ matrix.runner }}-${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**') }}
+          key: inkwell-native-slice-${{ matrix.cache_profile }}-${{ matrix.target }}-${{ matrix.runner }}-${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**') }}
       - name: Fetch pinned Apache-licensed Codex sources
         if: steps.slice.outputs.cache-hit != 'true'
         run: |
@@ -66,7 +79,15 @@ jobs:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: s
           CARGO_PROFILE_RELEASE_DEBUG: 'false'
           CARGO_PROFILE_RELEASE_PANIC: unwind
-        run: cargo build --release -p inkwell-native-codex --target "$TARGET"
+        run: |
+          # The simulator library exercises the protocol and C interface. Keep the
+          # production iPad optimization profile and use faster compilation for smoke tests.
+          if [ "$TARGET" != 'aarch64-apple-ios' ]; then
+            export CARGO_PROFILE_RELEASE_LTO=false
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=1
+          fi
+          cargo build --release -p inkwell-native-codex --target "$TARGET"
       - name: Stage library and license notices
         if: steps.slice.outputs.cache-hit != 'true'
         env:
@@ -97,7 +118,7 @@ jobs:
 
   native:
     needs: compile
-    runs-on: macos-latest
+    runs-on: ${{ inputs.simulator_arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 30
     outputs:
       archive_sha256: ${{ steps.ready.outputs.archive_sha256 }}
@@ -105,18 +126,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: native-aarch64-apple-ios*
+          pattern: native-*
           path: native-slices
       - name: Package framework and license notices
         env:
+          SIMULATOR_TARGET: ${{ inputs.simulator_arch == 'arm64' && 'aarch64-apple-ios-sim' || 'x86_64-apple-ios' }}
           COMPONENT_KEY: ${{ hashFiles('NativeCodex/Cargo.toml', 'NativeCodex/src/**', 'NativeCodex/include/**', '.github/workflows/native-codex.yml') }}
         run: |
-          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+          for target in aarch64-apple-ios "$SIMULATOR_TARGET"; do
             (cd "native-slices/native-$target" && shasum -a 256 -c SHA256SUMS)
           done
           xcodebuild -create-xcframework \
             -library native-slices/native-aarch64-apple-ios/libinkwell_native_codex.a -headers NativeCodex/include \
-            -library native-slices/native-aarch64-apple-ios-sim/libinkwell_native_codex.a -headers NativeCodex/include \
+            -library "native-slices/native-$SIMULATOR_TARGET/libinkwell_native_codex.a" -headers NativeCodex/include \
             -output InkwellCodex.xcframework
           cp -R native-slices/native-aarch64-apple-ios/Licenses Licenses
           mkdir -p native-output
@@ -131,6 +153,8 @@ jobs:
           (root / 'native-codex.json').write_text(json.dumps(meta, indent=2) + '\n')
           PY
       - name: Exercise the native engine in the iOS simulator
+        env:
+          SIMULATOR_ARCH: ${{ inputs.simulator_arch == 'arm64' && 'arm64' || 'x86_64' }}
         run: |
           mkdir -p native-smoke-framework
           tar -xzf native-output/InkwellCodex.xcframework.tar.gz -C native-smoke-framework
@@ -144,7 +168,7 @@ jobs:
           PY
           )
           xcrun --sdk iphonesimulator swiftc -swift-version 5 \
-            -target arm64-apple-ios16.0-simulator \
+            -target "$SIMULATOR_ARCH-apple-ios16.0-simulator" \
             -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             -import-objc-header NativeCodex/include/InkwellCodex.h \
             tools/native-codex-smoke/main.swift "$library" \
