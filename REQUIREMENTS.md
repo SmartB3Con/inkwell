@@ -426,51 +426,53 @@ The full list of your instructions, kept up to date as new ones come in.
 
 72. ✅ **Provide a Windows command to push changes, monitor GitHub builds and checks, and update the existing SideStore source without a Codex session.** Build-Inkwell.cmd uses the local GitHub CLI login, retries hosted-runner capacity failures, verifies the IPA and public source, and records failure logs. The IPA build and simulator checks run on Intel Macs. When the Codex engine inputs match a previously tested build, the IPA build verifies and reuses that engine. GitHub availability and quotas still apply.
 
-73. 🛠️ **Format responses in the Send to GPT pane**, including Markdown and readable mathematical expressions. Implemented locally; compilation and iPad verification pending at the owner's request.
-74. 🛠️ **Make paper selection optional when making topical questions.** Include available papers by default, offer an optional paper filter, and allow all matching topic questions to be added at once. Compilation and iPad verification pending.
-75. 🛠️ **Limit topical papers to the selected module.** Include that module’s papers automatically, with an optional paper filter.
-76. 🛠️ **Organize automatic backups by divider and module, with each note stored as an .inkwell file.** Keep legacy backups restorable. Compilation and file-provider restore checks pending.
-77. 🛠️ **Fix local paper indexing.** Try the paper title for its module code, continue past individual paper errors, and report papers where no questions were detected. Further diagnosis depends on the reported symptom. Compilation and iPad checks pending.
-78. 🛠️ **Fix FP1 files missing from indexing and previews.** Recognise FP module names, refresh saved indexes as papers are added, retry empty detection results, and show retry when a question preview cannot load. The two affected files and their exact failure are not yet available for verification.
-79. 🛠️ **Recognise FP1 paper filenames starting with `wfm01_01_que`**, including when the note has been renamed. Use the original import filename as a module-code fallback. Device verification remains pending.
-80. 🛠️ **Keep topical classification running when the topical screen closes.** Preserve progress and per-paper results, allow stopping from the same module, and request time from iPadOS when the app is backgrounded. iPadOS can still suspend work; background and device checks are pending.
-81. 🛠️ **Keep topical questions within the chosen subject.** The paper list, classification, browsing and topic counts use the selected subject only.
-82. 🛠️ **Review the app for bugs.** Fixed chat cancellation state, safer backup restore, index correction preservation, and examiner question-number matching. Full iOS build and device checks remain pending.
-83. 🛠️ **Show the question image immediately when opening a topical question, with an Adjust Crop button.** Remove extracted question text from the detail screen while retaining topic and evidence controls. Compilation and iPad checks pending.
-84. 🛠️ **Remove topic selection buttons from the question detail screen.** Save crop adjustments without changing topic classifications. Compilation and iPad checks pending.
-85. 🛠️ **Let Codex independently rate all questions for difficulty.** Consider verified examiner reports when available. Show a star in the note toolbar for hard questions on the current page, including generated topical documents. Preserve ratings when creating the document. Compilation and iPad checks pending.
-86. 🛠️ **Use one Select All / Deselect All toggle in the topical paper picker.** Apply it to the displayed papers in the selected module. Compilation and iPad checks pending.
-87. 🛠️ **Remove the working-page option from topical document creation.** Generate only question portions. Compilation and iPad checks pending.
-88. 🛠️ **Allow Codex to add missing topic concepts dynamically.** Preserve existing IDs and specification metadata, mark additions as suggestions, and allow multiple topic IDs per question. Compilation and iPad checks pending.
-89. 🛠️ **Batch Codex classification and resume from saved batches.** Reuse unchanged question ratings using content and crop fingerprints. Reclassify changed questions.
-90. 🛠️ **Browse questions matching all selected topics.** Add a combination picker to Topical Questions.
-91. 🛠️ **Upload diagrams selectively.** Send images for short text or visual cues, and flag incomplete image uploads for review. Examiner-report and specification caching remain unchanged. Swift compilation and iPad checks pending.
-92. 🛠️ **Show actual Codex classification and detection counts and surface paper failures.** Retry incomplete classifications. Investigate reported immediate completion on device; the affected papers and error details are not yet available.
-93. 🛠️ **Use Codex to detect question locations from paper images when text detection finds none**, then classify those questions. Visual crops require review. Swift build and iPad verification pending.
-94. 🛠️ **Send the paper PDF to the terminal bridge for Codex to read from a temporary local path when question detection fails.** Compilation, bridge and device checks pending.
-95. 🔨 **Make the repository public and build the IPA on an Apple silicon runner when available.**
-96. 🔨 **Use an Intel IPA runner when Apple silicon capacity prevents acquiring a runner.** Release retries rerun failed jobs. Compile the native iPad and simulator libraries on separate Mac runners and cache each target independently so one timeout does not discard the other build. When Apple silicon runners cannot be acquired, use the Intel simulator and smoke test, with Apple silicon still selectable in the native workflow.
+73. ✅ **Format responses in the Send to GPT pane**, including Markdown and readable mathematical expressions. iPad verification pending.
+74. ✅ **Make paper selection optional when making topical questions.** Include available papers by default, offer an optional paper filter, and allow all matching topic questions to be added at once. iPad verification pending.
+75. ✅ **Limit topical papers to the selected module.** Include that module’s papers automatically, with an optional paper filter.
+76. ✅ **Organize automatic backups by divider and module, with each note stored as an .inkwell file.** Keep legacy backups restorable. File-provider restore checks pending.
+77. ✅ **Fix local paper indexing.** Try the paper title for its module code, continue past individual paper errors, and report papers where no questions were detected. Further diagnosis depends on the reported symptom. iPad checks pending.
+78. ✅ **Fix FP1 files missing from indexing and previews.** Recognise FP module names, refresh saved indexes as papers are added, retry empty detection results, and show retry when a question preview cannot load. The two affected files and their exact failure are not yet available for verification.
+79. ✅ **Recognise FP1 paper filenames starting with `wfm01_01_que`**, including when the note has been renamed. Use the original import filename as a module-code fallback. Device verification remains pending.
+80. ✅ **Keep topical classification running when the topical screen closes.** Preserve progress and per-paper results, allow stopping from the same module, and request time from iPadOS when the app is backgrounded. iPadOS can still suspend work; background and device checks are pending.
+81. ✅ **Keep topical questions within the chosen subject.** The paper list, classification, browsing and topic counts use the selected subject only.
+82. ✅ **Review the app for bugs.** Fixed chat cancellation state, safer backup restore, index correction preservation, and examiner question-number matching. Device checks remain pending.
+83. ✅ **Show the question image immediately when opening a topical question, with an Adjust Crop button.** Remove extracted question text from the detail screen while retaining crop and evidence controls. iPad checks pending.
+84. ✅ **Remove topic selection buttons from the question detail screen.** Save crop adjustments without changing topic classifications. iPad checks pending.
+85. ✅ **Let Codex independently rate all questions for difficulty.** Consider verified examiner reports when available. Show a star in the note toolbar for hard questions on the current page, including generated topical documents. Preserve ratings when creating the document. iPad checks pending.
+86. ✅ **Use one Select All / Deselect All toggle in the topical paper picker.** Apply it to the displayed papers in the selected module. iPad checks pending.
+87. ✅ **Remove the working-page option from topical document creation.** Generate only question portions. iPad checks pending.
+88. ✅ **Allow Codex to add missing topic concepts dynamically.** Preserve existing IDs and specification metadata, mark additions as suggestions, and allow multiple topic IDs per question. iPad checks pending.
+89. ✅ **Batch Codex classification and resume from saved batches.** Reuse unchanged question ratings using content and crop fingerprints. Reclassify changed questions.
+90. ✅ **Browse questions matching all selected topics.** Add a combination picker to Topical Questions.
+91. ✅ **Upload diagrams selectively.** Send images for short text or visual cues and report missing required images so incomplete classifications can be retried. Examiner-report and specification caching remain unchanged. iPad checks pending.
+92. ✅ **Show actual Codex classification and detection counts and surface paper failures.** Retry incomplete classifications. Investigate reported immediate completion on device; the affected papers and error details are not yet available.
+93. ✅ **Use Codex to detect question locations from paper images when text detection finds none**, then classify those questions. Question crops can be adjusted when necessary. iPad verification pending.
+94. ✅ **Send the paper PDF to the terminal bridge for Codex to read from a temporary local path when question detection fails.** Bridge tests passed; iPad checks pending.
+95. ✅ **Make the repository public and build the IPA on an Apple silicon runner when available.**
+96. ✅ **Use an Intel IPA runner when Apple silicon capacity prevents acquiring a runner.** Release retries rerun failed jobs. Compile the native iPad and simulator libraries on separate Mac runners and cache each target independently so one timeout does not discard the other build. When Apple silicon runners cannot be acquired, use the Intel simulator and smoke test, with Apple silicon still selectable in the native workflow.
 
-97. 🛠️ **Recover missing M2 question boundaries with on-device OCR.** Retry older indexes while preserving saved questions and edits. iPad verification pending.
+97. ✅ **Recover missing M2 question boundaries with on-device OCR.** Retry older indexes while preserving saved questions and edits. iPad verification pending.
 98. ⏳ **Investigate automatic updates for the iPad app without SideStore.** TestFlight requires an Apple Developer Program account.
 
-99. 🛠️ **Send the full past-paper PDF on the Codex indexing route when Terminal Bridge is selected.** Preserve previous results and show bridge errors and retry instructions.
+99. ✅ **Use text-first paper indexing with a full-PDF Codex fallback.** When detection is incomplete, send the full past-paper PDF through the selected connection where supported. Preserve previous results and show bridge errors and retry instructions.
 
-100. 🛠️ **Allow indexing across multiple modules and show their progress in one place.** Run up to two local module jobs in parallel and queue Codex jobs. Each module has independent progress and cancellation.
+100. ✅ **Allow indexing across multiple modules and show their progress in one place.** Run local and Codex indexing independently across modules. Each module has independent progress and cancellation.
 
-101. 🛠️ **Recover from empty FP1 indexes in the paper view.** Show newly detected questions and offer a Codex retry for the affected paper. iPad verification pending.
+101. ✅ **Recover from empty FP1 indexes in the paper view.** Show newly detected questions and offer a Codex retry for the affected paper. iPad verification pending.
 
-102. 🛠️ **Audit question indexing for incomplete papers and edits made while indexing.** Try Codex detection for partial results, preserve newer crops, reject stale writes, and avoid duplicating worksheet pages when the model returns multiple regions on one page.
+102. ✅ **Audit question indexing for incomplete papers and edits made while indexing.** Try Codex detection for partial results, preserve newer crops, reject stale writes, and avoid duplicating worksheet pages when the model returns multiple regions on one page.
 
-103. 🛠️ **Remove the Needs Review category and labels from Topical Questions.** Keep all indexed questions browsable.
+103. ✅ **Remove the Needs Review category and labels from Topical Questions.** Keep all indexed questions browsable.
 
-104. 🛠️ **Finish classification in one run when Codex returns valid topic tags.** An unrated difficulty does not invalidate topic tags.
+104. ✅ **Finish classification in one run when Codex returns valid topic tags.** An unrated difficulty does not invalidate topic tags.
 
-105. 🛠️ **Run Codex classification for multiple modules concurrently.** Keep separate thread results and cancellation. Read question text first, using images or the PDF on the selected connection when detection is incomplete. Native compilation and iPad verification pending.
-106. 🛠️ **Improve Codex classification.** Consider every subpart and supplied diagram, reuse existing topics, and judge difficulty against the module standard. Report missing required images rather than saving a classification from incomplete input. iPad verification pending.
+105. ✅ **Run Codex classification for multiple modules concurrently.** Keep separate thread results and cancellation. Read question text first, using images or the PDF on the selected connection when detection is incomplete. iPad verification pending.
+106. ✅ **Improve Codex classification.** Consider every subpart and supplied diagram, reuse existing topics, and judge difficulty against the module standard. Report missing required images rather than saving a classification from incomplete input. iPad verification pending.
 
-107. 🛠️ **Resolve only regular geometric shapes when drawing and holding.** Slightly oval circles become true circles. Triangles are equilateral, pentagons and hexagons are regular, rectangles have perpendicular adjacent sides and equal opposite sides, and near-square sketches become exact squares. Leave distinctly irregular shapes as ink. Preserve the centre, intended rotation and proportional resizing, and keep earlier saved outlines editable. Resampling and primitive-fit selection follow established sketch recognition techniques, with least-squares geometric constraints for the final shape. Add regressions for rough shapes, equal radii, equal sides and angles, page-edge fitting, and rejected loops. Numerical checks passed; Swift simulator and physical Pencil verification pending.
+107. ✅ **Resolve only regular geometric shapes when drawing and holding.** Slightly oval circles become true circles. Triangles are equilateral, pentagons and hexagons are regular, rectangles have perpendicular adjacent sides and equal opposite sides, and near-square sketches become exact squares. Leave distinctly irregular shapes as ink. Preserve the centre, intended rotation and proportional resizing, and keep earlier saved outlines editable. Resampling and primitive-fit selection follow established sketch recognition techniques, with least-squares geometric constraints for the final shape. Add regressions for rough shapes, equal radii, equal sides and angles, page-edge fitting, and rejected loops. Numerical and Swift simulator checks passed. Physical Pencil verification pending.
 
-108. 🛠️ **Remember the formula sheet's reading position when the overlay is closed.** Restore the last page and position within it on reopening, including from another note or after an app restart. Reset when a new PDF is chosen. iPad verification pending.
+108. ✅ **Remember the formula sheet's reading position when the overlay is closed.** Restore the last page and position within it on reopening, including from another note or after an app restart. Reset when a new PDF is chosen. iPad verification pending.
 
-109. 🔨 **Allow direct IPA packaging as soon as the iPad native library has compiled.** Use the exact source run and verify the arm64 library and IPA, with simulator verification running independently. Reuse successful app checks when the app sources and test inputs are identical.
+109. ✅ **Allow direct IPA packaging as soon as the iPad native library has compiled.** Use the exact source run and verify the arm64 library and IPA, with simulator verification running independently. Reuse successful app checks when the app sources and test inputs are identical.
+
+**Release 3.1.31 (build 1031)** — direct device IPA compilation and verified SideStore publication completed. The full iOS regression checks passed on identical app and test inputs. The separate native simulator verification remained in progress at publication. Actual iPad/Pencil use and live Codex classification require device verification.
